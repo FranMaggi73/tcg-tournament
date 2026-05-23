@@ -1,13 +1,13 @@
-<script lang="ts">
+<script lang="ts" setup>
 	import { page } from '$app/stores';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { userCache } from '$lib/stores/users.svelte';
-	import { logout } from '$lib/services/auth-utils';
-	import { onMount } from 'svelte';
 	import { getUserProfile } from '$lib/services/user';
+	import { onMount } from 'svelte';
 	import { invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
+	import { PedidosAPI } from '$lib/services/pedidos_api';
 
-	let { collapsed = $bindable(false) } = $props();
+	let { collapsed = bindable(false) } = $props();
 
 	// Resolve current user's profile from Firestore cache
 	let currentProfile = $derived(userCache.profiles[authStore.user?.uid ?? ''] ?? null);
@@ -24,6 +24,7 @@
 	const navItems = [
 		{ href: '/', label: 'Inicio', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1' },
 		{ href: '/tournaments/manage', label: 'Torneos', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
+		{ href: '/pedidos', label: 'Pedidos', icon: 'M3 7h10a2 2 0 012-2V5a2 2 0 00-2-2H3a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-4a2 2 0 00-2-2H3a2 2 0 00-2 2v4a2 2 0 002 2z' },
 		{ href: '/profile', label: 'Perfil', icon: 'M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z', showBadge: true }
 	];
 
@@ -102,7 +103,7 @@
 			title={collapsed ? 'Salir' : undefined}
 		>
 			<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-				<path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+				<path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3v-4a3 3 0 013-3h4a3 3 0 013 3v4a3 3 0 01-3 3h-3m-6-4h6m-4 0a3 3 0 11-6 0 3 3 0 016 0z" />
 			</svg>
 			{#if !collapsed}
 				<span>Salir</span>
@@ -110,3 +111,9 @@
 		</button>
 	</div>
 </aside>
+
+<style>
+.bg-black {
+	background-color: black;
+}
+</style>

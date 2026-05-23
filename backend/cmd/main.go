@@ -12,6 +12,7 @@ import (
 	firebase "firebase.google.com/go/v4"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/handlers"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/middleware"
+	"github.com/FranMaggi73/tcg-tournament/backend/internal/pedidos"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/tournament"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -53,6 +54,10 @@ func main() {
 	h := handlers.NewTournamentHandler(repo, swiss)
 	fh := handlers.NewFriendshipHandler(repo)
 
+	// Pedidos Repository & Handler
+	pedidoRepo := pedidos.NewRepository(client)
+	pedidoHandler := handlers.NewPedidoHandler(pedidoRepo, client, repo)
+
 	// Router
 	r := gin.Default()
 	r.Use(middleware.CORSMiddleware())
@@ -64,10 +69,14 @@ func main() {
 	r.POST("/tournaments/:id/players", h.RegisterPlayer)
 	r.POST("/tournaments/join", h.JoinTournamentByCode)
 
+	// Public Routes - Pedidos
+	r.GET("/pedidos/join/:inviteCode", pedidoHandler.GetPedidoByInviteCode)
+
 	// Protected Routes (Require Auth)
 	authGroup := r.Group("/")
 	authGroup.Use(middleware.AuthMiddleware(authClient))
 	{
+		// Tournament Protected Routes
 		authGroup.POST("/tournaments", h.CreateTournament)
 		authGroup.DELETE("/tournaments/:id", h.DeleteTournament)
 		authGroup.PATCH("/tournaments/:id/complete", h.CompleteTournament)
@@ -82,6 +91,19 @@ func main() {
 		authGroup.GET("/friends", fh.GetFriends)
 		authGroup.GET("/friends/pending", fh.GetPendingRequests)
 		authGroup.PATCH("/friends/:id", fh.UpdateFriendshipStatus)
+
+		// Pedidos Protected Routes
+		authGroup.POST("/pedidos", pedidoHandler.CreatePedido)
+		authGroup.GET("/pedidos", pedidoHandler.GetPedidosUsuario)
+		authGroup.GET("/pedidos/:id", pedidoHandler.GetPedido)
+		authGroup.POST("/pedidos/:id/join", pedidoHandler.JoinPedido)
+		authGroup.POST("/pedidos/:id/cartas", pedidoHandler.AddCarta)
+		authGroup.PUT("/pedidos/:id/cartas/:cartaId", pedidoHandler.UpdateCarta)
+		authGroup.DELETE("/pedidos/:id/cartas/:cartaId", pedidoHandler.DeleteCarta)
+		authGroup.PATCH("/pedidos/:id/cerrar", pedidoHandler.CerrarPedido)
+		authGroup.PATCH("/pedidos/:id/tracking", pedidoHandler.AddTracking)
+		authGroup.PATCH("/pedidos/:id/entregado", pedidoHandler.MarkAsDelivered)
+		authGroup.GET("/pedidos/:id/participantes", pedidoHandler.GetParticipantesConCartas)
 	}
 
 	// Graceful Shutdown Setup

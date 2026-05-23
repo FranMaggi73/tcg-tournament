@@ -1,6 +1,7 @@
 import { authStore } from './auth.svelte';
 import { friendshipApi } from '$lib/services/api';
 import { notificationService } from '$lib/services/notifications';
+import { PedidosFirestore } from '$lib/services/pedidos_firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '$lib/services/firebase';
 
@@ -26,15 +27,17 @@ export async function refreshInvitationCount() {
 	try {
 		const uid = authStore.user.uid;
 
-		const [notifications, pendingRequests] = await Promise.all([
+		const [notifications, pendingRequests, pedidosNotificationsCount] = await Promise.all([
 			notificationService.getNotifications(uid),
-			friendshipApi.getPendingRequests().catch(() => [])
+			friendshipApi.getPendingRequests().catch(() => []),
+			PedidosFirestore.getUnreadPedidosNotificationsCount(uid)
 		]);
 
 		const unreadTournamentInvites = notifications.filter(n => !n.read).length;
 		const unreadFriendRequests = pendingRequests.length;
+		const unreadPedidosNotifications = pedidosNotificationsCount;
 
-		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests;
+		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests + unreadPedidosNotifications;
 	} catch (e) {
 		console.error('Error loading invitation count:', e);
 		invitationCountStore.count = 0;
