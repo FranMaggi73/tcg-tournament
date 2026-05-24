@@ -3,37 +3,22 @@
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { userCache } from '$lib/stores/users.svelte';
 	import { logout } from '$lib/services/auth-utils';
-	import { onMount, onDestroy } from 'svelte';
-	import { db } from '$lib/services/firebase';
-	import { collection, query, where, onSnapshot } from 'firebase/firestore';
+	import { onMount } from 'svelte';
 	import { getUserProfile } from '$lib/services/user';
 	import { invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 
 	let { collapsed = $bindable(false) } = $props();
 
-	// Resolve current user's profile from Firestore cache
 	let currentProfile = $derived(userCache.profiles[authStore.user?.uid ?? ''] ?? null);
 	let displayName = $derived(currentProfile?.displayName || authStore.user?.displayName || 'Jugador');
 
-	// Load profile on mount if not cached
 	onMount(async () => {
 		if (authStore.user?.uid && !currentProfile) {
 			await getUserProfile(authStore.user.uid);
 		}
+		// FIX Bug 3: refreshInvitationCount ya incluye las notificaciones de pedido.
+		// El onSnapshot adicional que había acá las sumaba por segunda vez al count.
 		await refreshInvitationCount();
-
-		// Subscribe to pedidos notifications for badge count
-		if (authStore.user?.uid) {
-			const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
-			const q = query(notifRef, where('leida', '==', false));
-
-			const unsub = onSnapshot(q, (snapshot) => {
-				const unreadPedidos = snapshot.docs.filter(doc => !doc.data().leida).length;
-				invitationCountStore.count = invitationCountStore.count + unreadPedidos;
-			});
-
-			onDestroy(() => unsub());
-		}
 	});
 
 	const navItems = [
@@ -50,7 +35,6 @@
 </script>
 
 <aside class="fixed top-0 left-0 h-screen bg-base-200 border-r border-base-300 z-40 flex flex-col transition-all duration-200 {collapsed ? 'w-16' : 'w-52'}">
-	<!-- Header: Logo + toggle -->
 	<div class="flex items-center gap-3 px-4 py-4 border-b border-base-300">
 		<span class="text-2xl shrink-0">🏆</span>
 		{#if !collapsed}
@@ -67,7 +51,6 @@
 		</button>
 	</div>
 
-	<!-- Navigation -->
 	<nav class="flex-1 py-4 space-y-1 px-2">
 		{#each navItems as item}
 			<a
@@ -91,7 +74,6 @@
 		{/each}
 	</nav>
 
-	<!-- User section -->
 	<div class="border-t border-base-300 p-3">
 		<div class="flex items-center gap-3">
 			<div class="avatar placeholder shrink-0">

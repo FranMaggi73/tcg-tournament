@@ -39,13 +39,13 @@ func (h *PedidosHandler) CrearPedido(c *gin.Context) {
 	uidStr := uid.(string)
 
 	p := &models.Pedido{
-		ID:           uuid.NewString(),
-		Nombre:       req.Nombre,
-		Vendedor:     req.Vendedor,
+		ID:            uuid.NewString(),
+		Nombre:        req.Nombre,
+		Vendedor:      req.Vendedor,
 		OrganizadorID: uidStr,
-		Estado:       "abierto",
-		InviteCode:   uuid.NewString()[:8],
-		CreadoEn:     time.Now(),
+		Estado:        "abierto",
+		InviteCode:    uuid.NewString()[:8],
+		CreadoEn:      time.Now(),
 	}
 
 	if err := h.repo.CrearPedido(c.Request.Context(), p); err != nil {
@@ -57,6 +57,7 @@ func (h *PedidosHandler) CrearPedido(c *gin.Context) {
 }
 
 // ObtenerPedidoPorInviteCode returns basic pedido info by invite code. (Public)
+// FIX Bug 2: incluir vendedor en la respuesta para que la página de join pueda mostrarlo
 func (h *PedidosHandler) ObtenerPedidoPorInviteCode(c *gin.Context) {
 	inviteCode := c.Param("inviteCode")
 	p, err := h.repo.ObtenerPedidoPorInviteCode(c.Request.Context(), inviteCode)
@@ -68,6 +69,7 @@ func (h *PedidosHandler) ObtenerPedidoPorInviteCode(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"id":         p.ID,
 		"nombre":     p.Nombre,
+		"vendedor":   p.Vendedor,
 		"estado":     p.Estado,
 		"inviteCode": p.InviteCode,
 	})
@@ -82,21 +84,18 @@ func (h *PedidosHandler) ListarPedidos(c *gin.Context) {
 	}
 	uidStr := uid.(string)
 
-	// Get pedidos as organizer
 	organizadorPedidos, err := h.repo.ListarPedidosComoOrganizador(c.Request.Context(), uidStr)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	// Get pedidos as participant
 	participantePedidos, err := h.repo.ListarPedidosComoParticipante(c.Request.Context(), uidStr)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	// Deduplicate by ID
 	seen := make(map[string]*models.Pedido)
 	for _, p := range organizadorPedidos {
 		seen[p.ID] = p
@@ -108,6 +107,10 @@ func (h *PedidosHandler) ListarPedidos(c *gin.Context) {
 	var result []*models.Pedido
 	for _, p := range seen {
 		result = append(result, p)
+	}
+
+	if result == nil {
+		result = []*models.Pedido{}
 	}
 
 	c.JSON(http.StatusOK, result)
@@ -128,8 +131,12 @@ func (h *PedidosHandler) ObtenerPedido(c *gin.Context) {
 		return
 	}
 
+	if participantes == nil {
+		participantes = []*models.Participante{}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"pedido":       p,
+		"pedido":        p,
 		"participantes": participantes,
 	})
 }
@@ -155,8 +162,8 @@ func (h *PedidosHandler) UnirseAPedido(c *gin.Context) {
 		return
 	}
 
-	exists, err = h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
-	if err == nil && exists {
+	existe, err := h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
+	if err == nil && existe {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "You are already a participant"})
 		return
 	}
@@ -187,11 +194,11 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 	uidStr := uid.(string)
 
 	var req struct {
-		ID            string  `json:"id"`
-		Nombre        string  `json:"nombre"`
-		Imagen        string  `json:"imagen"`
-		CardID        int     `json:"cardId"`
-		Cantidad      int     `json:"cantidad"`
+		ID             string  `json:"id"`
+		Nombre         string  `json:"nombre"`
+		Imagen         string  `json:"imagen"`
+		CardID         int     `json:"cardId"`
+		Cantidad       int     `json:"cantidad"`
 		PrecioUnitario float64 `json:"precioUnitario"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -210,7 +217,6 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 		return
 	}
 
-	// Verify user is a participant
 	existe, err := h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
 	if err != nil || !existe {
 		c.JSON(http.StatusForbidden, gin.H{"error": "You are not a participant in this pedido"})
@@ -218,13 +224,13 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 	}
 
 	carta := &models.Carta{
-		ID:            req.ID,
-		Nombre:        req.Nombre,
-		Imagen:        req.Imagen,
-		CardID:        req.CardID,
-		Cantidad:      req.Cantidad,
+		ID:             req.ID,
+		Nombre:         req.Nombre,
+		Imagen:         req.Imagen,
+		CardID:         req.CardID,
+		Cantidad:       req.Cantidad,
 		PrecioUnitario: req.PrecioUnitario,
-		Subtotal:      float64(req.Cantidad) * req.PrecioUnitario,
+		Subtotal:       float64(req.Cantidad) * req.PrecioUnitario,
 	}
 
 	if err := h.repo.AgregarCarta(c.Request.Context(), pedidoID, uidStr, carta); err != nil {
@@ -290,7 +296,6 @@ func (h *PedidosHandler) EliminarCarta(c *gin.Context) {
 	}
 	uidStr := uid.(string)
 
-	// Verify carta belongs to user
 	_, err := h.repo.ObtenerCarta(c.Request.Context(), pedidoID, uidStr, cartaID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Carta not found or not authorized"})
@@ -353,7 +358,6 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 
 	costoEnvioPropio := req.CostoEnvio / float64(numParticipantes)
 
-	// Update each participant's cartas total and create notification
 	for _, part := range participantes {
 		cartas, err := h.repo.ObtenerCartasDeParticipante(c.Request.Context(), p.ID, part.UID)
 		if err != nil {
@@ -361,21 +365,21 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 		}
 
 		var subtotalCartas float64
-		for _, c := range cartas {
-			subtotalCartas += c.Subtotal
+		for _, carta := range cartas {
+			subtotalCartas += carta.Subtotal
 		}
 
 		total := subtotalCartas + costoEnvioPropio
 
 		notif := &models.NotificacionPedido{
-			PedidoID:       p.ID,
-			PedidoNombre:   p.Nombre,
-			Tipo:           "cobro",
-			SubtotalCartas: subtotalCartas,
+			PedidoID:         p.ID,
+			PedidoNombre:     p.Nombre,
+			Tipo:             "cobro",
+			SubtotalCartas:   subtotalCartas,
 			CostoEnvioPropio: costoEnvioPropio,
-			Total:          total,
-			Leida:          false,
-			CreadaEn:       time.Now(),
+			Total:            total,
+			Leida:            false,
+			CreadaEn:         time.Now(),
 		}
 
 		if err := h.repo.EscribirNotificacion(c.Request.Context(), part.UID, notif); err != nil {
@@ -383,7 +387,6 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 		}
 	}
 
-	// Update pedido
 	p.Estado = "cerrado"
 	p.CostoEnvio = req.CostoEnvio
 	if err := h.repo.ActualizarPedido(c.Request.Context(), p); err != nil {
@@ -463,7 +466,6 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 		return
 	}
 
-	// Create arrival notifications
 	for _, part := range participantes {
 		notif := &models.NotificacionPedido{
 			PedidoID:     p.ID,

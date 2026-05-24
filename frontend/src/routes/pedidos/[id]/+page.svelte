@@ -5,8 +5,6 @@
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
   import { suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
-  import { db } from '$lib/services/firebase'
-  import { updateDoc, doc } from 'firebase/firestore'
   import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
 
   let id = $derived($page.params.id as string)
@@ -19,19 +17,19 @@
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
-  let isTrackingOpen = $state(false)
   let tracking = $state('')
   let courier = $state('')
 
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
-  let unsubscribeCartas: (() => void) | null = null
+  // FIX Bug 4: array para guardar TODAS las desuscripciones de cartas
+  let unsubscribeCartasList: (() => void)[] = []
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
-
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
+  // FIX Bug 5: tipo declarado en la variable, no como genérico de $derived.by
+  let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
     const resumen: ResumenParticipante[] = []
     if (!pedido || participantes.length === 0) return resumen
     const numParticipantes = participantes.length
@@ -39,16 +37,10 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
     for (const p of participantes) {
       const cartas = cartasParticipantes[p.uid] || []
       const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
-      const costoEnvioPropio = ((pedido.costoEnvio ?? 0) / numParticipantes)
+      const costoEnvioPropio = (pedido.costoEnvio ?? 0) / numParticipantes
       const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
 
-      resumen.push({
-        uid: p.uid,
-        nombre: p.nombre,
-        subtotalCartas,
-        costoEnvioPropio,
-        total
-      })
+      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total })
     }
 
     return resumen
@@ -57,8 +49,9 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
   async function loadPedido() {
     try {
       isLoading = true
-      const result = await pedidosApi.obtenerPedido(id)
-      pedido = result as Pedido | null
+      // FIX Bug 1: el backend devuelve { pedido, participantes }, no el Pedido directamente
+      const result = await pedidosApi.obtenerPedido(id) as { pedido: Pedido; participantes: Participante[] }
+      pedido = result.pedido
     } catch (e: any) {
       errorMessage = e.message
     } finally {
@@ -76,23 +69,23 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
     await loadPedido()
 
     if (pedido) {
-      // Suscribirse a participantes
       unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
         participantes = nuevosParticipantes
 
-        // Suscribirse a las cartas de cada participante
         for (const p of nuevosParticipantes) {
-          if (!cartasParticipantes[p.uid]) {
+          // Solo suscribirse si aún no hay suscripción para este uid
+          if (cartasParticipantes[p.uid] === undefined) {
+            // Inicializar como array vacío para que el guard funcione correctamente
+            cartasParticipantes[p.uid] = []
             const unsub = suscribirseACartasDeParticipante(id, p.uid, (cartas) => {
               cartasParticipantes[p.uid] = cartas
             })
-            // Guardar la función de desuscripción
-            if (!unsubscribeCartas) unsubscribeCartas = unsub
+            // FIX Bug 4: guardar en el array, no sobreescribir variable única
+            unsubscribeCartasList.push(unsub)
           }
         }
       })
 
-      // Suscribirse a mis propias cartas
       unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
         misCartas = cartas
       })
@@ -102,9 +95,14 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
   onDestroy(() => {
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
+    // FIX Bug 4: limpiar todas las suscripciones de cartas
+    unsubscribeCartasList.forEach(fn => fn())
   })
 
-  async function handleAgregarCarta(carta: { nombre: string; imagen: string; cardId: number; cantidad: number; precioUnitario: number; subtotal: number }) {
+  async function handleAgregarCarta(carta: {
+    nombre: string; imagen: string; cardId: number
+    cantidad: number; precioUnitario: number; subtotal: number
+  }) {
     try {
       await pedidosApi.agregarCarta(id, {
         nombre: carta.nombre,
@@ -126,16 +124,11 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
     }
   }
 
-  async function handleCerrar() {
-    await pedidosApi.cerrarPedido(id, 0)
-    isCerrarModalOpen = false
-    loadPedido()
-  }
-
   async function handleActualizarTracking() {
     try {
       await pedidosApi.actualizarTracking(id, tracking, courier)
-      isTrackingOpen = false
+      tracking = ''
+      courier = ''
       loadPedido()
     } catch (e: any) {
       errorMessage = e.message
@@ -174,19 +167,24 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
         <h1 class="text-3xl font-bold text-primary">{pedido.nombre}</h1>
         <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
       </div>
-      <div class="badge badge-lg {pedido.estado === 'abierto' ? 'badge-success' : pedido.estado === 'cerrado' ? 'badge-warning' : pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'}">
+      <div class="badge badge-lg {
+        pedido.estado === 'abierto' ? 'badge-success' :
+        pedido.estado === 'cerrado' ? 'badge-warning' :
+        pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
+      }">
         {pedido.estado}
       </div>
     </header>
 
     {#if pedido.estado === 'abierto'}
-      <!-- Estado ABIERTO: Buscador y gestión -->
       <section class="mb-8">
-        <h2 class="text-xl font-bold text-primary mb-4">Mis Cartas</h2>
-        <p class="text-lg font-bold text-right mb-2">Total: ${totalPropiCartas.toFixed(2)}</p>
+        <div class="flex justify-between items-center mb-4">
+          <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
+          <p class="text-lg font-bold">Total: ${totalPropiCartas.toFixed(2)}</p>
+        </div>
 
         {#if esOrganizador}
-          <div class="flex gap-2 mb-4">
+          <div class="flex gap-2 mb-4 flex-wrap">
             <button class="btn btn-outline btn-sm" onclick={copiarLink}>Copiar Link</button>
             <button class="btn btn-primary btn-sm" onclick={() => isInvitarModalOpen = true}>Invitar Amigos</button>
             <button class="btn btn-warning btn-sm" onclick={() => isCerrarModalOpen = true}>Cerrar Pedido</button>
@@ -209,7 +207,7 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
           <div class="space-y-2">
             {#each misCartas as carta}
               {#await import('$lib/components/pedidos/CartaItem.svelte') then mod}
-                <mod.default carta={carta} puedeEliminar={true} onEliminar={() => handleEliminarCarta(carta.id)} />
+                <mod.default {carta} puedeEliminar={true} onEliminar={() => handleEliminarCarta(carta.id)} />
               {/await}
             {/each}
           </div>
@@ -221,13 +219,13 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {#each resumenParticipantes as resumen}
             {#await import('$lib/components/pedidos/ResumenParticipante.svelte') then mod}
-              <mod.default nombre={resumen.nombre} subtotalCartas={resumen.subtotalCartas} costoEnvioPropio={resumen.costoEnvioPropio} total={resumen.total} />
+              <mod.default nombre={resumen.nombre} subtotalCartas={resumen.subtotalCartas} />
             {/await}
           {/each}
         </div>
       </section>
+
     {:else if pedido.estado === 'cerrado' || pedido.estado === 'en_camino' || pedido.estado === 'entregado'}
-      <!-- Estados CERRADO/EN_CAMINO/ENTREGADO: Resumen con totales -->
       <section class="mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen de Pedido</h2>
 
@@ -261,7 +259,7 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
 
         {#if pedido.tracking}
           <div class="alert alert-info mb-4">
-            <span>Tracking: {pedido.tracking} - {pedido.courier}</span>
+            <span>Tracking: {pedido.tracking} — {pedido.courier}</span>
           </div>
         {/if}
 
@@ -270,7 +268,7 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
             <tr>
               <th>Participante</th>
               <th>Cartas</th>
-              <th>Envio</th>
+              <th>Envío</th>
               <th>Total</th>
             </tr>
           </thead>
@@ -290,13 +288,13 @@ let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
 
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
-        <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido(); }} />
+        <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
       {/await}
     {/if}
 
-    {#if isInvitarModalOpen}
+    {#if isInvitarModalOpen && pedido}
       {#await import('$lib/components/pedidos/InvitarAmigosModal.svelte') then mod}
-        <mod.default pedido={pedido} onClose={() => isInvitarModalOpen = false} />
+        <mod.default {pedido} onClose={() => isInvitarModalOpen = false} />
       {/await}
     {/if}
   {/if}

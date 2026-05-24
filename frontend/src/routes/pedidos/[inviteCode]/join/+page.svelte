@@ -4,10 +4,19 @@
   import { goto } from '$app/navigation'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
-  import type { Pedido } from '$lib/types/pedidos'
+
+  // FIX Bug 2: tipo local que refleja exactamente lo que devuelve
+  // GET /pedidos/join/:inviteCode (no devuelve el Pedido completo)
+  interface PedidoPublico {
+    id: string
+    nombre: string
+    vendedor: string
+    estado: string
+    inviteCode: string
+  }
 
   let inviteCode = $derived($page.params.inviteCode as string)
-  let pedido = $state<Pedido | null>(null)
+  let pedido = $state<PedidoPublico | null>(null)
   let isLoading = $state(true)
   let isJoining = $state(false)
   let errorMessage = $state('')
@@ -16,7 +25,7 @@
     try {
       isLoading = true
       const result = await pedidosApi.obtenerPorInviteCode(inviteCode)
-      pedido = result as Pedido | null
+      pedido = result as PedidoPublico
     } catch (e: any) {
       errorMessage = e.message
     } finally {
@@ -55,7 +64,7 @@
         <div class="flex justify-center py-8">
           <span class="loading loading-ring loading-lg text-primary"></span>
         </div>
-      {:else if errorMessage}
+      {:else if errorMessage && !pedido}
         <div class="alert alert-error mb-4">
           <span>{errorMessage}</span>
         </div>
