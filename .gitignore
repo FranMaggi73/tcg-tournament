@@ -1,1 +1,14 @@
-.claude
+# Ignorar archivos de configuración local (contienen credenciales)
+.claude/settings.local.json
+.env
+*.local
+
+# Ignorar dependencias y archivos generados
+node_modules
+vendor
+**/dist
+**/build
+
+# Archivos de sistema y logs
+*.log
+.DS_Store
