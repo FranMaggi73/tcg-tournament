@@ -1,15 +1,20 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-
   let { onSeleccionar } = $props<{
     onSeleccionar: (carta: { nombre: string; imagen: string; cardId: number; cantidad: number; precioUnitario: number; subtotal: number }) => void
   }>()
 
+  interface YgoCard {
+    name: string
+    card_images: { image_url_small: string }[]
+    id: number
+    type: string
+  }
+
   let query = $state('')
-  let resultados = $state<Array<{ name: string; images: { image_url_small: string }[]; id: number; type: string }>>([])
+  let resultados = $state<YgoCard[]>([])
   let isLoading = $state(false)
   let error = $state('')
-  let cartaSeleccionada = $state<{ name: string; images: { image_url_small: string }[]; id: number; type: string } | null>(null)
+  let cartaSeleccionada = $state<YgoCard | null>(null)
   let cantidad = $state(1)
   let precioUnitario = $state(0)
 
@@ -17,7 +22,6 @@
 
   $effect(() => {
     query
-    // Effect runs when query changes, triggering the debounce
     if (query.length < 2) {
       resultados = []
       cartaSeleccionada = null
@@ -51,7 +55,7 @@
     }
   }
 
-  function seleccionarCarta(carta: { name: string; images: { image_url_small: string }[]; id: number; type: string }) {
+  function seleccionarCarta(carta: YgoCard) {
     cartaSeleccionada = carta
     cantidad = 1
     precioUnitario = 0
@@ -65,7 +69,7 @@
     const subtotal = cantidad * precioUnitario
     onSeleccionar({
       nombre: cartaSeleccionada.name,
-      imagen: cartaSeleccionada.images[0]?.image_url_small || '',
+      imagen: cartaSeleccionada.card_images[0]?.image_url_small || '',
       cardId: cartaSeleccionada.id,
       cantidad,
       precioUnitario,
@@ -118,7 +122,7 @@
           class="flex items-center gap-3 w-full p-3 hover:bg-base-300 transition-colors border-b border-base-300 last:border-0"
           onclick={() => seleccionarCarta(carta)}
         >
-          <img src={carta.images[0]?.image_url_small} alt={carta.name} class="w-12 h-16 object-cover rounded" />
+          <img src={carta.card_images[0]?.image_url_small} alt={carta.name} class="w-12 h-16 object-cover rounded" />
           <div class="text-left">
             <p class="font-medium text-sm">{carta.name}</p>
             <p class="text-xs opacity-60">{carta.type}</p>
@@ -131,7 +135,7 @@
   {#if cartaSeleccionada}
     <div class="mt-4 p-4 bg-base-300 rounded-lg border border-base-300">
       <div class="flex items-start gap-4 mb-4">
-        <img src={cartaSeleccionada.images[0]?.image_url_small} alt={cartaSeleccionada.name} class="w-20 h-28 object-cover rounded" />
+        <img src={cartaSeleccionada.card_images[0]?.image_url_small} alt={cartaSeleccionada.name} class="w-20 h-28 object-cover rounded" />
         <div>
           <h3 class="font-bold text-primary">{cartaSeleccionada.name}</h3>
           <p class="text-sm opacity-60">{cartaSeleccionada.type}</p>
