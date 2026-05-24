@@ -19,20 +19,31 @@ import (
 	"google.golang.org/api/option"
 )
 
+// firebaseOptions devuelve las opciones de autenticación para Firebase Admin SDK.
+//   - En desarrollo local: usa el archivo JSON indicado por GOOGLE_APPLICATION_CREDENTIALS.
+//   - En Cloud Run / GCP: no pasa opciones → el SDK usa Application Default Credentials (ADC)
+//     automáticamente a través del service account del servicio.
+func firebaseOptions() []option.ClientOption {
+	credFile := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")
+	if credFile != "" {
+		return []option.ClientOption{option.WithCredentialsFile(credFile)}
+	}
+	return nil
+}
+
 func main() {
-	// Load .env file if available
+	// Load .env file if available (desarrollo local)
 	if err := godotenv.Load("../.env"); err != nil {
 		log.Println("No .env file found, using system environment variables")
 	}
 
 	ctx := context.Background()
 
-	// Firebase Credentials
-	opt := option.WithCredentialsFile(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+	// Firebase init — usa ADC en Cloud Run, archivo de credenciales en local
 	config := &firebase.Config{
 		ProjectID: os.Getenv("FIREBASE_PROJECT_ID"),
 	}
-	app, err := firebase.NewApp(ctx, config, opt)
+	app, err := firebase.NewApp(ctx, config, firebaseOptions()...)
 	if err != nil {
 		log.Fatalf("error initializing firebase app: %v", err)
 	}
@@ -87,17 +98,17 @@ func main() {
 		authGroup.GET("/friends/pending", fh.GetPendingRequests)
 		authGroup.PATCH("/friends/:id", fh.UpdateFriendshipStatus)
 
-	// Pedidos Routes
-	authGroup.POST("/pedidos", ph.CrearPedido)
-	authGroup.GET("/pedidos", ph.ListarPedidos)
-	authGroup.GET("/pedidos/:id", ph.ObtenerPedido)
-	authGroup.POST("/pedidos/:id/join", ph.UnirseAPedido)
-	authGroup.POST("/pedidos/:id/cartas", ph.AgregarCarta)
-	authGroup.PUT("/pedidos/:id/cartas/:cartaId", ph.EditarCarta)
-	authGroup.DELETE("/pedidos/:id/cartas/:cartaId", ph.EliminarCarta)
-	authGroup.PATCH("/pedidos/:id/cerrar", ph.CerrarPedido)
-	authGroup.PATCH("/pedidos/:id/tracking", ph.ActualizarTracking)
-	authGroup.PATCH("/pedidos/:id/entregado", ph.MarcarEntregado)
+		// Pedidos Routes
+		authGroup.POST("/pedidos", ph.CrearPedido)
+		authGroup.GET("/pedidos", ph.ListarPedidos)
+		authGroup.GET("/pedidos/:id", ph.ObtenerPedido)
+		authGroup.POST("/pedidos/:id/join", ph.UnirseAPedido)
+		authGroup.POST("/pedidos/:id/cartas", ph.AgregarCarta)
+		authGroup.PUT("/pedidos/:id/cartas/:cartaId", ph.EditarCarta)
+		authGroup.DELETE("/pedidos/:id/cartas/:cartaId", ph.EliminarCarta)
+		authGroup.PATCH("/pedidos/:id/cerrar", ph.CerrarPedido)
+		authGroup.PATCH("/pedidos/:id/tracking", ph.ActualizarTracking)
+		authGroup.PATCH("/pedidos/:id/entregado", ph.MarcarEntregado)
 	}
 
 	// Graceful Shutdown Setup
