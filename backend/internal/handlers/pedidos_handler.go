@@ -519,3 +519,37 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Pedido marked as delivered"})
 }
+
+// EliminarPedido borra un pedido abierto y notifica a todos los participantes. (Protected - Organizer Only)
+func (h *PedidosHandler) EliminarPedido(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Solo el organizador puede eliminar el pedido"})
+		return
+	}
+
+	if p.Estado != "abierto" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Solo se pueden eliminar pedidos en estado abierto"})
+		return
+	}
+
+	if err := h.repo.EliminarPedido(c.Request.Context(), pedidoID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Pedido eliminado correctamente"})
+}

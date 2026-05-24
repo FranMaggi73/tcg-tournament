@@ -18,13 +18,11 @@ func NewPedidosRepository(client *firestore.Client) *PedidosRepository {
 	}
 }
 
-// CrearPedido creates a new pedido document.
 func (r *PedidosRepository) CrearPedido(ctx context.Context, p *models.Pedido) error {
 	_, err := r.client.Collection("pedidos").Doc(p.ID).Set(ctx, p)
 	return err
 }
 
-// ObtenerPedidoPorID fetches a pedido by its ID.
 func (r *PedidosRepository) ObtenerPedidoPorID(ctx context.Context, id string) (*models.Pedido, error) {
 	doc, err := r.client.Collection("pedidos").Doc(id).Get(ctx)
 	if err != nil {
@@ -35,7 +33,6 @@ func (r *PedidosRepository) ObtenerPedidoPorID(ctx context.Context, id string) (
 	return &p, nil
 }
 
-// ObtenerPedidoPorInviteCode fetches a pedido by its invite code.
 func (r *PedidosRepository) ObtenerPedidoPorInviteCode(ctx context.Context, code string) (*models.Pedido, error) {
 	iter := r.client.Collection("pedidos").Where("inviteCode", "==", code).Documents(ctx)
 	doc, err := iter.Next()
@@ -50,13 +47,11 @@ func (r *PedidosRepository) ObtenerPedidoPorInviteCode(ctx context.Context, code
 	return &p, nil
 }
 
-// ActualizarPedido updates an existing pedido.
 func (r *PedidosRepository) ActualizarPedido(ctx context.Context, p *models.Pedido) error {
 	_, err := r.client.Collection("pedidos").Doc(p.ID).Set(ctx, p)
 	return err
 }
 
-// ListarPedidosComoOrganizador lists pedidos where the user is the organizer.
 func (r *PedidosRepository) ListarPedidosComoOrganizador(ctx context.Context, uid string) ([]*models.Pedido, error) {
 	iter := r.client.Collection("pedidos").Where("organizadorId", "==", uid).Documents(ctx)
 	var pedidos []*models.Pedido
@@ -75,7 +70,6 @@ func (r *PedidosRepository) ListarPedidosComoOrganizador(ctx context.Context, ui
 	return pedidos, nil
 }
 
-// ListarPedidosComoParticipante lists pedidos where the user is a participant.
 func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, uid string) ([]*models.Pedido, error) {
 	iter := r.client.CollectionGroup("participantes").Where("uid", "==", uid).Documents(ctx)
 	var pedidos []*models.Pedido
@@ -89,13 +83,7 @@ func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, u
 		if err != nil {
 			return nil, err
 		}
-
-		// FIX: usar la referencia del documento para obtener el ID del pedido padre
-		// doc.Ref = participante doc
-		// doc.Ref.Parent = colección "participantes"
-		// doc.Ref.Parent.Parent = documento del pedido
 		pedidoID := doc.Ref.Parent.Parent.ID
-
 		if pedidoID != "" && !seenIDs[pedidoID] {
 			seenIDs[pedidoID] = true
 			p, err := r.ObtenerPedidoPorID(ctx, pedidoID)
@@ -107,14 +95,12 @@ func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, u
 	return pedidos, nil
 }
 
-// UnirseAPedido adds a participant to a pedido.
 func (r *PedidosRepository) UnirseAPedido(ctx context.Context, pedidoID string, p *models.Participante) error {
 	_, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(p.UID).Set(ctx, p)
 	return err
 }
 
-// ParticipanteExiste checks if a participant already exists in a pedido.
 func (r *PedidosRepository) ParticipanteExiste(ctx context.Context, pedidoID, uid string) (bool, error) {
 	_, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).Get(ctx)
@@ -124,7 +110,6 @@ func (r *PedidosRepository) ParticipanteExiste(ctx context.Context, pedidoID, ui
 	return true, nil
 }
 
-// ObtenerParticipantes fetches all participants of a pedido.
 func (r *PedidosRepository) ObtenerParticipantes(ctx context.Context, pedidoID string) ([]*models.Participante, error) {
 	iter := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Documents(ctx)
@@ -144,7 +129,6 @@ func (r *PedidosRepository) ObtenerParticipantes(ctx context.Context, pedidoID s
 	return participantes, nil
 }
 
-// AgregarCarta adds a card to a participant's carta list.
 func (r *PedidosRepository) AgregarCarta(ctx context.Context, pedidoID, uid string, carta *models.Carta) error {
 	_, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).
@@ -152,7 +136,6 @@ func (r *PedidosRepository) AgregarCarta(ctx context.Context, pedidoID, uid stri
 	return err
 }
 
-// ObtenerCarta fetches a specific carta.
 func (r *PedidosRepository) ObtenerCarta(ctx context.Context, pedidoID, uid, cartaID string) (*models.Carta, error) {
 	doc, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).
@@ -165,7 +148,6 @@ func (r *PedidosRepository) ObtenerCarta(ctx context.Context, pedidoID, uid, car
 	return &c, nil
 }
 
-// ActualizarCarta updates an existing carta.
 func (r *PedidosRepository) ActualizarCarta(ctx context.Context, pedidoID, uid string, carta *models.Carta) error {
 	_, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).
@@ -173,7 +155,6 @@ func (r *PedidosRepository) ActualizarCarta(ctx context.Context, pedidoID, uid s
 	return err
 }
 
-// EliminarCarta removes a carta from a participant's list.
 func (r *PedidosRepository) EliminarCarta(ctx context.Context, pedidoID, uid, cartaID string) error {
 	_, err := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).
@@ -181,7 +162,6 @@ func (r *PedidosRepository) EliminarCarta(ctx context.Context, pedidoID, uid, ca
 	return err
 }
 
-// ObtenerCartasDeParticipante fetches all cartas for a participant.
 func (r *PedidosRepository) ObtenerCartasDeParticipante(ctx context.Context, pedidoID, uid string) ([]*models.Carta, error) {
 	iter := r.client.Collection("pedidos").Doc(pedidoID).
 		Collection("participantes").Doc(uid).
@@ -202,14 +182,40 @@ func (r *PedidosRepository) ObtenerCartasDeParticipante(ctx context.Context, ped
 	return cartas, nil
 }
 
-// EscribirNotificacion writes a notification to Firestore.
+// EliminarPedido borra el pedido y todas sus subcolecciones (participantes + cartas).
+func (r *PedidosRepository) EliminarPedido(ctx context.Context, pedidoID string) error {
+	participantes, err := r.ObtenerParticipantes(ctx, pedidoID)
+	if err == nil {
+		for _, p := range participantes {
+			// Borrar cartas del participante
+			cartasIter := r.client.Collection("pedidos").Doc(pedidoID).
+				Collection("participantes").Doc(p.UID).
+				Collection("cartas").Documents(ctx)
+			for {
+				cartaDoc, err := cartasIter.Next()
+				if err == iterator.Done {
+					break
+				}
+				if err != nil {
+					break
+				}
+				cartaDoc.Ref.Delete(ctx) //nolint:errcheck
+			}
+			// Borrar participante
+			r.client.Collection("pedidos").Doc(pedidoID). //nolint:errcheck
+									Collection("participantes").Doc(p.UID).Delete(ctx)
+		}
+	}
+	_, err = r.client.Collection("pedidos").Doc(pedidoID).Delete(ctx)
+	return err
+}
+
 func (r *PedidosRepository) EscribirNotificacion(ctx context.Context, uid string, notif *models.NotificacionPedido) error {
 	_, _, err := r.client.Collection("notificaciones_pedido").Doc(uid).
 		Collection("items").Add(ctx, notif)
 	return err
 }
 
-// ObtenerNombreUsuario fetches the display name of a user from Firestore.
 func (r *PedidosRepository) ObtenerNombreUsuario(ctx context.Context, uid string) string {
 	doc, err := r.client.Collection("users").Doc(uid).Get(ctx)
 	if err != nil {
@@ -223,4 +229,5 @@ func (r *PedidosRepository) ObtenerNombreUsuario(ctx context.Context, uid string
 		return email
 	}
 	return "User"
+
 }

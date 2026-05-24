@@ -46,5 +46,8 @@ export const pedidosApi = {
     apiRequest(`/pedidos/${id}/tracking`, { method: 'PATCH', body: JSON.stringify({ tracking, courier }) }),
 
   marcarEntregado: (id: string) =>
-    apiRequest(`/pedidos/${id}/entregado`, { method: 'PATCH' })
+    apiRequest(`/pedidos/${id}/entregado`, { method: 'PATCH' }),
+
+  eliminarPedido: (id: string) =>
+    apiRequest(`/pedidos/${id}`, { method: 'DELETE' }),
 }

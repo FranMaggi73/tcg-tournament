@@ -109,6 +109,7 @@ func main() {
 		authGroup.PATCH("/pedidos/:id/cerrar", ph.CerrarPedido)
 		authGroup.PATCH("/pedidos/:id/tracking", ph.ActualizarTracking)
 		authGroup.PATCH("/pedidos/:id/entregado", ph.MarcarEntregado)
+		authGroup.DELETE("/pedidos/:id", ph.EliminarPedido)
 	}
 
 	// Graceful Shutdown Setup

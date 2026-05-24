@@ -36,10 +36,6 @@
 
 <aside class="fixed top-0 left-0 h-screen bg-base-200 border-r border-base-300 z-40 flex flex-col transition-all duration-200 {collapsed ? 'w-16' : 'w-52'}">
 	<div class="flex items-center gap-3 px-4 py-4 border-b border-base-300">
-		<span class="text-2xl shrink-0">🏆</span>
-		{#if !collapsed}
-			<span class="text-lg font-bold text-primary whitespace-nowrap">TCG Tournament</span>
-		{/if}
 		<button
 			class="ml-auto p-1 rounded-lg hover:bg-base-300 text-base-content/50 hover:text-base-content transition-colors shrink-0"
 			onclick={() => collapsed = !collapsed}
