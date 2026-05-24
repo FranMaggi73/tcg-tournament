@@ -1,111 +1,68 @@
 <script lang="ts">
 	import { authStore } from '$lib/stores/auth.svelte';
-	import LoginForm from '$lib/components/auth/LoginForm.svelte';
-	import { tournamentApi } from '$lib/services/api';
-	import { getUserProfile } from '$lib/services/user';
+	import { goto } from '$app/navigation';
 
-	let inviteCode = $state('');
-	let isJoining = $state(false);
-	let joinError = $state('');
-	let joinSuccess = $state(false);
-
-	async function handleJoin() {
-		if (!inviteCode) {
-			joinError = 'Ingresá el código de invitación';
-			return;
-		}
-		isJoining = true;
-		joinError = '';
-		joinSuccess = false;
-		try {
-			let playerName = authStore.user?.displayName || '';
-			if (authStore.user?.uid) {
-				const profile = await getUserProfile(authStore.user.uid);
-				if (profile?.displayName) playerName = profile.displayName;
-			}
-			if (!playerName) playerName = authStore.user?.email?.split('@')[0] || 'Duelista';
-			await tournamentApi.joinByCode(inviteCode, authStore.user?.email || '', playerName);
-			joinSuccess = true;
-		} catch (e: any) {
-			joinError = e.message;
-		} finally {
-			isJoining = false;
-		}
-	}
+	const features = [
+		{
+			icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
+			title: 'Sistema Suizo',
+			desc: 'Pairings automáticos con tiebreakers OMW, GW y OGW.'
+		},
+		{
+			icon: 'M13 10V3L4 14h7v7l9-11h-7z',
+			title: 'Tiempo Real',
+			desc: 'Standings y resultados actualizados al instante para todos.'
+		},
+		{
+			icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4',
+			title: 'Pedidos Grupales',
+			desc: 'Coordiná compras de cartas con precios, rarezas y envío.'
+		},
+		{
+			icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z',
+			title: 'Amigos e Invitaciones',
+			desc: 'Invitá amigos directo a torneos y pedidos con un clic.'
+		},
+	];
 </script>
 
-<div class="p-6 flex flex-col items-center justify-center min-h-screen gap-8">
-	{#if authStore.isLoading}
-		<div class="flex flex-col items-center gap-4">
-			<span class="loading loading-ring loading-lg text-primary"></span>
-			<p class="text-base-content/50 text-sm">Cargando...</p>
+<div class="min-h-screen bg-base-100 flex flex-col items-center justify-center px-5 py-12">
+	<!-- Hero -->
+	<section class="flex flex-col items-center text-center px-5 max-w-lg mx-auto w-full">
+		<div class="inline-flex items-center gap-2 px-3 py-1 bg-primary/10 border border-primary/20 rounded-full text-primary text-xs font-bold tracking-widest uppercase mb-5">
+			<span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
+			Para duelistas
 		</div>
-	{:else if !authStore.user}
-		<div class="flex flex-col items-center gap-6 w-full max-w-md">
-			<!-- Logo / Brand -->
-			<div class="text-center">
-				<div class="flex items-center justify-center gap-3 mb-3">
-					<svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-						<path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6z" />
-						<path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4" />
-					</svg>
-					<h1 class="text-4xl font-bold text-primary">YGO Hub</h1>
+
+		<h1 class="text-4xl sm:text-5xl font-black leading-tight mb-4">
+			<span class="text-primary">El hub</span><br>
+			<span class="text-base-content">de tu comunidad</span>
+		</h1>
+
+		<p class="text-base-content/55 text-base max-w-sm leading-relaxed mb-8">
+			Torneos suizos, pedidos grupales y gestión de amigos. Todo en tiempo real.
+		</p>
+	</section>
+
+	<div class="h-px bg-base-300 max-w-lg mx-auto w-full"></div>
+
+	<!-- Features -->
+	<section class="px-5 py-10 max-w-lg mx-auto w-full">
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+			{#each features as feat}
+				<div class="flex items-start gap-3 p-4 rounded-xl bg-base-200 border border-base-300">
+					<div class="w-8 h-8 shrink-0 rounded-lg bg-primary/15 flex items-center justify-center mt-0.5">
+						<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+							<path stroke-linecap="round" stroke-linejoin="round" d={feat.icon} />
+						</svg>
+					</div>
+					<div>
+						<p class="font-bold text-sm text-base-content">{feat.title}</p>
+						<p class="text-xs text-base-content/50 mt-0.5 leading-relaxed">{feat.desc}</p>
+					</div>
 				</div>
-				<p class="text-base-content/50 text-sm">Torneos · Pedidos · Gestión para duelistas</p>
-			</div>
-
-			<LoginForm />
+			{/each}
 		</div>
-	{:else}
-		<div class="w-full max-w-lg">
-			<h1 class="text-2xl font-bold text-primary mb-6 text-center">Unirse a un Torneo</h1>
+	</section>
 
-			<div class="card bg-base-200 shadow-lg border border-base-300">
-				<div class="card-body">
-					{#if joinSuccess}
-						<div class="alert alert-success py-4">
-							<span>¡Te uniste al torneo exitosamente!</span>
-						</div>
-					{:else}
-						<div class="space-y-4">
-							<div class="form-control">
-								<label class="label" for="invite-code">
-									<span class="label-text">Código de Invitación</span>
-								</label>
-								<input
-									id="invite-code"
-									type="text"
-									bind:value={inviteCode}
-									placeholder="Ej. a1b2c3d4"
-									class="input input-bordered w-full"
-								/>
-							</div>
-
-							<div class="bg-base-300 px-3 py-2 rounded-lg text-sm border border-primary/10">
-								<span class="opacity-50">Te unirás como: </span>
-								<span class="font-bold text-primary">
-									{authStore.user?.displayName || authStore.user?.email?.split('@')[0] || 'Duelista'}
-								</span>
-							</div>
-
-							{#if joinError}
-								<p class="text-error text-sm">{joinError}</p>
-							{/if}
-
-							<button
-								class="btn btn-primary w-full"
-								onclick={handleJoin}
-								disabled={isJoining}
-							>
-								{#if isJoining}
-									<span class="loading loading-spinner loading-xs"></span>
-								{/if}
-								Unirse
-							</button>
-						</div>
-					{/if}
-				</div>
-			</div>
-		</div>
-	{/if}
 </div>

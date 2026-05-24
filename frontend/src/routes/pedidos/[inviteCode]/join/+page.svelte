@@ -87,7 +87,7 @@
 
         {#if !authStore.user}
           <p class="text-sm opacity-70 mb-4">Necesitás iniciar sesión para unirte.</p>
-          {#await import('$lib/components/auth/LoginForm.svelte') then mod}
+          {#await import('../../../login/+page.svelte') then mod}
             <mod.default />
           {/await}
         {:else}

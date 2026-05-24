@@ -2,7 +2,6 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ── Helpers ──────────────────────────────────────────────
     function isAuth() {
       return request.auth != null;
     }
@@ -10,13 +9,11 @@ service cloud.firestore {
       return isAuth() && request.auth.uid == uid;
     }
 
-    // ── Usuarios ─────────────────────────────────────────────
     match /users/{uid} {
       allow read: if isAuth();
       allow write: if isOwner(uid);
     }
 
-    // ── Torneos ───────────────────────────────────────────────
     match /tournaments/{tournamentId} {
       allow read: if true;
       allow create: if isAuth();
@@ -38,7 +35,16 @@ service cloud.firestore {
       }
     }
 
-    // ── Amistades ─────────────────────────────────────────────
+    // Necesario para collectionGroup('players') en getTournamentsByPlayer
+    match /{path=**}/players/{playerId} {
+      allow read: if true;
+    }
+
+    // Necesario para collectionGroup('participantes') en pedidos
+    match /{path=**}/participantes/{uid} {
+      allow read: if isAuth();
+    }
+
     match /friendships/{friendshipId} {
       allow read: if isAuth() && (
         resource.data.user1Id == request.auth.uid ||
@@ -54,14 +60,12 @@ service cloud.firestore {
       );
     }
 
-    // ── Notificaciones de torneos ─────────────────────────────
     match /notifications/{notifId} {
       allow read, delete: if isOwner(resource.data.recipientId);
       allow create: if isAuth();
       allow update: if isOwner(resource.data.recipientId);
     }
 
-    // ── Pedidos ───────────────────────────────────────────────
     match /pedidos/{pedidoId} {
       allow read: if isAuth();
       allow create: if isAuth();
@@ -78,7 +82,6 @@ service cloud.firestore {
       }
     }
 
-    // ── Notificaciones de pedidos ─────────────────────────────
     match /notificaciones_pedido/{uid} {
       match /items/{notifId} {
         allow read, update, delete: if isOwner(uid);

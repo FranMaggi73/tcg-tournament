@@ -3,11 +3,13 @@
 	import { getTournamentsByJudge, getTournamentsByPlayer } from '$lib/services/tournament';
 	import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
 	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
+	import JoinByCodeModal from '$lib/components/tournaments/JoinByCodeModal.svelte';
 	import type { Tournament } from '$lib/types/firebase';
 
 	let myTournaments = $state<Tournament[]>([]);
 	let joinedTournaments = $state<Tournament[]>([]);
-	let isModalOpen = $state(false);
+	let isCreateModalOpen = $state(false);
+	let isJoinModalOpen = $state(false);
 	let isLoading = $state(true);
 
 	async function loadTournaments() {
@@ -18,7 +20,6 @@
 
 			const uid = authStore.user.uid;
 
-			// Load independently so one failure doesn't block the other
 			getTournamentsByJudge(uid)
 				.then(result => { myTournaments = result ?? []; })
 				.catch(e => { console.error('Error loading my tournaments:', e); });
@@ -43,12 +44,20 @@
 			<p class="text-base-content/60">Gestiona los eventos que has creado y los que participas</p>
 		</div>
 
-		<button class="btn btn-primary" onclick={() => isModalOpen = true}>
-			<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
-				<path fill-rule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 010 2h-3v4a1 1 0 01-1 1V12H6a1 1 0 010-2h3V6a1 1 0 011-1z" clip-rule="evenodd" />
-			</svg>
-			Nuevo Torneo
-		</button>
+		<div class="flex gap-2">
+			<button class="btn btn-outline btn-primary" onclick={() => isJoinModalOpen = true}>
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+				</svg>
+				Unirse con Código
+			</button>
+			<button class="btn btn-primary" onclick={() => isCreateModalOpen = true}>
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+					<path fill-rule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 010 2h-3v4a1 1 0 01-1 1V12H6a1 1 0 010-2h3V6a1 1 0 011-1z" clip-rule="evenodd" />
+				</svg>
+				Nuevo Torneo
+			</button>
+		</div>
 	</header>
 
 	{#if isLoading}
@@ -56,7 +65,7 @@
 			<span class="loading loading-ring loading-lg text-primary"></span>
 		</div>
 	{:else}
-		<!-- Mis Torneos (creados por mi) -->
+		<!-- Mis Torneos -->
 		<section class="mb-10">
 			<h2 class="text-xl font-bold text-primary mb-4">Mis Torneos</h2>
 			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -72,7 +81,7 @@
 								<span>Ronda: {t.currentRound}</span>
 							</div>
 							{#if t.inviteCode && t.status === 'registration'}
-								<div class="mt-2 text-xs opacity-60">Codigo: <span class="font-mono font-bold text-primary">{t.inviteCode}</span></div>
+								<div class="mt-2 text-xs opacity-60">Código: <span class="font-mono font-bold text-primary">{t.inviteCode}</span></div>
 							{/if}
 							<div class="card-actions justify-end mt-4">
 								<a href="/tournaments/{t.id}/manage" class="btn btn-outline btn-sm">Administrar</a>
@@ -81,17 +90,17 @@
 					</div>
 				{/each}
 				{#if myTournaments.length === 0}
-					<div class="flex flex-col items-center justify-center py-16 text-center col-span-full">
-						<p class="text-base-content/70">No has creado ningun torneo todavia.</p>
-						<p class="text-sm text-base-content/50">Crea uno con el boton de arriba.</p>
+					<div class="flex flex-col items-center justify-center py-16 text-center col-span-full bg-base-200 rounded-xl border border-base-300">
+						<p class="text-base-content/70">No has creado ningún torneo todavía.</p>
+						<p class="text-sm text-base-content/50 mt-1">Creá uno con el botón de arriba.</p>
 					</div>
 				{/if}
 			</div>
 		</section>
 
-		<!-- Torneos Unidos (donde participo) -->
+		<!-- Torneos en los que participo -->
 		<section>
-			<h2 class="text-xl font-bold text-primary mb-4">Torneos que Participas</h2>
+			<h2 class="text-xl font-bold text-primary mb-4">Torneos que Participás</h2>
 			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
 				{#each joinedTournaments as t}
 					<div class="card bg-base-200 shadow-md border border-base-300 hover:border-accent transition-colors group">
@@ -111,21 +120,28 @@
 					</div>
 				{/each}
 				{#if joinedTournaments.length === 0}
-					<div class="flex flex-col items-center justify-center py-16 text-center col-span-full">
-						<p class="text-base-content/70">No te has unido a ningun torneo todavia.</p>
-						<p class="text-sm text-base-content/50">Usa un codigo de invitacion desde Inicio.</p>
+					<div class="flex flex-col items-center justify-center py-16 text-center col-span-full bg-base-200 rounded-xl border border-base-300">
+						<p class="text-base-content/70">No te has unido a ningún torneo todavía.</p>
+						<p class="text-sm text-base-content/50 mt-1">Usá el botón "Unirse con Código" para participar.</p>
 					</div>
 				{/if}
 			</div>
 		</section>
 	{/if}
 
-	{#if isModalOpen}
+	{#if isCreateModalOpen}
 		<CreateTournamentModal
 			onClose={() => {
-				isModalOpen = false;
+				isCreateModalOpen = false;
 				loadTournaments();
 			}}
+		/>
+	{/if}
+
+	{#if isJoinModalOpen}
+		<JoinByCodeModal
+			onClose={() => isJoinModalOpen = false}
+			onSuccess={() => loadTournaments()}
 		/>
 	{/if}
 </div>

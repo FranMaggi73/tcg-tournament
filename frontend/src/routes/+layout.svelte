@@ -9,9 +9,8 @@
 	let { children } = $props();
 	let sidebarCollapsed = $state(false);
 
-	// Auth guard: redirect to login if not authenticated and not on landing
 	$effect(() => {
-		if (!authStore.isLoading && !authStore.user && $page.url.pathname !== '/') {
+		if (!authStore.isLoading && !authStore.user && (($page.url.pathname) as string) !== '/login') {
 			goto('/');
 		}
 	});
