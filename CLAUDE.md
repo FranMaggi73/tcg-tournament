@@ -109,6 +109,184 @@ Campos: `uid`, `displayName`, `photoURL`, `bio`, `updatedAt`
 - Las notificaciones expiran a los 7 días y se eliminan automáticamente al leerlas.
 - El badge de invitaciones en la Sidebar suma invitaciones de torneo no leídas + solicitudes de amistad pendientes.
 
+## Módulo de Pedidos Grupales de Cartas Yu-Gi-Oh
+
+Este módulo es completamente independiente del módulo de torneos TCG. Reutiliza el sistema de autenticación existente (Firebase Auth + Google OAuth) y los perfiles de usuario de la colección `users/` de Firestore, sin tocar nada del módulo de torneos.
+
+### Sistema de Invitaciones — dos mecanismos (igual que los torneos)
+
+El sistema de amigos ya existe en la app (colección `friendships` en Firestore, con estados "pending"/"accepted"). Reutilizarlo exactamente igual que en torneos.
+
+#### Mecanismo 1 — Código de invitación
+Link público `/pedidos/{inviteCode}/join` que cualquiera puede usar (no necesita ser amigo previo).
+
+#### Mecanismo 2 — Invitación directa a amigos
+Igual que `InviteFriendsModal.svelte` del módulo de torneos. El organizador puede abrir un modal, ver su lista de amigos aceptados (llamando a GET /friends del backend existente) y enviar invitaciones directamente a Firestore en la colección `notificaciones_pedido/{uid}/items/{notifId}` con tipo: "invitacion_pedido", incluyendo el inviteCode para que el receptor pueda unirse con un click desde su perfil o desde el badge de notificaciones.
+
+El receptor ve la invitación en su perfil (igual que las invitaciones de torneo) y tiene botones "Unirse" y "Rechazar". Al aceptar, llama al backend POST /pedidos/:id/join con el inviteCode.
+
+### Nuevo archivo frontend
+- `frontend/src/lib/components/pedidos/InvitarAmigosModal.svelte`
+  Copiar la estructura de `InviteFriendsModal.svelte` adaptada para pedidos.
+
+El organizador tiene ambas opciones disponibles en el detalle del pedido (mientras está en estado "abierto"):
+- Botón "Copiar link de invitación" (código)
+- Botón "Invitar amigos" (modal con lista de amigos aceptados)
+
+### Modelo de Datos — Firestore
+
+#### Colección `pedidos/{pedidoId}`
+```
+{
+  id: string,
+  nombre: string,             // ej: "Pedido Agosto - MagicCard"
+  vendedor: string,           // nombre libre, solo referencia
+  organizadorId: string,      // UID del creador
+  estado: "abierto" | "cerrado" | "en_camino" | "entregado",
+  costoEnvio: number | null,  // se carga al cerrar
+  tracking: string | null,    // número de seguimiento, se carga después
+  courier: string | null,     // "Andreani" | "Correo Argentino" | "OCA" | "Otro"
+  inviteCode: string,         // código único de 8 chars para unirse
+  creadoEn: timestamp
+}
+```
+
+#### Subcolección `pedidos/{pedidoId}/participantes/{uid}`
+```
+{
+  uid: string,
+  nombre: string,
+  email: string,
+  fcmToken: string | null
+}
+```
+
+#### Subcolección `pedidos/{pedidoId}/participantes/{uid}/cartas/{cartaId}`
+```
+{
+  id: string,
+  nombre: string,
+  imagen: string,             // URL de la imagen de YGOPRODECK
+  cardId: number,             // ID de la carta en YGOPRODECK
+  cantidad: number,
+  precioUnitario: number,     // precio que cotizó el vendedor
+  subtotal: number            // cantidad * precioUnitario
+}
+```
+
+#### Colección `notificaciones_pedido/{uid}/items/{notifId}`
+```
+{
+  pedidoId: string,
+  pedidoNombre: string,
+  tipo: "invitacion_pedido" | "cobro" | "llegada",
+  
+  // Solo para tipo "invitacion_pedido":
+  inviteCode: string,
+  organizadorNombre: string,
+  
+  // Solo para tipo "cobro":
+  subtotalCartas: number,
+  costoEnvioPropio: number,
+  total: number,
+  
+  leida: boolean,
+  creadaEn: timestamp
+}
+```
+
+### Reglas de Negocio
+
+1. El organizador crea el pedido → se genera un `inviteCode` único de 8 caracteres
+2. Para invitar: compartir link `/pedidos/{inviteCode}/join` O invitar amigos directamente desde el modal
+3. Mientras el pedido está en estado `abierto`, cada participante puede agregar/editar/eliminar sus cartas
+4. El organizador **cierra** el pedido: carga el `costoEnvio` → el sistema calcula el total de cada participante (suma de sus subtotales + costoEnvio dividido en partes iguales entre todos los participantes) → se crea una notificación de tipo "cobro" en `notificaciones_pedido` para cada participante
+5. El organizador puede cargar el `tracking` y el `courier` en cualquier momento post-cierre → estado pasa a `en_camino`
+6. El organizador marca como `entregado` → se crea notificación de tipo "llegada" para todos los participantes
+
+### Cálculo de Totales
+- Costo de envío se divide en **partes iguales** entre todos los participantes
+- Total de cada participante = suma(subtotales de sus cartas) + (costoEnvio / cantidadParticipantes)
+
+### Buscador de Cartas
+
+Usar la API pública de YGOPRODECK directamente desde el frontend:
+- Endpoint: `https://db.ygoprodeck.com/api/v7/cardinfo.php?fname={query}&num=10&offset=0`
+- Debounce de 400ms sobre el input
+- Mostrar: imagen (`card_images[0].image_url_small`), nombre (`name`), tipo (`type`)
+- El usuario selecciona una carta, ingresa cantidad y precio unitario, y se agrega a su lista
+
+### Backend — Go
+
+Nuevos archivos:
+- `backend/internal/models/pedido_models.go`
+- `backend/internal/handlers/pedidos_handler.go`
+- `backend/internal/pedidos/repository.go`
+
+Rutas nuevas a agregar en `cmd/main.go`:
+
+#### Públicas
+- `GET /pedidos/join/:inviteCode` → obtener info básica del pedido por código
+
+#### Protegidas (requieren Firebase Auth)
+- `POST /pedidos` → crear pedido (genera inviteCode automático)
+- `GET /pedidos` → listar pedidos del usuario (como organizador o participante)
+- `GET /pedidos/:id` → obtener pedido completo con participantes
+- `POST /pedidos/:id/join` → unirse al pedido
+- `POST /pedidos/:id/cartas` → agregar carta (para el uid autenticado)
+- `PUT /pedidos/:id/cartas/:cartaId` → editar carta propia
+- `DELETE /pedidos/:id/cartas/:cartaId` → eliminar carta propia
+- `PATCH /pedidos/:id/cerrar` → cerrar pedido + cargar costoEnvio (solo organizador) → calcula totales y escribe notificaciones de cobro en Firestore
+- `PATCH /pedidos/:id/tracking` → cargar tracking + courier (solo organizador) → estado pasa a "en_camino"
+- `PATCH /pedidos/:id/entregado` → marcar entregado (solo organizador) → escribe notificaciones de llegada en Firestore
+
+Usar el mismo middleware `AuthMiddleware` ya existente. Seguir los mismos patrones de error y respuesta JSON del resto del backend.
+
+### Frontend — SvelteKit 5
+
+Nuevas rutas:
+- `frontend/src/routes/pedidos/+page.svelte` → lista de pedidos del usuario
+- `frontend/src/routes/pedidos/nuevo/+page.svelte` → formulario de creación
+- `frontend/src/routes/pedidos/[id]/+page.svelte` → detalle del pedido
+- `frontend/src/routes/pedidos/[inviteCode]/join/+page.svelte` → página pública para unirse
+
+Nuevos componentes:
+- `frontend/src/lib/components/pedidos/BuscadorCartas.svelte` → buscador con debounce contra YGOPRODECK
+- `frontend/src/lib/components/pedidos/CartaItem.svelte` → carta con cantidad, precio, subtotal y botón eliminar
+- `frontend/src/lib/components/pedidos/ResumenParticipante.svelte` → resumen de un participante (nombre + total de cartas)
+- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar
+- `frontend/src/lib/components/pedidos/InvitarAmigosModal.svelte` → igual que InviteFriendsModal adaptado para pedidos
+
+Nuevos servicios:
+- `frontend/src/lib/types/pedidos.ts` → interfaces TypeScript
+- `frontend/src/lib/services/pedidos_api.ts` → cliente REST hacia el backend Go
+- `frontend/src/lib/services/pedidos_firestore.ts` → suscripciones onSnapshot a Firestore
+
+#### Vista del detalle `/pedidos/[id]` según estado y rol
+
+**Estado `abierto`:**
+- Buscador de cartas Yu-Gi-Oh con debounce
+- Lista de cartas propias con cantidad, precio unitario, subtotal y botón eliminar
+- Total propio acumulado visible
+- Panel con resumen de todos los participantes (nombre + total de sus cartas)
+- Si es organizador: botón "Cerrar Pedido" (abre CerrarPedidoModal) + botón "Invitar Amigos" (abre InvitarAmigosModal) + botón "Copiar link de invitación"
+
+**Estado `cerrado`, `en_camino` o `entregado`:**
+- Tabla resumen con cada participante: subtotal cartas + parte del envío + total a pagar
+- Si hay tracking: mostrarlo con el courier y link al sitio correspondiente
+- Si es organizador y no hay tracking aún: formulario para cargar tracking + selector de courier
+- Si es organizador y estado != "entregado": botón "Marcar como Entregado"
+
+#### Notificaciones de pedido en el perfil
+- En `/profile/+page.svelte` agregar una sección nueva "Notificaciones de Pedidos" que lea `notificaciones_pedido/{uid}/items` con onSnapshot
+- Tipo "invitacion_pedido": mostrar botones "Unirse" y "Rechazar"
+- Tipo "cobro": mostrar desglose (cartas + envío + total)
+- Tipo "llegada": mostrar aviso de que el pedido llegó
+
+#### Sidebar
+- Agregar ítem de navegación "Pedidos" con ícono de caja/paquete apuntando a `/pedidos`
+- Integrar el conteo de notificaciones de pedido no leídas al badge existente del perfil (sumar a las de torneos y solicitudes de amistad)
+
 ## Comandos
 - Frontend: `cd frontend && npm run dev`
 - Backend: `cd backend && go run cmd/main.go`

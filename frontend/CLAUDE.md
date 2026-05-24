@@ -157,4 +157,66 @@ src/
 - `waitForAuth()` en los `load()` functions garantiza que el estado de auth esté listo antes de verificar roles
 - `ensureUserProfile()` se llama automáticamente en el auth observer al primer login, creando el documento en `/users/{uid}` sin sobreescribir datos existentes
 - `resolveUserProfiles(uids)` usa caché en memoria (`userCache`) para evitar N+1 queries a Firestore
+
+## Módulo de Pedidos Grupales de Cartas Yu-Gi-Oh
+
+Este módulo es completamente independiente del módulo de torneos TCG. Reutiliza el sistema de autenticación existente (Firebase Auth + Google OAuth) y los perfiles de usuario de Firestore, pero no interactúa con las colecciones de torneos.
+
+### Stack
+- SvelteKit 5 Runes (`$state`, `$derived`, `$effect`)
+- Tailwind CSS 4 + DaisyUI 5 (tema oscuro TCG)
+- Firebase SDK 12 (Firestore real-time + Auth)
+- Vite 8 + Vitest 4
+
+### Nuevas rutas
+- `frontend/src/routes/pedidos/+page.svelte` → lista de pedidos del usuario
+- `frontend/src/routes/pedidos/nuevo/+page.svelte` → formulario de creación
+- `frontend/src/routes/pedidos/[id]/+page.svelte` → detalle del pedido
+- `frontend/src/routes/pedidos/[inviteCode]/join/+page.svelte` → página pública para unirse
+
+### Nuevos componentes
+- `frontend/src/lib/components/pedidos/BuscadorCartas.svelte` → buscador con debounce contra YGOPRODECK
+- `frontend/src/lib/components/pedidos/CartaItem.svelte` → carta con cantidad, precio, subtotal y botón eliminar
+- `frontend/src/lib/components/pedidos/ResumenParticipante.svelte` → resumen de un participante (nombre + total de cartas)
+- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar
+- `frontend/src/lib/components/pedidos/InvitarAmigosModal.svelte` → igual que InviteFriendsModal adaptado para pedidos
+
+### Nuevos servicios
+- `frontend/src/lib/types/pedidos.ts` → interfaces TypeScript
+- `frontend/src/lib/services/pedidos_api.ts` → cliente REST hacia el backend Go
+- `frontend/src/lib/services/pedidos_firestore.ts` → suscripciones onSnapshot a Firestore
+
+### Vista del detalle `/pedidos/[id]` según estado y rol
+
+**Estado `abierto`:**
+- Buscador de cartas Yu-Gi-Oh con debounce
+- Lista de cartas propias con cantidad, precio unitario, subtotal y botón eliminar
+- Total propio acumulado visible
+- Panel con resumen de todos los participantes (nombre + total de sus cartas)
+- Si es organizador: botón "Cerrar Pedido" (abre CerrarPedidoModal) + botón "Invitar Amigos" (abre InvitarAmigosModal) + botón "Copiar link de invitación"
+
+**Estado `cerrado`, `en_camino` o `entregado`:**
+- Tabla resumen con cada participante: subtotal cartas + parte del envío + total a pagar
+- Si hay tracking: mostrarlo con el courier y link al sitio correspondiente
+- Si es organizador y no hay tracking aún: formulario para cargar tracking + selector de courier
+- Si es organizador y estado != "entregado": botón "Marcar como Entregado"
+
+### Notificaciones de pedido en el perfil
+- En `/profile/+page.svelte` agregar una sección nueva "Notificaciones de Pedidos" que lea `notificaciones_pedido/{uid}/items` con onSnapshot
+- Tipo "invitacion_pedido": mostrar botones "Unirse" y "Rechazar"
+- Tipo "cobro": mostrar desglose (cartas + envío + total)
+- Tipo "llegada": mostrar aviso de que el pedido llegó
+
+### Sidebar
+- Agregar ítem de navegación "Pedidos" con ícono de caja/paquete apuntando a `/pedidos`
+- Integrar el conteo de notificaciones de pedido no leídas al badge existente del perfil (sumar a las de torneos y solicitudes de amistad)
+
+### Patrones
+- Frontend lee Firestore con `onSnapshot` para datos en tiempo real
+- Mutaciones van todas por el backend Go
+- Svelte Runes: `$state`, `$derived`, `$effect` — NO usar stores de Svelte 4
+- No usar `<form>` en componentes Svelte, usar `onclick` handlers
+- Mismo sistema de CORS ya configurado
+- DaisyUI 5 para componentes, misma paleta de colores del tema TCG oscuro existente
+- Desuscribirse siempre de onSnapshot en onDestroy
 - El perfil de usuario **no guarda** el `photoURL` de Google por defecto — el avatar se configura manualmente
