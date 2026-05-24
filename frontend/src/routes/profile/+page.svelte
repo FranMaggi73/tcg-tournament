@@ -1,13 +1,11 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount } from 'svelte';
 	import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
 	import { getUserProfile, updateUserProfile, resolveUserProfiles } from '$lib/services/user';
 	import { friendshipApi, tournamentApi } from '$lib/services/api';
 	import { notificationService } from '$lib/services/notifications';
-	import { pedidosApi } from '$lib/services/pedidos_api';
-	import { PedidosFirestore } from '$lib/services/pedidos_firestore';
 	import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
-	import type { UserProfile, Friendship, Notification, NotificacionPedido } from '$lib/types/firebase';
+	import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
 
 	let { data } = $props();
 	let profile = $state<UserProfile | null>(null);
@@ -26,11 +24,6 @@
 	// Notifications state
 	let notifications = $state<Notification[]>([]);
 	let isNotifLoading = $state(false);
-
-	// Pedidos notifications state
-	let pedidosNotifications = $state<NotificacionPedido[]>([]);
-	let isPedidosNotifLoading = $state(false);
-	let unsubscribePedidosNotifications: (() => void) | null = null;
 
 	async function resolveFriendUids() {
 		const uids: string[] = [];
@@ -70,19 +63,12 @@
 				loadFriends(),
 				loadPendingRequests(),
 				loadNotifications(),
-				loadPedidosNotifications(),
 				refreshInvitationCount()
 			]);
 		} catch (e: any) {
 			errorMessage = e.message;
 		} finally {
 			isLoading = false;
-		}
-	});
-
-	onDestroy(() => {
-		if (unsubscribePedidosNotifications) {
-			unsubscribePedidosNotifications();
 		}
 	});
 
@@ -134,21 +120,6 @@
 			console.error('[profile] Error loading notifications:', e);
 		} finally {
 			isNotifLoading = false;
-		}
-	}
-
-	async function loadPedidosNotifications() {
-		if (!authStore.user) return;
-		isPedidosNotifLoading = true;
-		try {
-			const uid = authStore.user.uid;
-			unsubscribePedidosNotifications = PedidosFirestore.subscribeToPedidosNotifications(uid, (notificaciones) => {
-				pedidosNotifications = notificaciones;
-			});
-		} catch (e: any) {
-			console.error('[profile] Error loading pedidos notifications:', e);
-		} finally {
-			isPedidosNotifLoading = false;
 		}
 	}
 
@@ -234,28 +205,6 @@
 
 	function getPhotoURL(uid: string): string | null {
 		return friendProfiles[uid]?.photoURL || null;
-	}
-
-	async function handleJoinPedido(notification: NotificacionPedido) {
-		try {
-			await pedidosApi.unirseAPedido(notification.pedidoId);
-			await PedidosFirestore.markNotificationAsRead(authStore.user?.uid || '', notification.id);
-			alert('¡Te has unido al pedido exitosamente!');
-			await loadPedidosNotifications();
-			await refreshInvitationCount();
-		} catch (e: any) {
-			alert(`Error al unirse al pedido: ${e.message}`);
-		}
-	}
-
-	async function handleMarkPedidoNotificationAsRead(notificationId: string) {
-		try {
-			await PedidosFirestore.markNotificationAsRead(authStore.user?.uid || '', notificationId);
-			await loadPedidosNotifications();
-			await refreshInvitationCount();
-		} catch (e: any) {
-			console.error('Error marking notification as read:', e);
-		}
 	}
 </script>
 
@@ -377,14 +326,14 @@
 			<div class="lg:col-span-2 space-y-6">
 				<!-- Notifications Card -->
 				<div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-					<h2 class="text-xl font-bold text-primary mb-6">Invitaciones de Torneos</h2>
+					<h2 class="text-xl font-bold text-primary mb-6">Invitaciones Recibidas</h2>
 
 					{#if isNotifLoading}
 						<div class="flex justify-center py-8">
 							<span class="loading loading-spinner loading-md text-primary"></span>
 						</div>
 					{:else if notifications.length === 0}
-						<p class="text-center py-8 opacity-50 italic">No tienes invitaciones de torneos pendientes.</p>
+						<p class="text-center py-8 opacity-50 italic">No tienes invitaciones pendientes.</p>
 					{:else}
 						<div class="space-y-4">
 							{#each notifications as notif}
@@ -425,47 +374,6 @@
 									{:else}
 										<span class="badge badge-ghost badge-xs ml-4">Expirada</span>
 									{/if}
-								</div>
-							{/each}
-						</div>
-					{/if}
-				</div>
-
-				<!-- Pedidos Notifications Card -->
-				<div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-					<h2 class="text-xl font-bold text-primary mb-6">Notificaciones de Pedidos</h2>
-
-					{#if isPedidosNotifLoading}
-						<div class="flex justify-center py-8">
-							<span class="loading loading-spinner loading-md text-primary"></span>
-						</div>
-					{:else if pedidosNotifications.length === 0}
-						<p class="text-center py-8 opacity-50 italic">No tienes notificaciones de pedidos.</p>
-					{:else}
-						<div class="space-y-4">
-							{#each pedidosNotifications as notif}
-								<div class="flex items-center justify-between p-4 bg-base-300 rounded-box border border-base-300 {notif.leida ? 'opacity-50' : 'ring-1 ring-primary' }">
-									<div class="flex flex-col flex-1 min-w-0">
-										<p class="font-bold text-sm truncate">{notif.pedidoNombre}</p>
-										<p class="text-xs opacity-60">{notif.tipo === 'invitacion_pedido' ? `Invitación de ${notif.organizadorNombre}` : notif.tipo === 'cobro' ? `Cobro: subtotal $${notif.subtotalCartas} + $${notif.costoEnvioPropio} envío` : 'Pedido entregado'}</p>
-									</div>
-									<div class="flex gap-2 ml-4 shrink-0">
-										{#if notif.tipo === 'invitacion_pedido'}
-											<button
-												class="btn btn-primary btn-xs"
-												onclick={() => handleJoinPedido(notif)}
-											>
-												Unirse
-											</button>
-										{:else}
-											<button
-												class="btn btn-outline btn-xs"
-												onclick={() => handleMarkPedidoNotificationAsRead(notif.id)}
-											>
-												Leer
-											</button>
-										{/if}
-									</div>
 								</div>
 							{/each}
 						</div>
@@ -543,14 +451,14 @@
 							{#if isAddingFriend}
 								<span class="loading loading-spinner"></span>
 							{:else}
-								Añadir
+								Anadir
 							{/if}
 						</button>
 					</div>
 
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 						{#each friends as friend}
-							{@const friendUid = friend.user1Id === authStore.user?.uid ? friend.user2Id : friend.user2Id}
+							{@const friendUid = friend.user1Id === authStore.user?.uid ? friend.user2Id : friend.user1Id}
 							{@const friendName = getDisplayName(friendUid)}
 							{@const friendPhoto = getPhotoURL(friendUid)}
 							<div class="flex items-center gap-3 p-3 bg-base-300 rounded-box border border-base-300">
@@ -576,6 +484,6 @@
 					</div>
 				</div>
 			</div>
-		{/if}
-	</div>
+		</div>
+	{/if}
 </div>
