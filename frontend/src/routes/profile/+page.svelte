@@ -18,6 +18,10 @@
   let isSaving = $state(false);
   let errorMessage = $state('');
   let copiedUid = $state(false);
+  let saveSuccess = $state(false);
+
+  // Tab activo del panel derecho
+  let activeTab = $state<'invitaciones' | 'amigos' | 'pedidos'>('invitaciones');
 
   // Friends state
   let friends = $state<Friendship[]>([]);
@@ -34,13 +38,16 @@
   let pedidoNotifications = $state<NotificacionPedido[]>([]);
   let unsubPedidoNotifs: (() => void) | null = null;
 
+  // Badges para tabs
+  let invitacionesBadge = $derived(
+    notifications.filter(n => !n.read).length +
+    pendingRequests.length
+  );
+  let pedidosBadge = $derived(pedidoNotifications.filter(n => !n.leida).length);
+
   onMount(async () => {
     await waitForAuth();
-
-    if (!authStore.user) {
-      isLoading = false;
-      return;
-    }
+    if (!authStore.user) { isLoading = false; return; }
 
     try {
       profile = await getUserProfile(authStore.user.uid);
@@ -53,7 +60,6 @@
         };
       }
 
-      // Set up pedidos notifications subscription
       if (authStore.user?.uid) {
         const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
         unsubPedidoNotifs = onSnapshot(notifRef, (snapshot) => {
@@ -89,9 +95,7 @@
     }
   });
 
-  onDestroy(() => {
-    unsubPedidoNotifs?.();
-  });
+  onDestroy(() => { unsubPedidoNotifs?.(); });
 
   async function handleCopyUid() {
     if (!profile?.uid) return;
@@ -100,12 +104,6 @@
       copiedUid = true;
       setTimeout(() => { copiedUid = false; }, 2000);
     } catch {
-      const textArea = document.createElement('textarea');
-      textArea.value = profile.uid;
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
       copiedUid = true;
       setTimeout(() => { copiedUid = false; }, 2000);
     }
@@ -116,9 +114,7 @@
       const all = await friendshipApi.getFriends();
       friends = all ?? [];
       await resolveFriendUids();
-    } catch (e: any) {
-      console.error('Error loading friends:', e);
-    }
+    } catch {}
   }
 
   async function loadPendingRequests() {
@@ -126,19 +122,14 @@
       const result = await friendshipApi.getPendingRequests();
       pendingRequests = result ?? [];
       await resolveFriendUids();
-    } catch (e: any) {
-      console.error('Error loading pending requests:', e);
-    }
+    } catch {}
   }
 
   async function loadNotifications() {
     if (!authStore.user) return;
     isNotifLoading = true;
     try {
-      const uid = authStore.user.uid;
-      notifications = await notificationService.getNotifications(uid);
-    } catch (e: any) {
-      console.error('[profile] Error loading notifications:', e);
+      notifications = await notificationService.getNotifications(authStore.user.uid);
     } finally {
       isNotifLoading = false;
     }
@@ -146,13 +137,9 @@
 
   async function resolveFriendUids() {
     const uids: string[] = [];
-    for (const f of friends) {
+    for (const f of [...friends, ...pendingRequests]) {
       if (!friendProfiles[f.user1Id]) uids.push(f.user1Id);
       if (!friendProfiles[f.user2Id]) uids.push(f.user2Id);
-    }
-    for (const r of pendingRequests) {
-      if (!friendProfiles[r.user1Id]) uids.push(r.user1Id);
-      if (!friendProfiles[r.user2Id]) uids.push(r.user2Id);
     }
     if (uids.length > 0) {
       const resolved = await resolveUserProfiles(uids);
@@ -165,12 +152,9 @@
       const playerName = profile?.displayName || authStore.user?.displayName || 'Jugador';
       await tournamentApi.joinByCode(notification.inviteCode, authStore.user?.email || '', playerName);
       await notificationService.markAsReadAndDelete(notification.id);
-      alert('¡Te has unido al torneo exitosamente!');
       await loadNotifications();
       await refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error al unirse: ${e.message}`);
-    }
+    } catch (e: any) { alert(`Error al unirse: ${e.message}`); }
   }
 
   async function handleRejectInvite(notificationId: string) {
@@ -178,9 +162,7 @@
       await notificationService.markAsReadAndDelete(notificationId);
       await loadNotifications();
       await refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error al rechazar invitación: ${e.message}`);
-    }
+    } catch {}
   }
 
   async function handleAddFriend() {
@@ -188,55 +170,38 @@
     isAddingFriend = true;
     try {
       await friendshipApi.addFriend(friendSearch);
-      alert('Solicitud de amistad enviada');
       friendSearch = '';
-    } catch (e: any) {
-      alert(`Error: ${e.message}`);
-    } finally {
-      isAddingFriend = false;
-    }
+      alert('Solicitud enviada');
+    } catch (e: any) { alert(`Error: ${e.message}`); }
+    finally { isAddingFriend = false; }
   }
 
   async function handleAcceptRequest(friendshipId: string) {
     try {
       await friendshipApi.updateStatus(friendshipId, 'accepted');
-      await loadFriends();
-      await loadPendingRequests();
-      await refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error al aceptar solicitud: ${e.message}`);
-    }
+      await Promise.all([loadFriends(), loadPendingRequests(), refreshInvitationCount()]);
+    } catch {}
   }
 
   async function handleDeclineRequest(friendshipId: string) {
     try {
       await friendshipApi.updateStatus(friendshipId, 'declined');
-      await loadPendingRequests();
-      await refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error al rechazar solicitud: ${e.message}`);
-    }
+      await Promise.all([loadPendingRequests(), refreshInvitationCount()]);
+    } catch {}
   }
 
   async function handleSave() {
     if (!profile) return;
-
     isSaving = true;
     errorMessage = '';
     try {
-      await updateUserProfile(profile.uid, {
-        photoURL: profile.photoURL,
-        bio: profile.bio
-      });
-      alert('Perfil actualizado con exito');
-    } catch (e: any) {
-      errorMessage = e.message;
-    } finally {
-      isSaving = false;
-    }
+      await updateUserProfile(profile.uid, { photoURL: profile.photoURL, bio: profile.bio });
+      saveSuccess = true;
+      setTimeout(() => { saveSuccess = false; }, 2500);
+    } catch (e: any) { errorMessage = e.message; }
+    finally { isSaving = false; }
   }
 
-  // Pedidos notifications handlers
   async function handleJoinPedido(noti: NotificacionPedido) {
     try {
       if (noti.inviteCode && noti.pedidoId) {
@@ -245,383 +210,365 @@
       const notifRef = doc(db, `notificaciones_pedido/${authStore.user?.uid}/items/${noti.id}`);
       await updateDoc(notifRef, { leida: true });
       setTimeout(() => deleteDoc(notifRef).catch(() => {}), 500);
-      alert('¡Te has unido al pedido exitosamente!');
       refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error al unirse: ${e.message}`);
-    }
+      goto(`/pedidos/${noti.pedidoId}`);
+    } catch (e: any) { alert(`Error al unirse: ${e.message}`); }
   }
 
-  async function handleRejectPedidoNotification(notiId: string) {
+  async function handleDismissPedidoNotif(notiId: string) {
     try {
       const notifRef = doc(db, `notificaciones_pedido/${authStore.user?.uid}/items/${notiId}`);
       await updateDoc(notifRef, { leida: true });
       setTimeout(() => deleteDoc(notifRef).catch(() => {}), 500);
       refreshInvitationCount();
-    } catch (e: any) {
-      alert(`Error: ${e.message}`);
-    }
+    } catch {}
   }
 
-  function getDisplayName(uid: string): string {
+  function getDisplayName(uid: string) {
     return friendProfiles[uid]?.displayName || uid.substring(0, 8) + '...';
   }
-
-  function getPhotoURL(uid: string): string | null {
+  function getPhotoURL(uid: string) {
     return friendProfiles[uid]?.photoURL || null;
+  }
+  function getFriendUid(f: Friendship) {
+    return f.user1Id === authStore.user?.uid ? f.user2Id : f.user1Id;
   }
 </script>
 
-<div class="p-8 max-w-4xl mx-auto">
-  <header class="flex flex-col items-center text-center mb-12">
-    <div class="avatar mb-4">
-      <div class="w-24 h-24 rounded-full ring ring-primary ring-offset-base-100 ring-offset-2 overflow-hidden">
-        {#if profile?.photoURL}
-          <img src={profile.photoURL} alt="Avatar" />
-        {:else}
-          <div class="bg-base-300 w-full h-full flex items-center justify-center text-2xl font-bold text-primary">
-            {profile?.displayName?.charAt(0).toUpperCase() || 'U'}
-          </div>
-        {/if}
-      </div>
-    </div>
-    <h1 class="text-3xl font-bold text-primary">{profile?.displayName || authStore.user?.displayName || 'Mi Perfil'}</h1>
-    <p class="text-base-content/60">{authStore.user?.email}</p>
-  </header>
+<div class="min-h-screen p-6 lg:p-10">
   {#if isLoading}
-    <div class="flex justify-center py-20">
+    <div class="flex justify-center items-center min-h-[60vh]">
       <span class="loading loading-ring loading-lg text-primary"></span>
     </div>
   {:else if profile}
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-      <!-- Profile Settings -->
-      <div class="lg:col-span-1 card bg-base-200 shadow-xl border border-base-300 p-8">
-        <div class="space-y-6">
-          <!-- Mi UID - Compartible -->
-          <div class="form-control">
-            <label class="label" for="profile-uid">
-              <span class="label-text font-bold">Mi ID</span>
-            </label>
-            <div class="flex gap-2">
-              <input
-                id="profile-uid"
-                type="text"
-                value={profile.uid}
-                readonly
-                class="input input-bordered w-full text-xs font-mono bg-base-300"
-              />
-              <button
-                class="btn btn-outline btn-sm {copiedUid ? 'btn-success' : ''}"
-                onclick={handleCopyUid}
-              >
-                {#if copiedUid}
-                  Copiado
+    <div class="max-w-6xl mx-auto flex flex-col lg:flex-row gap-6">
+
+      <!-- ── Columna izquierda: Tarjeta de perfil ────────────────── -->
+      <aside class="w-full lg:w-80 shrink-0">
+        <div class="card bg-base-200 border border-base-300 shadow-lg sticky top-6">
+          <!-- Avatar + nombre -->
+          <div class="flex flex-col items-center pt-8 pb-6 px-6 border-b border-base-300">
+            <div class="relative mb-4">
+              <div class="w-24 h-24 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-base-200 overflow-hidden bg-base-300 flex items-center justify-center">
+                {#if profile.photoURL}
+                  <img src={profile.photoURL} alt="Avatar" class="w-full h-full object-cover" />
                 {:else}
-                  Copiar
+                  <span class="text-3xl font-bold text-primary">
+                    {profile.displayName?.charAt(0).toUpperCase() || 'U'}
+                  </span>
                 {/if}
-              </button>
+              </div>
             </div>
+            <h2 class="text-xl font-bold text-center">{profile.displayName}</h2>
+            <p class="text-sm text-base-content/50 text-center mt-0.5">{authStore.user?.email}</p>
+            {#if profile.bio}
+              <p class="text-sm text-base-content/60 text-center mt-3 italic">"{profile.bio}"</p>
+            {/if}
           </div>
 
-          <div class="divider my-0"></div>
-
-          <!-- Nombre (readonly, viene de Google) -->
-          <div class="form-control">
-            <label class="label" for="profile-name">
-              <span class="label-text font-bold">Nombre</span>
-            </label>
-            <input
-              id="profile-name"
-              type="text"
-              value={profile.displayName}
-              readonly
-              class="input input-bordered w-full bg-base-300"
-            />
-          </div>
-
-          <div class="form-control">
-            <label class="label" for="profile-avatar">
-              <span class="label-text font-bold">URL de Avatar</span>
-            </label>
-            <input
-              id="profile-avatar"
-              type="text"
-              bind:value={profile.photoURL}
-              placeholder="https://..."
-              class="input input-bordered w-full"
-            />
-          </div>
-
-          <div class="form-control">
-            <label class="label" for="profile-bio">
-              <span class="label-text font-bold">Biografia</span>
-            </label>
-            <textarea
-              id="profile-bio"
-              bind:value={profile.bio}
-              placeholder="Cuentanos sobre tu mazo favorito..."
-              class="textarea textarea-bordered w-full h-24"
-            ></textarea>
-          </div>
-
-          {#if errorMessage}
-            <div class="alert alert-error py-2 text-sm">
-              <span>{errorMessage}</span>
+          <!-- Formulario -->
+          <div class="p-6 space-y-4">
+            <!-- UID -->
+            <div>
+              <label class="label py-1" for="uid">
+                <span class="label-text text-xs font-semibold uppercase tracking-wide opacity-50">Mi ID</span>
+              </label>
+              <div class="flex gap-2">
+                <input
+                  id="uid"
+                  type="text"
+                  value={profile.uid}
+                  readonly
+                  class="input input-sm input-bordered flex-1 font-mono text-xs bg-base-300 min-w-0"
+                />
+                <button
+                  class="btn btn-sm {copiedUid ? 'btn-success' : 'btn-outline'} shrink-0"
+                  onclick={handleCopyUid}
+                >
+                  {copiedUid ? '✓' : 'Copiar'}
+                </button>
+              </div>
             </div>
-          {/if}
 
-          <div class="flex justify-center mt-8">
+            <!-- Avatar URL -->
+            <div>
+              <label class="label py-1" for="avatar">
+                <span class="label-text text-xs font-semibold uppercase tracking-wide opacity-50">URL de Avatar</span>
+              </label>
+              <input
+                id="avatar"
+                type="text"
+                bind:value={profile.photoURL}
+                placeholder="https://..."
+                class="input input-sm input-bordered w-full"
+              />
+            </div>
+
+            <!-- Bio -->
+            <div>
+              <label class="label py-1" for="bio">
+                <span class="label-text text-xs font-semibold uppercase tracking-wide opacity-50">Biografía</span>
+              </label>
+              <textarea
+                id="bio"
+                bind:value={profile.bio}
+                placeholder="Tu mazo favorito..."
+                rows="3"
+                class="textarea textarea-bordered w-full text-sm resize-none"
+              ></textarea>
+            </div>
+
+            {#if errorMessage}
+              <div class="alert alert-error py-2 text-xs"><span>{errorMessage}</span></div>
+            {/if}
+
             <button
-              class="btn btn-primary w-full max-w-xs"
+              class="btn btn-primary w-full {saveSuccess ? 'btn-success' : ''}"
               onclick={handleSave}
               disabled={isSaving}
             >
               {#if isSaving}
-                <span class="loading loading-spinner"></span>
-              {/if}
-              Guardar Cambios
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Pedidos Notifications Card -->
-
-      {#if pedidoNotifications.length > 0}
-        <div class="lg:col-span-2 space-y-6">
-          <div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-            <h2 class="text-xl font-bold text-primary mb-6">Notificaciones de Pedidos</h2>
-            <div class="space-y-4">
-              {#each pedidoNotifications as noti}
-                {#if noti.tipo === 'invitacion_pedido'}
-                  <div class="flex items-center justify-between p-4 bg-base-300 rounded-box border border-base-300">
-                    <div class="flex flex-col flex-1 min-w-0">
-                      <p class="font-bold text-sm">{noti.organizadorNombre} te invitó al pedido <span class="text-primary">{noti.pedidoNombre}</span></p>
-                    </div>
-                    <div class="flex gap-2 ml-4 shrink-0">
-                      <button
-                        class="btn btn-error btn-outline btn-xs"
-                        onclick={() => handleRejectPedidoNotification(noti.id)}
-                      >Rechazar</button>
-                      <button
-                        class="btn btn-primary btn-xs"
-                        onclick={() => handleJoinPedido(noti)}
-                      >Unirse</button>
-                    </div>
-                  </div>
-
-                {:else if noti.tipo === 'cobro'}
-                  <div class="p-4 bg-base-300 rounded-box border border-base-300">
-                    <div class="flex justify-between items-start mb-2">
-                      <p class="font-bold text-sm">
-                        💰 Cobro — <a href="/pedidos/{noti.pedidoId}" class="text-primary hover:underline">{noti.pedidoNombre}</a>
-                      </p>
-                      <button
-                        class="btn btn-ghost btn-xs opacity-50 hover:opacity-100 ml-2 shrink-0"
-                        onclick={() => handleRejectPedidoNotification(noti.id)}
-                        title="Marcar como vista"
-                      >✕</button>
-                    </div>
-                    <div class="text-sm space-y-1">
-                      <div class="flex justify-between">
-                        <span class="opacity-60">Cartas:</span>
-                        <span>${noti.subtotalCartas?.toFixed(2) ?? '0.00'}</span>
-                      </div>
-                      <div class="flex justify-between">
-                        <span class="opacity-60">Envío:</span>
-                        <span>${noti.costoEnvioPropio?.toFixed(2) ?? '0.00'}</span>
-                      </div>
-                      <div class="flex justify-between font-bold border-t border-base-100 pt-1">
-                        <span>Total a pagar:</span>
-                        <span class="text-primary">${noti.total?.toFixed(2) ?? '0.00'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                {:else if noti.tipo === 'llegada'}
-                  <div class="flex items-center justify-between p-4 bg-success/20 rounded-box border border-success">
-                    <div>
-                      <p class="font-bold text-success text-sm">📦 ¡Tu pedido llegó!</p>
-                      <a href="/pedidos/{noti.pedidoId}" class="text-sm text-success hover:underline">{noti.pedidoNombre}</a>
-                    </div>
-                    <button
-                      class="btn btn-ghost btn-xs opacity-60 hover:opacity-100 ml-4 shrink-0"
-                      onclick={() => handleRejectPedidoNotification(noti.id)}
-                      title="Marcar como vista"
-                    >✕</button>
-                  </div>
-                {/if}
-              {/each}
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      <!-- Notifications Card -->
-      <div class="lg:col-span-2 space-y-6">
-        <div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-          <h2 class="text-xl font-bold text-primary mb-6">Invitaciones Recibidas</h2>
-
-          {#if isNotifLoading}
-            <div class="flex justify-center py-8">
-              <span class="loading loading-spinner loading-md text-primary"></span>
-            </div>
-          {:else if notifications.length === 0}
-            <p class="text-center py-8 opacity-50 italic">No tienes invitaciones pendientes.</p>
-          {:else}
-            <div class="space-y-4">
-              {#each notifications as notif}
-                {@const isExpired = notif.expiresAt && new Date(notif.expiresAt) <= new Date()}
-                {@const expiresLabel = notif.expiresAt
-                  ? (() => {
-                      const diff = new Date(notif.expiresAt).getTime() - Date.now();
-                      if (diff <= 0) return 'Expirada';
-                      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-                      if (days > 0) return `Expira en ${days}d`;
-                      const hours = Math.floor(diff / (1000 * 60 * 60));
-                      if (hours > 0) return `Expira en ${hours}h`;
-                      const mins = Math.floor(diff / (1000 * 60));
-                      return `Expira en ${mins}m`;
-                    })()
-                  : ''}
-                <div class="flex items-center justify-between p-4 bg-base-300 rounded-box border border-base-300 {notif.read || isExpired ? 'opacity-50' : 'ring-1 ring-primary' }">
-                  <div class="flex flex-col flex-1 min-w-0">
-                    <p class="font-bold text-sm truncate">{notif.message}</p>
-                    <p class="text-xs opacity-60">{notif.tournamentName}</p>
-                    <p class="text-xs opacity-40 mt-1">{expiresLabel}</p>
-                  </div>
-                  {#if !isExpired}
-                    <div class="flex gap-2 ml-4 shrink-0">
-                      <button
-                        class="btn btn-error btn-outline btn-xs"
-                        onclick={() => handleRejectInvite(notif.id)}
-                      >
-                        Rechazar
-                      </button>
-                      <button
-                        class="btn btn-primary btn-xs"
-                        onclick={() => handleJoinTournament(notif)}
-                      >
-                        Unirse
-                      </button>
-                    </div>
-                  {:else}
-                    <span class="badge badge-ghost badge-xs ml-4">Expirada</span>
-                  {/if}
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Pending Friend Requests Card -->
-      <div class="lg:col-span-2 space-y-6">
-        <div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-          <h2 class="text-xl font-bold text-primary mb-6">Solicitudes de Amistad</h2>
-
-          {#if pendingRequests.length === 0}
-            <p class="text-center py-8 opacity-50 italic">No tienes solicitudes de amistad pendientes.</p>
-          {:else}
-            <div class="space-y-3">
-              {#each pendingRequests as request}
-                {@const senderUid = request.user1Id}
-                {@const senderName = getDisplayName(senderUid)}
-                {@const senderPhoto = getPhotoURL(senderUid)}
-                <div class="flex items-center justify-between p-4 bg-base-300 rounded-box border border-base-300">
-                  <div class="flex items-center gap-3">
-                    <div class="avatar placeholder">
-                      <div class="bg-neutral text-neutral-content rounded-full w-10 overflow-hidden">
-                        {#if senderPhoto}
-                          <img src={senderPhoto} alt="avatar" class="w-full h-full object-cover" />
-                        {:else}
-                          <div class="w-full h-full flex items-center justify-center text-xs font-bold">
-                            {senderName.charAt(0).toUpperCase()}
-                          </div>
-                        {/if}
-                      </div>
-                    </div>
-                    <div>
-                      <p class="text-sm font-bold">{senderName}</p>
-                      <p class="text-xs opacity-50">Quiere ser tu amigo</p>
-                    </div>
-                  </div>
-                  <div class="flex gap-2">
-                    <button
-                      class="btn btn-success btn-xs"
-                      onclick={() => handleAcceptRequest(request.id)}
-                    >
-                      Aceptar
-                    </button>
-                    <button
-                      class="btn btn-error btn-xs btn-outline"
-                      onclick={() => handleDeclineRequest(request.id)}
-                    >
-                      Rechazar
-                    </button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Friends List Card -->
-      <div class="lg:col-span-2 space-y-6">
-        <div class="card bg-base-200 shadow-xl border border-base-300 p-8">
-          <h2 class="text-xl font-bold text-primary mb-6">Mis Amigos</h2>
-
-          <p class="text-sm opacity-60 mb-4">Pega el ID de tu amigo para enviarle una solicitud. Tu amigo puede copiar su ID desde su perfil.</p>
-
-          <div class="flex gap-2 mb-6">
-            <input
-              type="text"
-              bind:value={friendSearch}
-              placeholder="Pega el ID de tu amigo aqui..."
-              class="input input-bordered flex-1 font-mono text-sm"
-            />
-            <button
-              class="btn btn-primary"
-              onclick={handleAddFriend}
-              disabled={isAddingFriend}
-            >
-              {#if isAddingFriend}
-                <span class="loading loading-spinner"></span>
+                <span class="loading loading-spinner loading-xs"></span>
+              {:else if saveSuccess}
+                ✓ Guardado
               {:else}
-                Anadir
+                Guardar Cambios
               {/if}
             </button>
           </div>
+        </div>
+      </aside>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {#each friends as friend}
-              {@const friendUid = friend.user1Id === authStore.user?.uid ? friend.user2Id : friend.user1Id}
-              {@const friendName = getDisplayName(friendUid)}
-              {@const friendPhoto = getPhotoURL(friendUid)}
-              <div class="flex items-center gap-3 p-3 bg-base-300 rounded-box border border-base-300">
-                <div class="avatar placeholder">
-                  <div class="bg-neutral text-neutral-content rounded-full w-10 overflow-hidden">
-                    {#if friendPhoto}
-                      <img src={friendPhoto} alt="avatar" class="w-full h-full object-cover" />
-                    {:else}
-                      <div class="w-full h-full flex items-center justify-center text-xs font-bold">
-                        {friendName.charAt(0).toUpperCase()}
+      <!-- ── Columna derecha: Tabs de social / notificaciones ───── -->
+      <main class="flex-1 min-w-0">
+        <!-- Tab bar -->
+        <div class="flex gap-1 mb-4 bg-base-200 border border-base-300 rounded-xl p-1">
+          {#each [
+            { id: 'invitaciones', label: 'Invitaciones', badge: invitacionesBadge },
+            { id: 'amigos',       label: 'Amigos',       badge: 0 },
+            { id: 'pedidos',      label: 'Pedidos',      badge: pedidosBadge }
+          ] as tab}
+            <button
+              class="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-medium transition-all
+                {activeTab === tab.id
+                  ? 'bg-primary text-primary-content shadow-sm'
+                  : 'text-base-content/60 hover:text-base-content hover:bg-base-300'}"
+              onclick={() => activeTab = tab.id as any}
+            >
+              {tab.label}
+              {#if tab.badge > 0}
+                <span class="badge badge-xs {activeTab === tab.id ? 'badge-primary-content bg-white/20 text-white' : 'badge-primary'}">
+                  {tab.badge > 9 ? '9+' : tab.badge}
+                </span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+
+        <!-- ── Tab: Invitaciones ────────────────────────────────── -->
+        {#if activeTab === 'invitaciones'}
+          <div class="space-y-4">
+            <!-- Solicitudes de amistad pendientes -->
+            {#if pendingRequests.length > 0}
+              <div class="card bg-base-200 border border-base-300 shadow-sm">
+                <div class="card-body p-5">
+                  <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">
+                    Solicitudes de Amistad ({pendingRequests.length})
+                  </h3>
+                  <div class="space-y-2">
+                    {#each pendingRequests as request}
+                      {@const senderName = getDisplayName(request.user1Id)}
+                      {@const senderPhoto = getPhotoURL(request.user1Id)}
+                      <div class="flex items-center justify-between p-3 bg-base-300 rounded-lg">
+                        <div class="flex items-center gap-3">
+                          <div class="w-9 h-9 rounded-full overflow-hidden bg-neutral flex items-center justify-center shrink-0">
+                            {#if senderPhoto}
+                              <img src={senderPhoto} alt="avatar" class="w-full h-full object-cover" />
+                            {:else}
+                              <span class="text-xs font-bold text-neutral-content">{senderName.charAt(0).toUpperCase()}</span>
+                            {/if}
+                          </div>
+                          <div>
+                            <p class="text-sm font-semibold">{senderName}</p>
+                            <p class="text-xs opacity-50">Quiere ser tu amigo</p>
+                          </div>
+                        </div>
+                        <div class="flex gap-2 shrink-0">
+                          <button class="btn btn-xs btn-success" onclick={() => handleAcceptRequest(request.id)}>Aceptar</button>
+                          <button class="btn btn-xs btn-outline btn-error" onclick={() => handleDeclineRequest(request.id)}>Rechazar</button>
+                        </div>
                       </div>
-                    {/if}
+                    {/each}
                   </div>
-                </div>
-                <div class="flex-1 overflow-hidden">
-                  <p class="text-sm font-bold truncate">{friendName}</p>
                 </div>
               </div>
-            {/each}
-            {#if friends.length === 0}
-              <p class="text-center col-span-2 py-8 opacity-50 italic">Aun no tienes amigos agregados.</p>
+            {/if}
+
+            <!-- Invitaciones de torneo -->
+            <div class="card bg-base-200 border border-base-300 shadow-sm">
+              <div class="card-body p-5">
+                <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">Torneos</h3>
+                {#if isNotifLoading}
+                  <div class="flex justify-center py-8">
+                    <span class="loading loading-spinner loading-md text-primary"></span>
+                  </div>
+                {:else if notifications.length === 0}
+                  <div class="text-center py-10">
+                    <p class="text-4xl mb-3">📭</p>
+                    <p class="text-sm opacity-50">Sin invitaciones pendientes</p>
+                  </div>
+                {:else}
+                  <div class="space-y-2">
+                    {#each notifications as notif}
+                      {@const isExpired = notif.expiresAt && new Date(notif.expiresAt) <= new Date()}
+                      <div class="flex items-center justify-between p-3 bg-base-300 rounded-lg {!notif.read && !isExpired ? 'ring-1 ring-primary' : 'opacity-60'}">
+                        <div class="min-w-0 flex-1">
+                          <p class="text-sm font-semibold truncate">{notif.tournamentName}</p>
+                          <p class="text-xs opacity-50 mt-0.5">{notif.message}</p>
+                        </div>
+                        {#if !isExpired}
+                          <div class="flex gap-2 ml-3 shrink-0">
+                            <button class="btn btn-xs btn-outline btn-error" onclick={() => handleRejectInvite(notif.id)}>Rechazar</button>
+                            <button class="btn btn-xs btn-primary" onclick={() => handleJoinTournament(notif)}>Unirse</button>
+                          </div>
+                        {:else}
+                          <span class="badge badge-ghost badge-xs ml-3">Expirada</span>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            </div>
+
+            {#if pendingRequests.length === 0 && notifications.length === 0 && !isNotifLoading}
+              <!-- ya cubierto arriba -->
             {/if}
           </div>
-        </div>
-      </div>
+
+        <!-- ── Tab: Amigos ──────────────────────────────────────── -->
+        {:else if activeTab === 'amigos'}
+          <div class="card bg-base-200 border border-base-300 shadow-sm">
+            <div class="card-body p-5">
+              <!-- Agregar amigo -->
+              <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-1">Agregar por ID</h3>
+              <p class="text-xs opacity-50 mb-3">Tu amigo puede copiar su ID desde su perfil.</p>
+              <div class="flex gap-2 mb-6">
+                <input
+                  type="text"
+                  bind:value={friendSearch}
+                  placeholder="Pegá el ID de tu amigo..."
+                  class="input input-bordered input-sm flex-1 font-mono text-xs"
+                />
+                <button class="btn btn-primary btn-sm" onclick={handleAddFriend} disabled={isAddingFriend}>
+                  {#if isAddingFriend}
+                    <span class="loading loading-spinner loading-xs"></span>
+                  {:else}
+                    Añadir
+                  {/if}
+                </button>
+              </div>
+
+              <div class="divider my-0 mb-4"></div>
+
+              <!-- Lista de amigos -->
+              <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">
+                Mis Amigos ({friends.length})
+              </h3>
+              {#if friends.length === 0}
+                <div class="text-center py-10">
+                  <p class="text-4xl mb-3">🤝</p>
+                  <p class="text-sm opacity-50">Aún no tenés amigos agregados</p>
+                </div>
+              {:else}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {#each friends as friend}
+                    {@const uid = getFriendUid(friend)}
+                    {@const name = getDisplayName(uid)}
+                    {@const photo = getPhotoURL(uid)}
+                    <div class="flex items-center gap-3 p-3 bg-base-300 rounded-lg">
+                      <div class="w-9 h-9 rounded-full overflow-hidden bg-neutral flex items-center justify-center shrink-0">
+                        {#if photo}
+                          <img src={photo} alt="avatar" class="w-full h-full object-cover" />
+                        {:else}
+                          <span class="text-xs font-bold text-neutral-content">{name.charAt(0).toUpperCase()}</span>
+                        {/if}
+                      </div>
+                      <p class="text-sm font-semibold truncate">{name}</p>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+
+        <!-- ── Tab: Pedidos ─────────────────────────────────────── -->
+        {:else if activeTab === 'pedidos'}
+          <div class="card bg-base-200 border border-base-300 shadow-sm">
+            <div class="card-body p-5">
+              <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">Notificaciones de Pedidos</h3>
+              {#if pedidoNotifications.length === 0}
+                <div class="text-center py-10">
+                  <p class="text-4xl mb-3">📦</p>
+                  <p class="text-sm opacity-50">Sin notificaciones de pedidos</p>
+                </div>
+              {:else}
+                <div class="space-y-3">
+                  {#each pedidoNotifications as noti}
+                    {#if noti.tipo === 'invitacion_pedido'}
+                      <div class="flex items-center justify-between p-4 bg-base-300 rounded-lg ring-1 ring-primary/40">
+                        <div class="min-w-0 flex-1">
+                          <p class="text-sm font-semibold">Invitación al pedido</p>
+                          <p class="text-sm text-primary font-medium truncate">{noti.pedidoNombre}</p>
+                          <p class="text-xs opacity-50 mt-0.5">De: {noti.organizadorNombre}</p>
+                        </div>
+                        <div class="flex gap-2 ml-3 shrink-0">
+                          <button class="btn btn-xs btn-outline btn-error" onclick={() => handleDismissPedidoNotif(noti.id)}>Rechazar</button>
+                          <button class="btn btn-xs btn-primary" onclick={() => handleJoinPedido(noti)}>Unirse</button>
+                        </div>
+                      </div>
+
+                    {:else if noti.tipo === 'cobro'}
+                      <div class="p-4 bg-base-300 rounded-lg">
+                        <div class="flex justify-between items-start mb-3">
+                          <div>
+                            <p class="text-sm font-semibold">💰 Cobro pendiente</p>
+                            <a href="/pedidos/{noti.pedidoId}" class="text-sm text-primary hover:underline">{noti.pedidoNombre}</a>
+                          </div>
+                          <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>
+                        </div>
+                        <div class="bg-base-200 rounded-lg p-3 space-y-1.5 text-sm">
+                          <div class="flex justify-between">
+                            <span class="opacity-60">Cartas</span>
+                            <span>${noti.subtotalCartas?.toFixed(2) ?? '0.00'}</span>
+                          </div>
+                          <div class="flex justify-between">
+                            <span class="opacity-60">Envío</span>
+                            <span>${noti.costoEnvioPropio?.toFixed(2) ?? '0.00'}</span>
+                          </div>
+                          <div class="flex justify-between font-bold border-t border-base-300 pt-1.5">
+                            <span>Total</span>
+                            <span class="text-primary">${noti.total?.toFixed(2) ?? '0.00'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                    {:else if noti.tipo === 'llegada'}
+                      <div class="flex items-center justify-between p-4 bg-success/10 border border-success/30 rounded-lg">
+                        <div>
+                          <p class="text-sm font-bold text-success">📦 ¡Tu pedido llegó!</p>
+                          <a href="/pedidos/{noti.pedidoId}" class="text-sm text-success/80 hover:underline">{noti.pedidoNombre}</a>
+                        </div>
+                        <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100 ml-3" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>
+                      </div>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </main>
     </div>
   {/if}
 </div>
