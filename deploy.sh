@@ -102,7 +102,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --region "$REGION" \
   --allow-unauthenticated \
   --port 8080 \
-  --min-instances 0 \
+  --min-instances 1 \
   --max-instances 10 \
   --memory 256Mi \
   --cpu 1 \

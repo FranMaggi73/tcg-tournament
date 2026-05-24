@@ -22,10 +22,8 @@
 <div class="min-h-screen bg-base-100 text-base-content font-sans">
 	{#if authStore.user}
 		<Sidebar bind:collapsed={sidebarCollapsed} />
-		<main class="min-h-screen transition-all duration-200 {sidebarCollapsed ? 'ml-16' : 'ml-52'}">
-			{@render children()}
-		</main>
-	{:else}
-		{@render children()}
 	{/if}
+	<main class="min-h-screen transition-all duration-200 {authStore.user ? (sidebarCollapsed ? 'ml-16' : 'ml-52') : ''}">
+		{@render children()}
+	</main>
 </div>

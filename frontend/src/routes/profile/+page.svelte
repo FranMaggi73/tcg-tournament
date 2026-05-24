@@ -81,12 +81,10 @@
           });
         });
       }
-
       await Promise.all([
-        loadFriends(),
-        loadPendingRequests(),
-        loadNotifications(),
-        refreshInvitationCount()
+          loadFriends(),
+          loadPendingRequests(),
+          loadNotifications(),
       ]);
     } catch (e: any) {
       errorMessage = e.message;
