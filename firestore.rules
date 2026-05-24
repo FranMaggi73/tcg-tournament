@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers ──────────────────────────────────────────────
+    function isAuth() {
+      return request.auth != null;
+    }
+    function isOwner(uid) {
+      return isAuth() && request.auth.uid == uid;
+    }
+
+    // ── Usuarios ─────────────────────────────────────────────
+    match /users/{uid} {
+      allow read: if isAuth();
+      allow write: if isOwner(uid);
+    }
+
+    // ── Torneos ───────────────────────────────────────────────
+    match /tournaments/{tournamentId} {
+      allow read: if true;
+      allow create: if isAuth();
+      allow update, delete: if isOwner(resource.data.createdBy);
+
+      match /players/{playerId} {
+        allow read: if true;
+        allow write: if isAuth();
+      }
+
+      match /rounds/{roundId} {
+        allow read: if true;
+        allow write: if isAuth();
+
+        match /matches/{matchId} {
+          allow read: if true;
+          allow write: if isAuth();
+        }
+      }
+    }
+
+    // ── Amistades ─────────────────────────────────────────────
+    match /friendships/{friendshipId} {
+      allow read: if isAuth() && (
+        resource.data.user1Id == request.auth.uid ||
+        resource.data.user2Id == request.auth.uid
+      );
+      allow create: if isAuth() &&
+        request.resource.data.user1Id == request.auth.uid;
+      allow update: if isAuth() &&
+        resource.data.user2Id == request.auth.uid;
+      allow delete: if isAuth() && (
+        resource.data.user1Id == request.auth.uid ||
+        resource.data.user2Id == request.auth.uid
+      );
+    }
+
+    // ── Notificaciones de torneos ─────────────────────────────
+    match /notifications/{notifId} {
+      allow read, delete: if isOwner(resource.data.recipientId);
+      allow create: if isAuth();
+      allow update: if isOwner(resource.data.recipientId);
+    }
+
+    // ── Pedidos ───────────────────────────────────────────────
+    match /pedidos/{pedidoId} {
+      allow read: if isAuth();
+      allow create: if isAuth();
+      allow update, delete: if isOwner(resource.data.organizadorId);
+
+      match /participantes/{uid} {
+        allow read: if isAuth();
+        allow write: if isAuth();
+
+        match /cartas/{cartaId} {
+          allow read: if isAuth();
+          allow write: if isOwner(uid);
+        }
+      }
+    }
+
+    // ── Notificaciones de pedidos ─────────────────────────────
+    match /notificaciones_pedido/{uid} {
+      match /items/{notifId} {
+        allow read, update, delete: if isOwner(uid);
+        allow create: if isAuth();
+      }
+    }
+  }
+}
