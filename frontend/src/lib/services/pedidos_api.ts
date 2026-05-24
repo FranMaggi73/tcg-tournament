@@ -152,4 +152,25 @@ export class PedidosAPI {
 		const docRef = db.collection("notificaciones_pedido").doc(uid).collection("items").doc(notificacionId);
 		await docRef.update({ leida: true });
 	}
+
+	// Invitaciones services
+
+	static async invitarAmigo(friendId: string, senderId: string, pedidoId: string, inviteCode: string, pedidoNombre: string): Promise<void> {
+		const response = await fetch("/api/pedidos/invitar-amigo", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				friendId,
+				senderId,
+				pedidoId,
+				inviteCode,
+				pedidoNombre,
+			}),
+		});
+		if (!response.ok) {
+			throw new Error("Error al enviar invitación");
+		}
+	}
 }

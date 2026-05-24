@@ -109,6 +109,37 @@ Campos: `uid`, `displayName`, `photoURL`, `bio`, `updatedAt`
 - Las notificaciones expiran a los 7 días y se eliminan automáticamente al leerlas.
 - El badge de invitaciones en la Sidebar suma invitaciones de torneo no leídas + solicitudes de amistad pendientes.
 
+## Sistema de Pedidos
+
+### Modelos de Datos
+- **Pedido** (colección `pedidos`): `id`, `nombre`, `vendedor`, `organizadorId`, `estado`, `costoEnvio`, `traking`, `courier`, `inviteCode`, `creadoEn`
+- **Participante** (subcolección `pedidos/{id}/participantes`): `id`, `uid`, `nombre`, `email`, `fcmToken`, `cartas`
+- **Carta** (subcolección `pedidos/{id}/participantes/{uid}/cartas`): `id`, `nombre`, `imagen`, `cardId`, `cantidad`, `precioUnitario`, `subtotal`
+
+### Rutas API (Protegidas excepto `GET /pedidos/join/:inviteCode`)
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| POST | `/pedidos` | Crear nuevo pedido |
+| GET | `/pedidos/:id` | Obtener detalle de pedido con participantes |
+| GET | `/pedidos/join/:inviteCode` | Unirse a pedido con inviteCode |
+| POST | `/pedidos/:id/join` | Unirse a pedido (requiere auth) |
+| GET | `/pedidos` | Obtener pedidos del usuario (como organizador y participante) |
+| POST | `/pedidos/:id/cartas` | Agregar carta a un participante |
+| PUT | `/pedidos/:id/cartas/:cartaId` | Actualizar carta |
+| DELETE | `/pedidos/:id/cartas/:cartaId` | Eliminar carta |
+| PATCH | `/pedidos/:id/cerrar` | Cerrar pedido y calcular totales |
+| PATCH | `/pedidos/:id/tracking` | Agregar traking y cambiar estado a "en_camino" |
+| PATCH | `/pedidos/:id/entregado` | Marcar pedido como entregado |
+| POST | `/pedidos/invitar-amigo` | Envitar invitación a un amigo (solo organizador) |
+
+### Flujo de Pedidos
+- Un usuario puede crear un pedido como organizador.
+- El organizador puede invitar a amigos aceptados a unirse al pedido.
+- Los participantes pueden agregar cartas a su lista personal.
+- El organizador puede cerrar el pedido, calcular totales y enviar notificaciones de cobro.
+- El organizador puede actualizar el tracking y marcar como entregado.
+- Las notificaciones de pedido se manejan mediante Firestore directamente desde el frontend (similar al sistema de amistades).
+
 ## Comandos
 - Frontend: `cd frontend && npm run dev`
 - Backend: `cd backend && go run cmd/main.go`
@@ -121,3 +152,5 @@ Campos: `uid`, `displayName`, `photoURL`, `bio`, `updatedAt`
 - `RemovePlayer` solo está permitido durante `registration`; durante `playing` hay que usar `dropParticipant`.
 - No hay tests en el backend.
 - El scoring en `ProcessMatchResult` siempre otorga 3 puntos por victoria independientemente del formato (BO1 y BO3 reciben el mismo puntaje).
+- El handler `JoinPedido` ahora obtiene el email real del usuario desde Firestore users collection (corregido).
+- El método `invitarAmigo` fue agregado para enviar invitaciones a amigos (corregido).

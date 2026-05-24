@@ -103,7 +103,8 @@ func main() {
 		authGroup.PATCH("/pedidos/:id/cerrar", pedidoHandler.CerrarPedido)
 		authGroup.PATCH("/pedidos/:id/tracking", pedidoHandler.AddTracking)
 		authGroup.PATCH("/pedidos/:id/entregado", pedidoHandler.MarkAsDelivered)
-		authGroup.GET("/pedidos/:id/participantes", pedidoHandler.GetParticipantesConCartas)
+		authGroup.POST("/pedidos/:id/participantes", pedidoHandler.GetParticipantesConCartas)
+		authGroup.POST("/pedidos/invitar-amigo", pedidoHandler.InvitarAmigo)
 	}
 
 	// Graceful Shutdown Setup

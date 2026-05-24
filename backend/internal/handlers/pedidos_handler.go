@@ -118,15 +118,25 @@ func (h *PedidoHandler) JoinPedido(c *gin.Context) {
 	}
 	uidStr := uid.(string)
 
-	// Obtener email y nombre del usuario desde Firestore users (simularemos esto)
-	// En una app real, usaríamos el Firebase Auth token para obtener el email
-	email := uidStr + "@example.com" // Placeholder
-	name := "User " + uidStr
+	// Obtener email y nombre del usuario desde Firestore users (obtener perfil real)
+	userDoc, err := h.fs.Collection("users").Doc(uidStr).Get(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al obtener datos del usuario"})
+		return
+	}
+	var userData struct {
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+	}
+	if err := userDoc.DataTo(&userData); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al parsear datos del usuario"})
+		return
+	}
 
 	participante := &models.Participante{
 		UID:      uidStr,
-		Nombre:   name,
-		Email:    email,
+		Nombre:   userData.DisplayName,
+		Email:    userData.Email,
 		FCMToken: nil,
 	}
 
@@ -587,4 +597,74 @@ func (h *PedidoHandler) GetParticipantesConCartas(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, participantes)
+}
+
+// InvitarAmigo envía una invitación a un amigo para unirse a un pedido (solo organizador)
+func (h *PedidoHandler) InvitarAmigo(c *gin.Context) {
+	var req struct {
+		FriendId     string `json:"friendId"`
+		SenderId     string `json:"senderId"`
+		PedidoId     string `json:"pedidoId"`
+		InviteCode   string `json:"inviteCode"`
+		PedidoNombre string `json:"pedidoNombre"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Verificar que el usuario está autenticado
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
+		return
+	}
+	uidStr := uid.(string)
+
+	// Verificar que el senderId coincide con el usuario autenticado
+	if req.SenderId != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "No puedes enviar una invitación en nombre de otro usuario"})
+		return
+	}
+
+	// Verificar que el usuario es el organizador del pedido
+	pedido, err := h.repo.GetPedido(c.Request.Context(), req.PedidoId)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido no encontrado"})
+		return
+	}
+	if pedido.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Solo el organizador puede enviar invitaciones"})
+		return
+	}
+
+	// Verificar que el código de invitación es correcto
+	if pedido.InviteCode != req.InviteCode {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Código de invitación inválido"})
+		return
+	}
+
+	// Crear notificación en notificaciones_pedido/{friendId}/items
+	notificationID := uuid.NewString()
+	notification := map[string]interface{}{
+		"pedidoId":       req.PedidoId,
+		"pedidoNombre":   req.PedidoNombre,
+		"tipo":           "invitacion_pedido",
+		"inviteCode":     req.InviteCode,
+		"organizadorNombre": uidStr, // Podríamos obtener el displayName real desde users
+		"leida":          false,
+		"creadaEn":       time.Now(),
+	}
+
+	_, err = h.fs.Collection("notificaciones_pedido").
+		Doc(req.FriendId).
+		Collection("items").
+		Doc(notificationID).
+		Set(c.Request.Context(), notification)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al enviar invitación"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Invitación enviada exitosamente"})
 }
