@@ -1,0 +1,36 @@
+import { apiRequest } from './api'
+
+export const pedidosApi = {
+  crearPedido: (nombre: string, vendedor: string) =>
+    apiRequest('/pedidos', { method: 'POST', body: JSON.stringify({ nombre, vendedor }) }),
+
+  obtenerPorInviteCode: (inviteCode: string) =>
+    apiRequest(`/pedidos/join/${inviteCode}`),
+
+  listarPedidos: () =>
+    apiRequest('/pedidos'),
+
+  obtenerPedido: (id: string) =>
+    apiRequest(`/pedidos/${id}`),
+
+  unirseAPedido: (id: string, inviteCode: string) =>
+    apiRequest(`/pedidos/${id}/join`, { method: 'POST', body: JSON.stringify({ inviteCode }) }),
+
+  agregarCarta: (id: string, carta: { nombre: string; imagen: string; cardId: number; cantidad: number; precioUnitario: number }) =>
+    apiRequest(`/pedidos/${id}/cartas`, { method: 'POST', body: JSON.stringify(carta) }),
+
+  editarCarta: (id: string, cartaId: string, carta: { cantidad: number; precioUnitario: number }) =>
+    apiRequest(`/pedidos/${id}/cartas/${cartaId}`, { method: 'PUT', body: JSON.stringify(carta) }),
+
+  eliminarCarta: (id: string, cartaId: string) =>
+    apiRequest(`/pedidos/${id}/cartas/${cartaId}`, { method: 'DELETE' }),
+
+  cerrarPedido: (id: string, costoEnvio: number) =>
+    apiRequest(`/pedidos/${id}/cerrar`, { method: 'PATCH', body: JSON.stringify({ costoEnvio }) }),
+
+  actualizarTracking: (id: string, tracking: string, courier: string) =>
+    apiRequest(`/pedidos/${id}/tracking`, { method: 'PATCH', body: JSON.stringify({ tracking, courier }) }),
+
+  marcarEntregado: (id: string) =>
+    apiRequest(`/pedidos/${id}/entregado`, { method: 'PATCH' })
+}

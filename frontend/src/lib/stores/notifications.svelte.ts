@@ -3,6 +3,8 @@ import { friendshipApi } from '$lib/services/api';
 import { notificationService } from '$lib/services/notifications';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '$lib/services/firebase';
+import { db } from '$lib/services/firebase';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 
 interface InvitationCount {
 	count: number;
@@ -26,15 +28,17 @@ export async function refreshInvitationCount() {
 	try {
 		const uid = authStore.user.uid;
 
-		const [notifications, pendingRequests] = await Promise.all([
+		const [notifications, pendingRequests, pedidoNotifs] = await Promise.all([
 			notificationService.getNotifications(uid),
-			friendshipApi.getPendingRequests().catch(() => [])
+			friendshipApi.getPendingRequests().catch(() => []),
+			getDocs(query(collection(db, `notificaciones_pedido/${uid}/items`), where('leida', '==', false))).catch(() => ({ docs: [] }))
 		]);
 
 		const unreadTournamentInvites = notifications.filter(n => !n.read).length;
 		const unreadFriendRequests = pendingRequests.length;
+		const unreadPedidoNotifs = pedidoNotifs.docs.length;
 
-		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests;
+		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests + unreadPedidoNotifs;
 	} catch (e) {
 		console.error('Error loading invitation count:', e);
 		invitationCountStore.count = 0;

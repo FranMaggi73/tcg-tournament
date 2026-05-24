@@ -3,7 +3,9 @@
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { userCache } from '$lib/stores/users.svelte';
 	import { logout } from '$lib/services/auth-utils';
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
+	import { db } from '$lib/services/firebase';
+	import { collection, query, where, onSnapshot } from 'firebase/firestore';
 	import { getUserProfile } from '$lib/services/user';
 	import { invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 
@@ -19,11 +21,25 @@
 			await getUserProfile(authStore.user.uid);
 		}
 		await refreshInvitationCount();
+
+		// Subscribe to pedidos notifications for badge count
+		if (authStore.user?.uid) {
+			const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
+			const q = query(notifRef, where('leida', '==', false));
+
+			const unsub = onSnapshot(q, (snapshot) => {
+				const unreadPedidos = snapshot.docs.filter(doc => !doc.data().leida).length;
+				invitationCountStore.count = invitationCountStore.count + unreadPedidos;
+			});
+
+			onDestroy(() => unsub());
+		}
 	});
 
 	const navItems = [
 		{ href: '/', label: 'Inicio', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1' },
 		{ href: '/tournaments/manage', label: 'Torneos', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
+		{ href: '/pedidos', label: 'Pedidos', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
 		{ href: '/profile', label: 'Perfil', icon: 'M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z', showBadge: true }
 	];
 
