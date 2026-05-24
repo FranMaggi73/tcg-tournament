@@ -5,6 +5,11 @@ import { sveltekit } from '@sveltejs/kit/vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
+	server: {
+		headers: {
+			'Cross-Origin-Opener-Policy': 'same-origin-allow-popups'
+		}
+	},
 	test: {
 		expect: { requireAssertions: true },
 		projects: [
@@ -21,7 +26,6 @@ export default defineConfig({
 					exclude: ['src/lib/server/**']
 				}
 			},
-
 			{
 				extends: './vite.config.ts',
 				test: {

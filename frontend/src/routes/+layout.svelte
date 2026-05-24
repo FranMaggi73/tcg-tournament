@@ -10,8 +10,13 @@
 	let sidebarCollapsed = $state(false);
 
 	$effect(() => {
-		if (!authStore.isLoading && !authStore.user && (($page.url.pathname) as string) !== '/login') {
-			goto('/');
+		const pathname = $page.url.pathname as string;
+		const isPublic =
+			pathname === '/login' ||
+			(pathname.startsWith('/pedidos/') && pathname.endsWith('/join'));
+
+		if (!authStore.isLoading && !authStore.user && !isPublic) {
+			goto('/login');
 		}
 	});
 </script>

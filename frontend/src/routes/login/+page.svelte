@@ -9,7 +9,7 @@
 
 	$effect(() => {
 		if (!authStore.isLoading && authStore.user) {
-			goto('/tournaments/manage');
+			goto('/');
 		}
 	});
 
@@ -95,10 +95,4 @@
 
 		</div>
 	</div>
-
-	<!-- Footer -->
-	<footer class="border-t border-base-300 px-5 py-4 text-center text-xs text-base-content/25">
-		Hecho con ♦ para la comunidad duelista
-	</footer>
-
 </div>

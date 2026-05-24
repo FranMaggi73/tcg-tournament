@@ -3,6 +3,6 @@ import { signOut } from 'firebase/auth';
 import { goto } from '$app/navigation';
 
 export async function logout() {
-	await signOut(auth);
-	goto('/');
+    await signOut(auth);
+    goto('/login');
 }
