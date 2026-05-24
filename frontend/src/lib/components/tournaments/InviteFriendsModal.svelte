@@ -26,7 +26,6 @@
 			loadFailed = false;
 			const result = await friendshipApi.getFriends();
 			friends = result ?? [];
-
 			const uids = friends.map(f => f.user1Id === authStore.user?.uid ? f.user2Id : f.user1Id);
 			const resolved = await resolveUserProfiles(uids);
 			friendProfiles = resolved as Record<string, { displayName: string; photoURL: string | null } | null>;
@@ -49,7 +48,6 @@
 		try {
 			const senderId = authStore.user?.uid;
 			if (!senderId) throw new Error('Usuario no autenticado');
-
 			await Promise.all(
 				selectedFriendIds.map(friendId =>
 					notificationService.sendInvite(
@@ -85,9 +83,9 @@
 	}
 </script>
 
-<!-- Backdrop -->
+<!-- Backdrop: sin backdrop-blur (muy costoso en mobile) -->
 <div
-	class="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
+	class="fixed inset-0 z-40 bg-black/65"
 	role="button"
 	tabindex="-1"
 	onclick={onClose}
@@ -96,15 +94,13 @@
 
 <!-- Modal -->
 <div class="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
-	<div class="w-full max-w-sm bg-base-200 border border-base-300 rounded-2xl shadow-2xl pointer-events-auto flex flex-col" style="max-height: 90vh">
+	<div class="w-full max-w-sm bg-base-200 border border-base-300 rounded-xl shadow-2xl pointer-events-auto flex flex-col" style="max-height: 90vh">
 
 		<!-- Header -->
 		<div class="flex items-center justify-between px-5 pt-5 pb-4 border-b border-base-300 shrink-0">
 			<div>
-				<h3 class="text-lg font-bold">Invitar Amigos</h3>
-				<p class="text-xs text-base-content/50 mt-0.5">
-					Torneo: <span class="text-primary font-medium">{tournament?.name}</span>
-				</p>
+				<h3 class="text-base font-bold">Invitar Amigos</h3>
+				<p class="text-xs text-base-content/50 mt-0.5">Torneo: <span class="text-primary font-medium">{tournament?.name}</span></p>
 			</div>
 			<button class="btn btn-ghost btn-sm btn-circle" onclick={onClose}>
 				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -113,14 +109,11 @@
 			</button>
 		</div>
 
-		<!-- Divider label -->
-		<div class="px-5 pt-4 shrink-0">
-			<p class="text-xs text-base-content/40 font-medium uppercase tracking-wide">
-				Amigos aceptados
-			</p>
+		<div class="px-5 pt-3 shrink-0">
+			<p class="text-xs text-base-content/40 uppercase tracking-wide">Amigos aceptados</p>
 		</div>
 
-		<!-- Friends list — scrollable -->
+		<!-- Friends list -->
 		<div class="flex-1 overflow-y-auto px-5 py-3 min-h-0">
 			{#if isLoading}
 				<div class="flex justify-center items-center py-10">
@@ -135,11 +128,9 @@
 
 			{:else if friends.length === 0}
 				<div class="text-center py-10">
-					<div class="text-3xl mb-2">🤝</div>
+					<p class="text-2xl mb-2">🤝</p>
 					<p class="text-sm text-base-content/50 mb-3">No tenés amigos aceptados aún.</p>
-					<a href="/profile" class="btn btn-sm btn-outline btn-primary" onclick={onClose}>
-						Agregar amigos
-					</a>
+					<a href="/profile" class="btn btn-sm btn-outline btn-primary" onclick={onClose}>Agregar amigos</a>
 				</div>
 
 			{:else}
@@ -151,43 +142,31 @@
 						{@const name = profile?.displayName || 'Usuario'}
 
 						<button
-							class="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl transition-all text-left
-								{isSelected
-									? 'bg-primary/15 border border-primary/40'
-									: 'hover:bg-base-300 border border-transparent'}"
+							class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border {isSelected ? 'bg-primary/15 border-primary/40' : 'hover:bg-base-300 border-transparent'}"
+							style="transition: background-color 0.1s"
 							onclick={() => toggleFriend(friendUid)}
 						>
-							<!-- Checkbox -->
-							<div class="shrink-0 w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors
-								{isSelected ? 'bg-primary border-primary' : 'border-base-content/30'}">
+							<div class="shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center {isSelected ? 'bg-primary border-primary' : 'border-base-content/30'}">
 								{#if isSelected}
 									<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 text-primary-content" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
 										<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
 									</svg>
 								{/if}
 							</div>
-
-							<!-- Avatar -->
-							<div class="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-sm font-bold ring-1 ring-base-300
-								{profile?.photoURL ? 'overflow-hidden' : 'bg-primary/20 text-primary'}">
+							<div class="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-xs font-bold {profile?.photoURL ? 'overflow-hidden' : 'bg-primary/20 text-primary'}">
 								{#if profile?.photoURL}
 									<img src={profile.photoURL} alt={name} class="w-full h-full object-cover" />
 								{:else}
 									{initials(name)}
 								{/if}
 							</div>
-
-							<!-- Name -->
-							<span class="text-sm font-medium flex-1 truncate {isSelected ? 'text-primary' : ''}">
-								{name}
-							</span>
+							<span class="text-sm font-medium flex-1 truncate {isSelected ? 'text-primary' : ''}">{name}</span>
 						</button>
 					{/each}
 				</div>
 			{/if}
 		</div>
 
-		<!-- Error -->
 		{#if errorMessage && !loadFailed}
 			<div class="px-5 shrink-0">
 				<div class="alert alert-error py-2 text-xs"><span>{errorMessage}</span></div>
@@ -198,30 +177,20 @@
 		<div class="px-5 py-4 border-t border-base-300 shrink-0">
 			{#if successCount > 0}
 				<div class="alert alert-success py-2.5 text-sm">
-					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-						<path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-					</svg>
 					¡{successCount} invitación{successCount !== 1 ? 'es' : ''} enviada{successCount !== 1 ? 's' : ''}!
 				</div>
 			{:else}
 				<div class="flex gap-2">
-					<button class="btn btn-ghost flex-1" onclick={onClose} disabled={isSending}>
-						Cancelar
-					</button>
+					<button class="btn btn-ghost flex-1 btn-sm" onclick={onClose} disabled={isSending}>Cancelar</button>
 					<button
-						class="btn btn-primary flex-1"
+						class="btn btn-primary flex-1 btn-sm"
 						onclick={handleSend}
 						disabled={isSending || selectedFriendIds.length === 0}
 					>
 						{#if isSending}
 							<span class="loading loading-spinner loading-xs"></span>
 						{:else}
-							Enviar
-							{#if selectedFriendIds.length > 0}
-								<span class="badge badge-sm bg-white/20 text-white border-0">
-									{selectedFriendIds.length}
-								</span>
-							{/if}
+							Enviar {#if selectedFriendIds.length > 0}({selectedFriendIds.length}){/if}
 						{/if}
 					</button>
 				</div>

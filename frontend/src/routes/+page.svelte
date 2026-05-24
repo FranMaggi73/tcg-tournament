@@ -11,27 +11,19 @@
 
 	async function handleJoin() {
 		if (!inviteCode) {
-			joinError = 'Ingresa el codigo de invitacion';
+			joinError = 'Ingresá el código de invitación';
 			return;
 		}
-
 		isJoining = true;
 		joinError = '';
 		joinSuccess = false;
-
 		try {
-			// Get display name from user profile (Google name)
 			let playerName = authStore.user?.displayName || '';
 			if (authStore.user?.uid) {
 				const profile = await getUserProfile(authStore.user.uid);
-				if (profile?.displayName) {
-					playerName = profile.displayName;
-				}
+				if (profile?.displayName) playerName = profile.displayName;
 			}
-			if (!playerName) {
-				playerName = authStore.user?.email?.split('@')[0] || 'Jugador';
-			}
-
+			if (!playerName) playerName = authStore.user?.email?.split('@')[0] || 'Duelista';
 			await tournamentApi.joinByCode(inviteCode, authStore.user?.email || '', playerName);
 			joinSuccess = true;
 		} catch (e: any) {
@@ -42,36 +34,43 @@
 	}
 </script>
 
-<div class="p-8 flex flex-col items-center justify-center min-h-screen gap-8">
+<div class="p-6 flex flex-col items-center justify-center min-h-screen gap-8">
 	{#if authStore.isLoading}
 		<div class="flex flex-col items-center gap-4">
 			<span class="loading loading-ring loading-lg text-primary"></span>
-			<p class="text-base-content/60">Cargando sesion...</p>
+			<p class="text-base-content/50 text-sm">Cargando...</p>
 		</div>
 	{:else if !authStore.user}
-		<div class="flex flex-col items-center gap-6 w-full">
+		<div class="flex flex-col items-center gap-6 w-full max-w-md">
+			<!-- Logo / Brand -->
 			<div class="text-center">
-				<h1 class="text-4xl font-bold text-primary mb-2">TCG Tournament</h1>
-				<p class="text-base-content/70">Gestiona tus torneos de cartas en tiempo real</p>
+				<div class="flex items-center justify-center gap-3 mb-3">
+					<svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6z" />
+						<path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4" />
+					</svg>
+					<h1 class="text-4xl font-bold text-primary">YGO Hub</h1>
+				</div>
+				<p class="text-base-content/50 text-sm">Torneos · Pedidos · Gestión para duelistas</p>
 			</div>
 
 			<LoginForm />
 		</div>
 	{:else}
 		<div class="w-full max-w-lg">
-			<h1 class="text-3xl font-bold text-primary mb-6 text-center">Unirse a un Torneo</h1>
+			<h1 class="text-2xl font-bold text-primary mb-6 text-center">Unirse a un Torneo</h1>
 
-			<div class="card bg-base-200 shadow-xl border border-base-300">
+			<div class="card bg-base-200 shadow-lg border border-base-300">
 				<div class="card-body">
 					{#if joinSuccess}
 						<div class="alert alert-success py-4">
-							<span>Te has unido exitosamente al torneo!</span>
+							<span>¡Te uniste al torneo exitosamente!</span>
 						</div>
 					{:else}
 						<div class="space-y-4">
 							<div class="form-control">
 								<label class="label" for="invite-code">
-									<span class="label-text">Codigo de Invitacion</span>
+									<span class="label-text">Código de Invitación</span>
 								</label>
 								<input
 									id="invite-code"
@@ -82,9 +81,11 @@
 								/>
 							</div>
 
-							<div class="bg-base-300 p-3 rounded-lg text-sm">
-								<span class="opacity-60">Te uniras como: </span>
-								<span class="font-bold text-primary">{authStore.user?.displayName || authStore.user?.email?.split('@')[0] || 'Jugador'}</span>
+							<div class="bg-base-300 px-3 py-2 rounded-lg text-sm border border-primary/10">
+								<span class="opacity-50">Te unirás como: </span>
+								<span class="font-bold text-primary">
+									{authStore.user?.displayName || authStore.user?.email?.split('@')[0] || 'Duelista'}
+								</span>
 							</div>
 
 							{#if joinError}
@@ -97,9 +98,9 @@
 								disabled={isJoining}
 							>
 								{#if isJoining}
-									<span class="loading loading-spinner"></span>
+									<span class="loading loading-spinner loading-xs"></span>
 								{/if}
-								Unirse al Torneo
+								Unirse
 							</button>
 						</div>
 					{/if}

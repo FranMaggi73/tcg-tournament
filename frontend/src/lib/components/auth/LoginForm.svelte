@@ -22,20 +22,15 @@
 </script>
 
 <div class="card w-full max-w-md bg-base-200 shadow-xl border border-base-300">
-	<div class="card-body">
-		<h2 class="card-title text-primary text-2xl mb-4">Iniciar Sesión</h2>
-
-		<p class="text-base-content/70 text-sm mb la-6 text-center">
-			Utiliza tu cuenta de Google para acceder al sistema de gestión del torneo.
-		</p>
-
+	<div class="card-body items-center">
+		<h2 class="card-title text-primary text-2xl ">Iniciar Sesión</h2>
 		{#if errorMessage}
 			<div class="alert alert-error mt-4 py-2 text-sm">
 				<span>{errorMessage}</span>
 			</div>
 		{/if}
 
-		<div class="card-actions mt-6">
+		<div class="card-actions mt-2">
 			<button
 				class="btn btn-outline btn-primary w-full flex items-center gap-3"
 				onclick={handleGoogleLogin}
