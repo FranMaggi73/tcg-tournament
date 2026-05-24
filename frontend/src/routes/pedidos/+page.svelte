@@ -24,7 +24,7 @@
       const result = await pedidosApi.listarPedidos()
       // Asumimos que la API devuelve todos los pedidos con organizadorId
       const uid = authStore.user.uid
-      const pedidos = result ?? []
+      const pedidos: Pedido[] = Array.isArray(result) ? result : []
       organizados = pedidos.filter((p: Pedido) => p.organizadorId === uid)
       participo = pedidos.filter((p: Pedido) => p.organizadorId !== uid)
     } catch (e: any) {

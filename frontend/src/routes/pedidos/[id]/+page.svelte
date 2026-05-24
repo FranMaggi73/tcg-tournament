@@ -31,15 +31,16 @@
 
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-  let resumenParticipantes = $derived((): ResumenParticipante[] => {
+let resumenParticipantes = $derived.by<ResumenParticipante[]>(() => {
     const resumen: ResumenParticipante[] = []
+    if (!pedido || participantes.length === 0) return resumen
     const numParticipantes = participantes.length
 
     for (const p of participantes) {
       const cartas = cartasParticipantes[p.uid] || []
       const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
-      const costoEnvioPropio = pedido ? ((pedido.costoEnvio ?? 0) / numParticipantes) : 0
-      const total = subtotalCartas + (pedido?.estado !== 'abierto' ? costoEnvioPropio : 0)
+      const costoEnvioPropio = ((pedido.costoEnvio ?? 0) / numParticipantes)
+      const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
 
       resumen.push({
         uid: p.uid,
@@ -57,7 +58,7 @@
     try {
       isLoading = true
       const result = await pedidosApi.obtenerPedido(id)
-      pedido = result
+      pedido = result as Pedido | null
     } catch (e: any) {
       errorMessage = e.message
     } finally {
@@ -220,7 +221,7 @@
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {#each resumenParticipantes as resumen}
             {#await import('$lib/components/pedidos/ResumenParticipante.svelte') then mod}
-              <mod.default nombre={resumen.nombre} subtotalCartas={resumen.subtotalCartas} />
+              <mod.default nombre={resumen.nombre} subtotalCartas={resumen.subtotalCartas} costoEnvioPropio={resumen.costoEnvioPropio} total={resumen.total} />
             {/await}
           {/each}
         </div>

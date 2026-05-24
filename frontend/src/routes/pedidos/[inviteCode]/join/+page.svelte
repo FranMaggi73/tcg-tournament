@@ -16,7 +16,7 @@
     try {
       isLoading = true
       const result = await pedidosApi.obtenerPorInviteCode(inviteCode)
-      pedido = result
+      pedido = result as Pedido | null
     } catch (e: any) {
       errorMessage = e.message
     } finally {
