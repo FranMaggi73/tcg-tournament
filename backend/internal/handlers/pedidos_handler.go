@@ -53,11 +53,19 @@ func (h *PedidosHandler) CrearPedido(c *gin.Context) {
 		return
 	}
 
+	// FIX: Auto-agregar al organizador como participante
+	displayName := h.repo.ObtenerNombreUsuario(c.Request.Context(), uidStr)
+	organizador := &models.Participante{
+		UID:    uidStr,
+		Nombre: displayName,
+	}
+	// No es fatal si falla, el organizador puede unirse manualmente
+	_ = h.repo.UnirseAPedido(c.Request.Context(), p.ID, organizador)
+
 	c.JSON(http.StatusCreated, p)
 }
 
 // ObtenerPedidoPorInviteCode returns basic pedido info by invite code. (Public)
-// FIX Bug 2: incluir vendedor en la respuesta para que la página de join pueda mostrarlo
 func (h *PedidosHandler) ObtenerPedidoPorInviteCode(c *gin.Context) {
 	inviteCode := c.Param("inviteCode")
 	p, err := h.repo.ObtenerPedidoPorInviteCode(c.Request.Context(), inviteCode)
@@ -204,6 +212,11 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+
+	// FIX: Generar UUID si el frontend no envía uno
+	if req.ID == "" {
+		req.ID = uuid.NewString()
 	}
 
 	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)

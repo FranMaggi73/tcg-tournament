@@ -2,7 +2,6 @@ package pedidos
 
 import (
 	"context"
-	"fmt"
 
 	"cloud.google.com/go/firestore"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
@@ -41,7 +40,7 @@ func (r *PedidosRepository) ObtenerPedidoPorInviteCode(ctx context.Context, code
 	iter := r.client.Collection("pedidos").Where("inviteCode", "==", code).Documents(ctx)
 	doc, err := iter.Next()
 	if err == iterator.Done {
-		return nil, fmt.Errorf("no pedido found with this invite code")
+		return nil, iterator.Done
 	}
 	if err != nil {
 		return nil, err
@@ -78,7 +77,6 @@ func (r *PedidosRepository) ListarPedidosComoOrganizador(ctx context.Context, ui
 
 // ListarPedidosComoParticipante lists pedidos where the user is a participant.
 func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, uid string) ([]*models.Pedido, error) {
-	// Use collection group query on participantes subcollection
 	iter := r.client.CollectionGroup("participantes").Where("uid", "==", uid).Documents(ctx)
 	var pedidos []*models.Pedido
 	seenIDs := make(map[string]bool)
@@ -92,19 +90,11 @@ func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, u
 			return nil, err
 		}
 
-		// Extract pedidoId from the document path: pedidos/{pedidoId}/participantes/{uid}
-		path := doc.Ref.Path
-		// Path format: databases/(default)/documents/pedidos/{pedidoId}/participantes/{uid}
-		// We need to extract the pedidoId
-		var pedidoID string
-		_, err = fmt.Sscanf(path, "databases/(default)/documents/pedidos/%s/participantes/", &pedidoID)
-		if err != nil {
-			// Alternative parsing: split by "/"
-			parts := splitPath(path)
-			if len(parts) >= 4 && parts[0] == "databases" && parts[2] == "documents" && parts[3] == "pedidos" {
-				pedidoID = parts[4]
-			}
-		}
+		// FIX: usar la referencia del documento para obtener el ID del pedido padre
+		// doc.Ref = participante doc
+		// doc.Ref.Parent = colección "participantes"
+		// doc.Ref.Parent.Parent = documento del pedido
+		pedidoID := doc.Ref.Parent.Parent.ID
 
 		if pedidoID != "" && !seenIDs[pedidoID] {
 			seenIDs[pedidoID] = true
@@ -115,20 +105,6 @@ func (r *PedidosRepository) ListarPedidosComoParticipante(ctx context.Context, u
 		}
 	}
 	return pedidos, nil
-}
-
-// splitPath splits a Firestore document path by "/"
-func splitPath(path string) []string {
-	var parts []string
-	start := 0
-	for i := 0; i < len(path); i++ {
-		if path[i] == '/' {
-			parts = append(parts, path[start:i])
-			start = i + 1
-		}
-	}
-	parts = append(parts, path[start:])
-	return parts
 }
 
 // UnirseAPedido adds a participant to a pedido.
@@ -233,7 +209,7 @@ func (r *PedidosRepository) EscribirNotificacion(ctx context.Context, uid string
 	return err
 }
 
-// ObtenerNombreUsuario fetches the display name or email of a user from Firestore.
+// ObtenerNombreUsuario fetches the display name of a user from Firestore.
 func (r *PedidosRepository) ObtenerNombreUsuario(ctx context.Context, uid string) string {
 	doc, err := r.client.Collection("users").Doc(uid).Get(ctx)
 	if err != nil {

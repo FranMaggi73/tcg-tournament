@@ -14,6 +14,8 @@
   let cartasParticipantes = $state<Record<string, Carta[]>>({})
   let isLoading = $state(true)
   let errorMessage = $state('')
+  // FIX: error separado para acciones (agregar/eliminar carta) para no pisar el error de carga
+  let actionError = $state('')
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
@@ -22,13 +24,11 @@
 
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
-  // FIX Bug 4: array para guardar TODAS las desuscripciones de cartas
   let unsubscribeCartasList: (() => void)[] = []
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-  // FIX Bug 5: tipo declarado en la variable, no como genérico de $derived.by
   let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
     const resumen: ResumenParticipante[] = []
     if (!pedido || participantes.length === 0) return resumen
@@ -49,7 +49,6 @@
   async function loadPedido() {
     try {
       isLoading = true
-      // FIX Bug 1: el backend devuelve { pedido, participantes }, no el Pedido directamente
       const result = await pedidosApi.obtenerPedido(id) as { pedido: Pedido; participantes: Participante[] }
       pedido = result.pedido
     } catch (e: any) {
@@ -73,14 +72,11 @@
         participantes = nuevosParticipantes
 
         for (const p of nuevosParticipantes) {
-          // Solo suscribirse si aún no hay suscripción para este uid
           if (cartasParticipantes[p.uid] === undefined) {
-            // Inicializar como array vacío para que el guard funcione correctamente
             cartasParticipantes[p.uid] = []
             const unsub = suscribirseACartasDeParticipante(id, p.uid, (cartas) => {
               cartasParticipantes[p.uid] = cartas
             })
-            // FIX Bug 4: guardar en el array, no sobreescribir variable única
             unsubscribeCartasList.push(unsub)
           }
         }
@@ -95,7 +91,6 @@
   onDestroy(() => {
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
-    // FIX Bug 4: limpiar todas las suscripciones de cartas
     unsubscribeCartasList.forEach(fn => fn())
   })
 
@@ -103,6 +98,7 @@
     nombre: string; imagen: string; cardId: number
     cantidad: number; precioUnitario: number; subtotal: number
   }) {
+    actionError = ''
     try {
       await pedidosApi.agregarCarta(id, {
         nombre: carta.nombre,
@@ -112,35 +108,38 @@
         precioUnitario: carta.precioUnitario
       })
     } catch (e: any) {
-      errorMessage = e.message
+      actionError = e.message
     }
   }
 
   async function handleEliminarCarta(cartaId: string) {
+    actionError = ''
     try {
       await pedidosApi.eliminarCarta(id, cartaId)
     } catch (e: any) {
-      errorMessage = e.message
+      actionError = e.message
     }
   }
 
   async function handleActualizarTracking() {
+    actionError = ''
     try {
       await pedidosApi.actualizarTracking(id, tracking, courier)
       tracking = ''
       courier = ''
       loadPedido()
     } catch (e: any) {
-      errorMessage = e.message
+      actionError = e.message
     }
   }
 
   async function handleMarcarEntregado() {
+    actionError = ''
     try {
       await pedidosApi.marcarEntregado(id)
       loadPedido()
     } catch (e: any) {
-      errorMessage = e.message
+      actionError = e.message
     }
   }
 
@@ -175,6 +174,13 @@
         {pedido.estado}
       </div>
     </header>
+
+    <!-- FIX: mostrar errores de acciones dentro de la sección del pedido -->
+    {#if actionError}
+      <div class="alert alert-error mb-4 py-2 text-sm">
+        <span>{actionError}</span>
+      </div>
+    {/if}
 
     {#if pedido.estado === 'abierto'}
       <section class="mb-8">

@@ -24,7 +24,6 @@
     query
     if (query.length < 2) {
       resultados = []
-      cartaSeleccionada = null
       return
     }
 
