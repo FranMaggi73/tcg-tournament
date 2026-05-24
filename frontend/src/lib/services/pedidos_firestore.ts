@@ -67,7 +67,9 @@ export function suscribirseACartasDeParticipante(
         cardId: data.cardId,
         cantidad: data.cantidad,
         precioUnitario: data.precioUnitario,
-        subtotal: data.subtotal
+        subtotal: data.subtotal,
+        // Default to 'Sin especificar' for cards saved before this field existed
+        rareza: data.rareza || 'Sin especificar'
       }
     })
     callback(cartas)

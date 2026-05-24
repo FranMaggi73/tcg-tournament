@@ -14,13 +14,15 @@
   let cartasParticipantes = $state<Record<string, Carta[]>>({})
   let isLoading = $state(true)
   let errorMessage = $state('')
-  // FIX: error separado para acciones (agregar/eliminar carta) para no pisar el error de carga
   let actionError = $state('')
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
   let tracking = $state('')
   let courier = $state('')
+
+  // Track which participants have their card panel expanded
+  let expandedParticipants = $state<Record<string, boolean>>({})
 
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
@@ -39,12 +41,16 @@
       const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
       const costoEnvioPropio = (pedido.costoEnvio ?? 0) / numParticipantes
       const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
-
       resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total })
     }
 
     return resumen
   })
+
+  // Participants other than me
+  let otrosParticipantes = $derived(
+    participantes.filter(p => p.uid !== authStore.user?.uid)
+  )
 
   async function loadPedido() {
     try {
@@ -56,6 +62,15 @@
     } finally {
       isLoading = false
     }
+  }
+
+  function subscribeToParticipant(p: Participante) {
+    if (cartasParticipantes[p.uid] !== undefined) return
+    cartasParticipantes[p.uid] = []
+    const unsub = suscribirseACartasDeParticipante(id, p.uid, (cartas) => {
+      cartasParticipantes[p.uid] = cartas
+    })
+    unsubscribeCartasList.push(unsub)
   }
 
   onMount(async () => {
@@ -70,15 +85,8 @@
     if (pedido) {
       unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
         participantes = nuevosParticipantes
-
         for (const p of nuevosParticipantes) {
-          if (cartasParticipantes[p.uid] === undefined) {
-            cartasParticipantes[p.uid] = []
-            const unsub = suscribirseACartasDeParticipante(id, p.uid, (cartas) => {
-              cartasParticipantes[p.uid] = cartas
-            })
-            unsubscribeCartasList.push(unsub)
-          }
+          subscribeToParticipant(p)
         }
       })
 
@@ -96,7 +104,7 @@
 
   async function handleAgregarCarta(carta: {
     nombre: string; imagen: string; cardId: number
-    cantidad: number; precioUnitario: number; subtotal: number
+    cantidad: number; precioUnitario: number; subtotal: number; rareza: string
   }) {
     actionError = ''
     try {
@@ -105,10 +113,33 @@
         imagen: carta.imagen,
         cardId: carta.cardId,
         cantidad: carta.cantidad,
-        precioUnitario: carta.precioUnitario
+        precioUnitario: carta.precioUnitario,
+        rareza: carta.rareza
       })
     } catch (e: any) {
       actionError = e.message
+    }
+  }
+
+  async function handleEditarCarta(cartaId: string, cambios: {
+    cantidad: number; precioUnitario: number; rareza: string
+  }) {
+    actionError = ''
+    // Find the current carta to preserve fields not being edited
+    const carta = misCartas.find(c => c.id === cartaId)
+    if (!carta) return
+    try {
+      await pedidosApi.editarCarta(id, cartaId, {
+        nombre: carta.nombre,
+        imagen: carta.imagen,
+        cardId: carta.cardId,
+        cantidad: cambios.cantidad,
+        precioUnitario: cambios.precioUnitario,
+        rareza: cambios.rareza
+      })
+    } catch (e: any) {
+      actionError = e.message
+      throw e // re-throw so CartaItem can stop its loading state
     }
   }
 
@@ -149,6 +180,14 @@
     navigator.clipboard.writeText(link)
     alert('¡Link copiado al portapapeles!')
   }
+
+  function toggleParticipant(uid: string) {
+    expandedParticipants[uid] = !expandedParticipants[uid]
+  }
+
+  function getCartasTotalDeParticipante(uid: string): number {
+    return (cartasParticipantes[uid] || []).reduce((s, c) => s + c.subtotal, 0)
+  }
 </script>
 
 <div class="p-8 max-w-5xl mx-auto">
@@ -163,6 +202,7 @@
   {:else if pedido}
     <header class="flex justify-between items-center mb-8">
       <div>
+        <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
         <h1 class="text-3xl font-bold text-primary">{pedido.nombre}</h1>
         <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
       </div>
@@ -175,7 +215,6 @@
       </div>
     </header>
 
-    <!-- FIX: mostrar errores de acciones dentro de la sección del pedido -->
     {#if actionError}
       <div class="alert alert-error mb-4 py-2 text-sm">
         <span>{actionError}</span>
@@ -183,67 +222,158 @@
     {/if}
 
     {#if pedido.estado === 'abierto'}
-      <section class="mb-8">
-        <div class="flex justify-between items-center mb-4">
-          <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
-          <p class="text-lg font-bold">Total: ${totalPropiCartas.toFixed(2)}</p>
+      <!-- ── Organizer actions ─────────────────────────────── -->
+      {#if esOrganizador}
+        <div class="flex gap-2 mb-6 flex-wrap">
+          <button class="btn btn-outline btn-sm" onclick={copiarLink}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            Copiar Link
+          </button>
+          <button class="btn btn-primary btn-sm" onclick={() => isInvitarModalOpen = true}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            Invitar Amigos
+          </button>
+          <button class="btn btn-warning btn-sm" onclick={() => isCerrarModalOpen = true}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+            Cerrar Pedido
+          </button>
         </div>
+      {/if}
 
-        {#if esOrganizador}
-          <div class="flex gap-2 mb-4 flex-wrap">
-            <button class="btn btn-outline btn-sm" onclick={copiarLink}>Copiar Link</button>
-            <button class="btn btn-primary btn-sm" onclick={() => isInvitarModalOpen = true}>Invitar Amigos</button>
-            <button class="btn btn-warning btn-sm" onclick={() => isCerrarModalOpen = true}>Cerrar Pedido</button>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <!-- ── My cards column ──────────────────────────────── -->
+        <section>
+          <div class="flex justify-between items-center mb-4">
+            <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
+            <div class="text-right">
+              <span class="text-xs opacity-60">{misCartas.length} carta{misCartas.length !== 1 ? 's' : ''}</span>
+              <p class="font-bold text-primary">${totalPropiCartas.toFixed(2)}</p>
+            </div>
           </div>
-        {/if}
 
-        <div class="divider"></div>
+          <!-- Card searcher -->
+          {#await import('$lib/components/pedidos/BuscadorCartas.svelte') then mod}
+            <mod.default onSeleccionar={handleAgregarCarta} />
+          {/await}
 
-        <h3 class="text-lg font-bold mb-3">Buscador de Cartas</h3>
-        {#await import('$lib/components/pedidos/BuscadorCartas.svelte') then mod}
-          <mod.default onSeleccionar={handleAgregarCarta} />
-        {/await}
+          <div class="divider my-4"></div>
 
-        <div class="divider"></div>
+          {#if misCartas.length === 0}
+            <p class="text-center opacity-50 italic text-sm py-4">Aún no agregaste cartas.</p>
+          {:else}
+            <div class="space-y-2">
+              {#each misCartas as carta (carta.id)}
+                {#await import('$lib/components/pedidos/CartaItem.svelte') then mod}
+                  <mod.default
+                    {carta}
+                    puedeEditar={true}
+                    onEliminar={() => handleEliminarCarta(carta.id)}
+                    onGuardar={(cambios) => handleEditarCarta(carta.id, cambios)}
+                  />
+                {/await}
+              {/each}
+            </div>
+          {/if}
+        </section>
 
-        <h3 class="text-lg font-bold mb-3">Cartas Agregadas</h3>
-        {#if misCartas.length === 0}
-          <p class="opacity-50">Aun no has agregado cartas.</p>
-        {:else}
+        <!-- ── Other participants column ────────────────────── -->
+        <section>
+          <h2 class="text-xl font-bold text-primary mb-4">
+            Participantes ({participantes.length})
+          </h2>
+
           <div class="space-y-2">
-            {#each misCartas as carta}
-              {#await import('$lib/components/pedidos/CartaItem.svelte') then mod}
-                <mod.default {carta} puedeEliminar={true} onEliminar={() => handleEliminarCarta(carta.id)} />
-              {/await}
+            {#each participantes as p (p.uid)}
+              {@const esMio = p.uid === authStore.user?.uid}
+              {@const cartasDeP = cartasParticipantes[p.uid] || []}
+              {@const subtotalP = cartasDeP.reduce((s, c) => s + c.subtotal, 0)}
+              {@const isExpanded = expandedParticipants[p.uid] ?? false}
+
+              <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
+                <!-- Participant header - always visible, clickable to expand -->
+                <button
+                  class="flex items-center justify-between w-full px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                  onclick={() => toggleParticipant(p.uid)}
+                >
+                  <div class="flex items-center gap-2">
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      class="h-4 w-4 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                      fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                    >
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                    </svg>
+                    <span class="font-medium text-sm">
+                      {p.nombre}
+                      {#if esMio}
+                        <span class="badge badge-primary badge-xs ml-1">Yo</span>
+                      {/if}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-3 text-right">
+                    <span class="text-xs opacity-50">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+                    <span class="font-bold text-primary text-sm">${subtotalP.toFixed(2)}</span>
+                  </div>
+                </button>
+
+                <!-- Collapsible card list -->
+                {#if isExpanded}
+                  <div class="border-t border-base-100 px-4 py-3 space-y-2">
+                    {#if cartasDeP.length === 0}
+                      <p class="text-xs opacity-50 italic text-center py-2">Sin cartas cargadas.</p>
+                    {:else}
+                      {#each cartasDeP as carta (carta.id)}
+                        <div class="flex items-center gap-3 py-2 border-b border-base-100 last:border-0">
+                          <img src={carta.imagen} alt={carta.nombre} class="w-8 h-11 object-cover rounded shadow shrink-0" />
+                          <div class="flex-1 min-w-0">
+                            <p class="text-xs font-medium truncate">{carta.nombre}</p>
+                            <div class="flex items-center gap-1 mt-0.5 flex-wrap">
+                              <span class="text-xs opacity-50">{carta.cantidad} x ${carta.precioUnitario.toFixed(2)}</span>
+                              {#if carta.rareza && carta.rareza !== 'Sin especificar'}
+                                <span class="badge badge-xs badge-ghost">{carta.rareza}</span>
+                              {/if}
+                            </div>
+                          </div>
+                          <span class="text-xs font-bold text-primary shrink-0">${carta.subtotal.toFixed(2)}</span>
+                        </div>
+                      {/each}
+                      <div class="flex justify-between pt-2 text-xs font-bold">
+                        <span>Total cartas:</span>
+                        <span class="text-primary">${subtotalP.toFixed(2)}</span>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             {/each}
+
+            {#if participantes.length === 0}
+              <p class="opacity-50 italic text-sm text-center py-4">No hay participantes aún.</p>
+            {/if}
           </div>
-        {/if}
-      </section>
+        </section>
+      </div>
 
-      <section>
-        <h2 class="text-xl font-bold text-primary mb-4">Participantes</h2>
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {#each resumenParticipantes as resumen}
-            {#await import('$lib/components/pedidos/ResumenParticipante.svelte') then mod}
-              <mod.default nombre={resumen.nombre} subtotalCartas={resumen.subtotalCartas} />
-            {/await}
-          {/each}
-        </div>
-      </section>
-
-    {:else if pedido.estado === 'cerrado' || pedido.estado === 'en_camino' || pedido.estado === 'entregado'}
+    {:else}
+      <!-- ── Closed / en_camino / entregado state ─────────── -->
       <section class="mb-8">
-        <h2 class="text-xl font-bold text-primary mb-4">Resumen de Pedido</h2>
+        <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
 
         {#if esOrganizador && !pedido.tracking}
-          <div class="card bg-base-300 mb-4">
-            <div class="card-body">
-              <h3 class="font-bold mb-2">Cargar Tracking</h3>
-              <div class="grid grid-cols-2 gap-4">
+          <div class="card bg-base-300 mb-6 border border-base-300">
+            <div class="card-body py-4">
+              <h3 class="font-bold mb-3">Cargar Tracking</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <input
                   type="text"
                   bind:value={tracking}
-                  placeholder="Numero de tracking"
+                  placeholder="Número de tracking"
                   class="input input-bordered w-full"
                 />
                 <select bind:value={courier} class="select select-bordered w-full">
@@ -254,44 +384,113 @@
                   <option>Otro</option>
                 </select>
               </div>
-              <button class="btn btn-primary btn-sm mt-2" onclick={handleActualizarTracking}>Guardar Tracking</button>
+              <button class="btn btn-primary btn-sm mt-3 w-fit" onclick={handleActualizarTracking}>
+                Guardar Tracking
+              </button>
             </div>
           </div>
         {/if}
 
-        {#if esOrganizador && pedido.estado !== 'entregado'}
-          <button class="btn btn-success mb-4" onclick={handleMarcarEntregado}>Marcar como Entregado</button>
-        {/if}
-
         {#if pedido.tracking}
           <div class="alert alert-info mb-4">
-            <span>Tracking: {pedido.tracking} — {pedido.courier}</span>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10l2-2m0 0h10m-10 0l2 2m8-2h2" />
+            </svg>
+            <span><strong>{pedido.courier}</strong> · Tracking: <code class="font-mono">{pedido.tracking}</code></span>
           </div>
         {/if}
 
-        <table class="table table-zebra w-full">
-          <thead>
-            <tr>
-              <th>Participante</th>
-              <th>Cartas</th>
-              <th>Envío</th>
-              <th>Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each resumenParticipantes as resumen}
+        {#if esOrganizador && pedido.estado !== 'entregado'}
+          <button class="btn btn-success mb-6" onclick={handleMarcarEntregado}>
+            ✓ Marcar como Entregado
+          </button>
+        {/if}
+
+        <!-- Summary table -->
+        <div class="overflow-x-auto rounded-lg border border-base-300">
+          <table class="table table-zebra w-full">
+            <thead>
               <tr>
-                <td>{resumen.nombre}</td>
-                <td>${resumen.subtotalCartas.toFixed(2)}</td>
-                <td>${resumen.costoEnvioPropio.toFixed(2)}</td>
-                <td class="font-bold">${resumen.total.toFixed(2)}</td>
+                <th>Participante</th>
+                <th class="text-right">Cartas</th>
+                <th class="text-right">Envío</th>
+                <th class="text-right font-bold">Total</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {#each resumenParticipantes as resumen (resumen.uid)}
+                <tr>
+                  <td>
+                    {resumen.nombre}
+                    {#if resumen.uid === authStore.user?.uid}
+                      <span class="badge badge-primary badge-xs ml-1">Yo</span>
+                    {/if}
+                  </td>
+                  <td class="text-right">${resumen.subtotalCartas.toFixed(2)}</td>
+                  <td class="text-right">${resumen.costoEnvioPropio.toFixed(2)}</td>
+                  <td class="text-right font-bold text-primary">${resumen.total.toFixed(2)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Collapsible card breakdown per participant -->
+        <div class="mt-6 space-y-2">
+          <h3 class="font-bold text-base-content/70 mb-3 text-sm uppercase tracking-wide">Detalle por participante</h3>
+          {#each participantes as p (p.uid)}
+            {@const cartasDeP = cartasParticipantes[p.uid] || []}
+            {@const isExpanded = expandedParticipants[p.uid] ?? false}
+
+            <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
+              <button
+                class="flex items-center justify-between w-full px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                onclick={() => toggleParticipant(p.uid)}
+              >
+                <div class="flex items-center gap-2">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    class="h-4 w-4 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                    fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  <span class="font-medium text-sm">{p.nombre}</span>
+                </div>
+                <span class="text-xs opacity-50">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+              </button>
+
+              {#if isExpanded}
+                <div class="border-t border-base-100 px-4 py-3 space-y-2">
+                  {#if cartasDeP.length === 0}
+                    <p class="text-xs opacity-50 italic text-center py-2">Sin cartas.</p>
+                  {:else}
+                    {#each cartasDeP as carta (carta.id)}
+                      <div class="flex items-center gap-3 py-2 border-b border-base-100 last:border-0">
+                        <img src={carta.imagen} alt={carta.nombre} class="w-8 h-11 object-cover rounded shadow shrink-0" />
+                        <div class="flex-1 min-w-0">
+                          <p class="text-xs font-medium truncate">{carta.nombre}</p>
+                          <div class="flex items-center gap-1 mt-0.5 flex-wrap">
+                            <span class="text-xs opacity-50">{carta.cantidad} x ${carta.precioUnitario.toFixed(2)}</span>
+                            {#if carta.rareza && carta.rareza !== 'Sin especificar'}
+                              <span class="badge badge-xs badge-ghost">{carta.rareza}</span>
+                            {/if}
+                          </div>
+                        </div>
+                        <span class="text-xs font-bold text-primary shrink-0">${carta.subtotal.toFixed(2)}</span>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </section>
     {/if}
 
+    <!-- ── Modals ─────────────────────────────────────────── -->
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
         <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />

@@ -16,10 +16,24 @@ export const pedidosApi = {
   unirseAPedido: (id: string, inviteCode: string) =>
     apiRequest(`/pedidos/${id}/join`, { method: 'POST', body: JSON.stringify({ inviteCode }) }),
 
-  agregarCarta: (id: string, carta: { nombre: string; imagen: string; cardId: number; cantidad: number; precioUnitario: number }) =>
+  agregarCarta: (id: string, carta: {
+    nombre: string
+    imagen: string
+    cardId: number
+    cantidad: number
+    precioUnitario: number
+    rareza?: string
+  }) =>
     apiRequest(`/pedidos/${id}/cartas`, { method: 'POST', body: JSON.stringify(carta) }),
 
-  editarCarta: (id: string, cartaId: string, carta: { cantidad: number; precioUnitario: number }) =>
+  editarCarta: (id: string, cartaId: string, carta: {
+    nombre?: string
+    imagen?: string
+    cardId?: number
+    cantidad: number
+    precioUnitario: number
+    rareza?: string
+  }) =>
     apiRequest(`/pedidos/${id}/cartas/${cartaId}`, { method: 'PUT', body: JSON.stringify(carta) }),
 
   eliminarCarta: (id: string, cartaId: string) =>

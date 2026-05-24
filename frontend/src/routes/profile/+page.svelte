@@ -386,6 +386,7 @@
       </div>
 
       <!-- Pedidos Notifications Card -->
+
       {#if pedidoNotifications.length > 0}
         <div class="lg:col-span-2 space-y-6">
           <div class="card bg-base-200 shadow-xl border border-base-300 p-8">
@@ -395,7 +396,7 @@
                 {#if noti.tipo === 'invitacion_pedido'}
                   <div class="flex items-center justify-between p-4 bg-base-300 rounded-box border border-base-300">
                     <div class="flex flex-col flex-1 min-w-0">
-                      <p class="font-bold text-sm">{noti.organizadorNombre} te invitó al pedido {noti.pedidoNombre}</p>
+                      <p class="font-bold text-sm">{noti.organizadorNombre} te invitó al pedido <span class="text-primary">{noti.pedidoNombre}</span></p>
                     </div>
                     <div class="flex gap-2 ml-4 shrink-0">
                       <button
@@ -408,9 +409,19 @@
                       >Unirse</button>
                     </div>
                   </div>
+
                 {:else if noti.tipo === 'cobro'}
                   <div class="p-4 bg-base-300 rounded-box border border-base-300">
-                    <p class="font-bold text-sm mb-2">Pedido {noti.pedidoNombre} - Cobro</p>
+                    <div class="flex justify-between items-start mb-2">
+                      <p class="font-bold text-sm">
+                        💰 Cobro — <a href="/pedidos/{noti.pedidoId}" class="text-primary hover:underline">{noti.pedidoNombre}</a>
+                      </p>
+                      <button
+                        class="btn btn-ghost btn-xs opacity-50 hover:opacity-100 ml-2 shrink-0"
+                        onclick={() => handleRejectPedidoNotification(noti.id)}
+                        title="Marcar como vista"
+                      >✕</button>
+                    </div>
                     <div class="text-sm space-y-1">
                       <div class="flex justify-between">
                         <span class="opacity-60">Cartas:</span>
@@ -421,15 +432,23 @@
                         <span>${noti.costoEnvioPropio?.toFixed(2) ?? '0.00'}</span>
                       </div>
                       <div class="flex justify-between font-bold border-t border-base-100 pt-1">
-                        <span>Total:</span>
+                        <span>Total a pagar:</span>
                         <span class="text-primary">${noti.total?.toFixed(2) ?? '0.00'}</span>
                       </div>
                     </div>
                   </div>
+
                 {:else if noti.tipo === 'llegada'}
-                  <div class="p-4 bg-success/20 rounded-box border border-success">
-                    <p class="font-bold text-success">¡Tu pedido {noti.pedidoNombre} llegó!</p>
-                    <a href="/pedidos/{noti.pedidoId}" class="text-sm underline">Ver detalles</a>
+                  <div class="flex items-center justify-between p-4 bg-success/20 rounded-box border border-success">
+                    <div>
+                      <p class="font-bold text-success text-sm">📦 ¡Tu pedido llegó!</p>
+                      <a href="/pedidos/{noti.pedidoId}" class="text-sm text-success hover:underline">{noti.pedidoNombre}</a>
+                    </div>
+                    <button
+                      class="btn btn-ghost btn-xs opacity-60 hover:opacity-100 ml-4 shrink-0"
+                      onclick={() => handleRejectPedidoNotification(noti.id)}
+                      title="Marcar como vista"
+                    >✕</button>
                   </div>
                 {/if}
               {/each}

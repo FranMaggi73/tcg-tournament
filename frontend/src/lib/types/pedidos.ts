@@ -26,6 +26,7 @@ export interface Carta {
   cantidad: number
   precioUnitario: number
   subtotal: number
+  rareza: string
 }
 
 export interface NotificacionPedido {
@@ -49,3 +50,27 @@ export interface ResumenParticipante {
   costoEnvioPropio: number
   total: number
 }
+
+// Yu-Gi-Oh card rarities
+export const YGO_RAREZAS = [
+  'Sin especificar',
+  'Common',
+  'Rare',
+  'Super Rare',
+  'Ultra Rare',
+  'Secret Rare',
+  'Ultimate Rare',
+  'Ghost Rare',
+  'Starlight Rare',
+  "Collector's Rare",
+  'Prismatic Secret Rare',
+  'Quarter Century Secret Rare',
+  'Platinum Rare',
+  'Gold Rare',
+  'Gold Secret Rare',
+  'Premium Gold Rare',
+  'Short Print',
+  'Super Short Print',
+] as const
+
+export type YgoRareza = typeof YGO_RAREZAS[number]

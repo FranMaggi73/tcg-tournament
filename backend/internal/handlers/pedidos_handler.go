@@ -53,13 +53,11 @@ func (h *PedidosHandler) CrearPedido(c *gin.Context) {
 		return
 	}
 
-	// FIX: Auto-agregar al organizador como participante
 	displayName := h.repo.ObtenerNombreUsuario(c.Request.Context(), uidStr)
 	organizador := &models.Participante{
 		UID:    uidStr,
 		Nombre: displayName,
 	}
-	// No es fatal si falla, el organizador puede unirse manualmente
 	_ = h.repo.UnirseAPedido(c.Request.Context(), p.ID, organizador)
 
 	c.JSON(http.StatusCreated, p)
@@ -124,7 +122,7 @@ func (h *PedidosHandler) ListarPedidos(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// ObtenerPedido returns a complete pedido with participants. (Protected)
+// ObtenerPedido returns a complete pedido with participants and their cartas. (Protected)
 func (h *PedidosHandler) ObtenerPedido(c *gin.Context) {
 	id := c.Param("id")
 	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), id)
@@ -208,15 +206,18 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 		CardID         int     `json:"cardId"`
 		Cantidad       int     `json:"cantidad"`
 		PrecioUnitario float64 `json:"precioUnitario"`
+		Rareza         string  `json:"rareza"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	// FIX: Generar UUID si el frontend no envía uno
 	if req.ID == "" {
 		req.ID = uuid.NewString()
+	}
+	if req.Rareza == "" {
+		req.Rareza = "Sin especificar"
 	}
 
 	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
@@ -244,6 +245,7 @@ func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
 		Cantidad:       req.Cantidad,
 		PrecioUnitario: req.PrecioUnitario,
 		Subtotal:       float64(req.Cantidad) * req.PrecioUnitario,
+		Rareza:         req.Rareza,
 	}
 
 	if err := h.repo.AgregarCarta(c.Request.Context(), pedidoID, uidStr, carta); err != nil {
@@ -277,10 +279,15 @@ func (h *PedidosHandler) EditarCarta(c *gin.Context) {
 		CardID         int     `json:"cardId"`
 		Cantidad       int     `json:"cantidad"`
 		PrecioUnitario float64 `json:"precioUnitario"`
+		Rareza         string  `json:"rareza"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+
+	if req.Rareza == "" {
+		req.Rareza = carta.Rareza // keep existing if not provided
 	}
 
 	carta.Nombre = req.Nombre
@@ -289,6 +296,7 @@ func (h *PedidosHandler) EditarCarta(c *gin.Context) {
 	carta.Cantidad = req.Cantidad
 	carta.PrecioUnitario = req.PrecioUnitario
 	carta.Subtotal = float64(req.Cantidad) * req.PrecioUnitario
+	carta.Rareza = req.Rareza
 
 	if err := h.repo.ActualizarCarta(c.Request.Context(), pedidoID, uidStr, carta); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -372,6 +380,11 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 	costoEnvioPropio := req.CostoEnvio / float64(numParticipantes)
 
 	for _, part := range participantes {
+		// Organizer already knows the breakdown — skip their notification
+		if part.UID == p.OrganizadorID {
+			continue
+		}
+
 		cartas, err := h.repo.ObtenerCartasDeParticipante(c.Request.Context(), p.ID, part.UID)
 		if err != nil {
 			continue
@@ -480,6 +493,11 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 	}
 
 	for _, part := range participantes {
+		// Organizer already knows the order arrived — skip their notification
+		if part.UID == p.OrganizadorID {
+			continue
+		}
+
 		notif := &models.NotificacionPedido{
 			PedidoID:     p.ID,
 			PedidoNombre: p.Nombre,
