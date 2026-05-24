@@ -1,0 +1,488 @@
+package handlers
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
+	"github.com/FranMaggi73/tcg-tournament/backend/internal/pedidos"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type PedidosHandler struct {
+	repo *pedidos.PedidosRepository
+}
+
+func NewPedidosHandler(repo *pedidos.PedidosRepository) *PedidosHandler {
+	return &PedidosHandler{
+		repo: repo,
+	}
+}
+
+// CrearPedido creates a new group order. (Protected)
+func (h *PedidosHandler) CrearPedido(c *gin.Context) {
+	var req struct {
+		Nombre   string `json:"nombre"`
+		Vendedor string `json:"vendedor"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p := &models.Pedido{
+		ID:           uuid.NewString(),
+		Nombre:       req.Nombre,
+		Vendedor:     req.Vendedor,
+		OrganizadorID: uidStr,
+		Estado:       "abierto",
+		InviteCode:   uuid.NewString()[:8],
+		CreadoEn:     time.Now(),
+	}
+
+	if err := h.repo.CrearPedido(c.Request.Context(), p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusCreated, p)
+}
+
+// ObtenerPedidoPorInviteCode returns basic pedido info by invite code. (Public)
+func (h *PedidosHandler) ObtenerPedidoPorInviteCode(c *gin.Context) {
+	inviteCode := c.Param("inviteCode")
+	p, err := h.repo.ObtenerPedidoPorInviteCode(c.Request.Context(), inviteCode)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"id":         p.ID,
+		"nombre":     p.Nombre,
+		"estado":     p.Estado,
+		"inviteCode": p.InviteCode,
+	})
+}
+
+// ListarPedidos lists all pedidos for the authenticated user. (Protected)
+func (h *PedidosHandler) ListarPedidos(c *gin.Context) {
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	// Get pedidos as organizer
+	organizadorPedidos, err := h.repo.ListarPedidosComoOrganizador(c.Request.Context(), uidStr)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Get pedidos as participant
+	participantePedidos, err := h.repo.ListarPedidosComoParticipante(c.Request.Context(), uidStr)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Deduplicate by ID
+	seen := make(map[string]*models.Pedido)
+	for _, p := range organizadorPedidos {
+		seen[p.ID] = p
+	}
+	for _, p := range participantePedidos {
+		seen[p.ID] = p
+	}
+
+	var result []*models.Pedido
+	for _, p := range seen {
+		result = append(result, p)
+	}
+
+	c.JSON(http.StatusOK, result)
+}
+
+// ObtenerPedido returns a complete pedido with participants. (Protected)
+func (h *PedidosHandler) ObtenerPedido(c *gin.Context) {
+	id := c.Param("id")
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	participantes, err := h.repo.ObtenerParticipantes(c.Request.Context(), p.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"pedido":       p,
+		"participantes": participantes,
+	})
+}
+
+// UnirseAPedido joins a user to a pedido. (Protected)
+func (h *PedidosHandler) UnirseAPedido(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.Estado != "abierto" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Only open pedidos can be joined"})
+		return
+	}
+
+	exists, err = h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
+	if err == nil && exists {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "You are already a participant"})
+		return
+	}
+
+	displayName := h.repo.ObtenerNombreUsuario(c.Request.Context(), uidStr)
+
+	participante := &models.Participante{
+		UID:    uidStr,
+		Nombre: displayName,
+	}
+
+	if err := h.repo.UnirseAPedido(c.Request.Context(), pedidoID, participante); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Successfully joined pedido", "pedidoId": p.ID})
+}
+
+// AgregarCarta adds a carta to the authenticated user's list. (Protected)
+func (h *PedidosHandler) AgregarCarta(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	var req struct {
+		ID            string  `json:"id"`
+		Nombre        string  `json:"nombre"`
+		Imagen        string  `json:"imagen"`
+		CardID        int     `json:"cardId"`
+		Cantidad      int     `json:"cantidad"`
+		PrecioUnitario float64 `json:"precioUnitario"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.Estado != "abierto" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot add cards to a closed pedido"})
+		return
+	}
+
+	// Verify user is a participant
+	existe, err := h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
+	if err != nil || !existe {
+		c.JSON(http.StatusForbidden, gin.H{"error": "You are not a participant in this pedido"})
+		return
+	}
+
+	carta := &models.Carta{
+		ID:            req.ID,
+		Nombre:        req.Nombre,
+		Imagen:        req.Imagen,
+		CardID:        req.CardID,
+		Cantidad:      req.Cantidad,
+		PrecioUnitario: req.PrecioUnitario,
+		Subtotal:      float64(req.Cantidad) * req.PrecioUnitario,
+	}
+
+	if err := h.repo.AgregarCarta(c.Request.Context(), pedidoID, uidStr, carta); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusCreated, carta)
+}
+
+// EditarCarta updates a carta owned by the authenticated user. (Protected)
+func (h *PedidosHandler) EditarCarta(c *gin.Context) {
+	pedidoID := c.Param("id")
+	cartaID := c.Param("cartaId")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	carta, err := h.repo.ObtenerCarta(c.Request.Context(), pedidoID, uidStr, cartaID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Carta not found or not authorized"})
+		return
+	}
+
+	var req struct {
+		Nombre         string  `json:"nombre"`
+		Imagen         string  `json:"imagen"`
+		CardID         int     `json:"cardId"`
+		Cantidad       int     `json:"cantidad"`
+		PrecioUnitario float64 `json:"precioUnitario"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	carta.Nombre = req.Nombre
+	carta.Imagen = req.Imagen
+	carta.CardID = req.CardID
+	carta.Cantidad = req.Cantidad
+	carta.PrecioUnitario = req.PrecioUnitario
+	carta.Subtotal = float64(req.Cantidad) * req.PrecioUnitario
+
+	if err := h.repo.ActualizarCarta(c.Request.Context(), pedidoID, uidStr, carta); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, carta)
+}
+
+// EliminarCarta removes a carta owned by the authenticated user. (Protected)
+func (h *PedidosHandler) EliminarCarta(c *gin.Context) {
+	pedidoID := c.Param("id")
+	cartaID := c.Param("cartaId")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	// Verify carta belongs to user
+	_, err := h.repo.ObtenerCarta(c.Request.Context(), pedidoID, uidStr, cartaID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Carta not found or not authorized"})
+		return
+	}
+
+	if err := h.repo.EliminarCarta(c.Request.Context(), pedidoID, uidStr, cartaID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Carta removed"})
+}
+
+// CerrarPedido closes a pedido and creates charge notifications. (Protected - Organizer Only)
+func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	var req struct {
+		CostoEnvio float64 `json:"costoEnvio"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only the organizer can close the pedido"})
+		return
+	}
+
+	if p.Estado != "abierto" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Pedido is not open"})
+		return
+	}
+
+	participantes, err := h.repo.ObtenerParticipantes(c.Request.Context(), p.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	numParticipantes := len(participantes)
+	if numParticipantes == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No participants in this pedido"})
+		return
+	}
+
+	costoEnvioPropio := req.CostoEnvio / float64(numParticipantes)
+
+	// Update each participant's cartas total and create notification
+	for _, part := range participantes {
+		cartas, err := h.repo.ObtenerCartasDeParticipante(c.Request.Context(), p.ID, part.UID)
+		if err != nil {
+			continue
+		}
+
+		var subtotalCartas float64
+		for _, c := range cartas {
+			subtotalCartas += c.Subtotal
+		}
+
+		total := subtotalCartas + costoEnvioPropio
+
+		notif := &models.NotificacionPedido{
+			PedidoID:       p.ID,
+			PedidoNombre:   p.Nombre,
+			Tipo:           "cobro",
+			SubtotalCartas: subtotalCartas,
+			CostoEnvioPropio: costoEnvioPropio,
+			Total:          total,
+			Leida:          false,
+			CreadaEn:       time.Now(),
+		}
+
+		if err := h.repo.EscribirNotificacion(c.Request.Context(), part.UID, notif); err != nil {
+			continue
+		}
+	}
+
+	// Update pedido
+	p.Estado = "cerrado"
+	p.CostoEnvio = req.CostoEnvio
+	if err := h.repo.ActualizarPedido(c.Request.Context(), p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Pedido closed and notifications sent"})
+}
+
+// ActualizarTracking updates tracking info and sets estado to "en_camino". (Protected - Organizer Only)
+func (h *PedidosHandler) ActualizarTracking(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	var req struct {
+		Tracking string `json:"tracking"`
+		Courier  string `json:"courier"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only the organizer can update tracking"})
+		return
+	}
+
+	p.Tracking = req.Tracking
+	p.Courier = req.Courier
+	p.Estado = "en_camino"
+
+	if err := h.repo.ActualizarPedido(c.Request.Context(), p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Tracking updated"})
+}
+
+// MarcarEntregado marks the pedido as delivered and notifies participants. (Protected - Organizer Only)
+func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only the organizer can mark as delivered"})
+		return
+	}
+
+	participantes, err := h.repo.ObtenerParticipantes(c.Request.Context(), p.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Create arrival notifications
+	for _, part := range participantes {
+		notif := &models.NotificacionPedido{
+			PedidoID:     p.ID,
+			PedidoNombre: p.Nombre,
+			Tipo:         "llegada",
+			Leida:        false,
+			CreadaEn:     time.Now(),
+		}
+
+		if err := h.repo.EscribirNotificacion(c.Request.Context(), part.UID, notif); err != nil {
+			continue
+		}
+	}
+
+	p.Estado = "entregado"
+	if err := h.repo.ActualizarPedido(c.Request.Context(), p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Pedido marked as delivered"})
+}

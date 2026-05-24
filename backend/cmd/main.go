@@ -12,6 +12,7 @@ import (
 	firebase "firebase.google.com/go/v4"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/handlers"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/middleware"
+	"github.com/FranMaggi73/tcg-tournament/backend/internal/pedidos"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/tournament"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -52,6 +53,8 @@ func main() {
 	swiss := tournament.NewSwissService(repo)
 	h := handlers.NewTournamentHandler(repo, swiss)
 	fh := handlers.NewFriendshipHandler(repo)
+	pedidosRepo := pedidos.NewPedidosRepository(client)
+	ph := handlers.NewPedidosHandler(pedidosRepo)
 
 	// Router
 	r := gin.Default()
@@ -63,6 +66,7 @@ func main() {
 	r.GET("/tournaments/:id/export", h.ExportStandings)
 	r.POST("/tournaments/:id/players", h.RegisterPlayer)
 	r.POST("/tournaments/join", h.JoinTournamentByCode)
+	r.GET("/pedidos/join/:inviteCode", ph.ObtenerPedidoPorInviteCode)
 
 	// Protected Routes (Require Auth)
 	authGroup := r.Group("/")
@@ -82,6 +86,18 @@ func main() {
 		authGroup.GET("/friends", fh.GetFriends)
 		authGroup.GET("/friends/pending", fh.GetPendingRequests)
 		authGroup.PATCH("/friends/:id", fh.UpdateFriendshipStatus)
+
+	// Pedidos Routes
+	authGroup.POST("/pedidos", ph.CrearPedido)
+	authGroup.GET("/pedidos", ph.ListarPedidos)
+	authGroup.GET("/pedidos/:id", ph.ObtenerPedido)
+	authGroup.POST("/pedidos/:id/join", ph.UnirseAPedido)
+	authGroup.POST("/pedidos/:id/cartas", ph.AgregarCarta)
+	authGroup.PUT("/pedidos/:id/cartas/:cartaId", ph.EditarCarta)
+	authGroup.DELETE("/pedidos/:id/cartas/:cartaId", ph.EliminarCarta)
+	authGroup.PATCH("/pedidos/:id/cerrar", ph.CerrarPedido)
+	authGroup.PATCH("/pedidos/:id/tracking", ph.ActualizarTracking)
+	authGroup.PATCH("/pedidos/:id/entregado", ph.MarcarEntregado)
 	}
 
 	// Graceful Shutdown Setup
