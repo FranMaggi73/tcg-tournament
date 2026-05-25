@@ -373,19 +373,17 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 		return
 	}
 
-	numParticipantes := len(participantes)
-	if numParticipantes == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No participants in this pedido"})
+	if len(participantes) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No hay participantes en este pedido"})
 		return
 	}
 
-	costoEnvioPropio := req.CostoEnvio / float64(numParticipantes)
-
-	// FIX B3: leer cartas de todos los participantes en paralelo.
-	// Antes: N lecturas secuenciales. Ahora: N lecturas concurrentes.
+	// Leer cartas de TODOS los participantes en paralelo para identificar
+	// quiénes no tienen cartas y deben ser removidos antes del cálculo.
 	type resultadoCarta struct {
 		uid            string
 		subtotalCartas float64
+		cantidadCartas int
 		err            error
 	}
 
@@ -394,9 +392,6 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 	var wg sync.WaitGroup
 
 	for _, part := range participantes {
-		if part.UID == p.OrganizadorID {
-			continue
-		}
 		wg.Add(1)
 		go func(part *models.Participante) {
 			defer wg.Done()
@@ -412,17 +407,44 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 				subtotal += carta.Subtotal
 			}
 			mu.Lock()
-			resultados = append(resultados, resultadoCarta{uid: part.UID, subtotalCartas: subtotal})
+			resultados = append(resultados, resultadoCarta{
+				uid:            part.UID,
+				subtotalCartas: subtotal,
+				cantidadCartas: len(cartas),
+			})
 			mu.Unlock()
 		}(part)
 	}
 	wg.Wait()
 
-	// FIX B4: construir el map de notificaciones y commitear en una sola
-	// operación de batch write en lugar de una write individual por participante.
-	notifs := make(map[string]*models.NotificacionPedido, len(resultados))
+	// Separar participantes con cartas de los que no tienen.
+	// Los que no tienen cartas son removidos del pedido antes del cálculo.
+	var conCartas []resultadoCarta
 	for _, res := range resultados {
 		if res.err != nil {
+			continue
+		}
+		if res.cantidadCartas == 0 {
+			if err := h.repo.RemoverParticipante(c.Request.Context(), p.ID, res.uid); err != nil {
+				log.Printf("CerrarPedido: error removiendo participante sin cartas %s: %v", res.uid, err)
+			}
+		} else {
+			conCartas = append(conCartas, res)
+		}
+	}
+
+	if len(conCartas) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Ningún participante tiene cartas cargadas"})
+		return
+	}
+
+	// El costo de envío se divide solo entre quienes tienen cartas.
+	costoEnvioPropio := req.CostoEnvio / float64(len(conCartas))
+
+	// Construir notificaciones de cobro para participantes con cartas (excepto el organizador).
+	notifs := make(map[string]*models.NotificacionPedido, len(conCartas))
+	for _, res := range conCartas {
+		if res.uid == p.OrganizadorID {
 			continue
 		}
 		total := res.subtotalCartas + costoEnvioPropio
@@ -586,4 +608,45 @@ func (h *PedidosHandler) EliminarPedido(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Pedido eliminado correctamente"})
+}
+
+// SalirDePedido permite a un participante (no organizador) salirse del pedido
+// mientras está abierto, removiendo todas sus cartas. (Protected)
+func (h *PedidosHandler) SalirDePedido(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+
+	if p.OrganizadorID == uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "El organizador no puede salirse del pedido"})
+		return
+	}
+
+	if p.Estado != "abierto" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Solo se puede salir de pedidos abiertos"})
+		return
+	}
+
+	existe, err := h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
+	if err != nil || !existe {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No sos participante de este pedido"})
+		return
+	}
+
+	if err := h.repo.RemoverParticipante(c.Request.Context(), pedidoID, uidStr); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Saliste del pedido correctamente"})
 }

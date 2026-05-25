@@ -210,17 +210,43 @@ func (r *PedidosRepository) EliminarPedido(ctx context.Context, pedidoID string)
 	return err
 }
 
-// EscribirNotificacion escribe una única notificación. Mantenido para
-// compatibilidad; preferir EscribirNotificaciones para envíos en bulk.
+// RemoverParticipante elimina todas las cartas de un participante y luego lo remueve del pedido.
+func (r *PedidosRepository) RemoverParticipante(ctx context.Context, pedidoID, uid string) error {
+	cartasIter := r.client.Collection("pedidos").Doc(pedidoID).
+		Collection("participantes").Doc(uid).
+		Collection("cartas").Documents(ctx)
+
+	batch := r.client.Batch()
+	hasBatch := false
+	for {
+		cartaDoc, err := cartasIter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		batch.Delete(cartaDoc.Ref)
+		hasBatch = true
+	}
+
+	if hasBatch {
+		if _, err := batch.Commit(ctx); err != nil {
+			return err
+		}
+	}
+
+	_, err := r.client.Collection("pedidos").Doc(pedidoID).
+		Collection("participantes").Doc(uid).Delete(ctx)
+	return err
+}
+
 func (r *PedidosRepository) EscribirNotificacion(ctx context.Context, uid string, notif *models.NotificacionPedido) error {
 	_, _, err := r.client.Collection("notificaciones_pedido").Doc(uid).
 		Collection("items").Add(ctx, notif)
 	return err
 }
 
-// FIX B4: EscribirNotificaciones usa firestore.WriteBatch para commitear todas
-// las notificaciones en una sola operación, eliminando el loop de writes individuales
-// que se hacía en CerrarPedido y MarcarEntregado.
 func (r *PedidosRepository) EscribirNotificaciones(ctx context.Context, notifs map[string]*models.NotificacionPedido) error {
 	batch := r.client.Batch()
 	for uid, notif := range notifs {

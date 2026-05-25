@@ -17,6 +17,7 @@
   let isLoading = $state(true)
   let errorMessage = $state('')
   let actionError = $state('')
+  let isSaliendo = $state(false)
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
@@ -179,6 +180,20 @@
     }
   }
 
+  async function handleSalir() {
+    if (!confirm('¿Seguro que querés salir del pedido? Se eliminarán todas tus cartas cargadas.')) return
+    isSaliendo = true
+    actionError = ''
+    try {
+      await pedidosApi.salirDePedido(id)
+      goto('/pedidos')
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      isSaliendo = false
+    }
+  }
+
   function copiarLink() {
     if (!pedido) return
     const link = `${window.location.origin}/pedidos/${pedido.inviteCode}/join`
@@ -243,6 +258,24 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
             </svg>
             Cerrar Pedido
+          </button>
+        </div>
+      {/if}
+      {#if !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
+        <div class="flex mb-6">
+          <button
+            class="btn btn-error btn-outline btn-sm"
+            onclick={handleSalir}
+            disabled={isSaliendo}
+          >
+            {#if isSaliendo}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+            {/if}
+            Salir del Pedido
           </button>
         </div>
       {/if}

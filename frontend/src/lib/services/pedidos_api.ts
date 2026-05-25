@@ -50,4 +50,7 @@ export const pedidosApi = {
 
   eliminarPedido: (id: string) =>
     apiRequest(`/pedidos/${id}`, { method: 'DELETE' }),
+
+  salirDePedido: (id: string) =>
+    apiRequest(`/pedidos/${id}/salir`, { method: 'DELETE' }),
 }
