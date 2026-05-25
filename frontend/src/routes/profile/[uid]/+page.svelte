@@ -177,10 +177,6 @@
 
   {:else if profile}
     <div class="max-w-4xl mx-auto">
-
-      <!-- ── Volver ──────────────────────────────────────────── -->
-      <a href="/" class="text-xs opacity-50 hover:opacity-80 mb-6 inline-block">← Volver</a>
-
       <!-- ── Header del perfil ──────────────────────────────── -->
       <div class="flex flex-col sm:flex-row items-center sm:items-start gap-5 mb-8">
         <div class="w-24 h-24 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-base-100 overflow-hidden bg-base-300 flex items-center justify-center shrink-0">
