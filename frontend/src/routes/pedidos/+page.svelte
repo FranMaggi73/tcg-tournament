@@ -11,8 +11,12 @@
   let errorMessage = $state('')
   let busqueda = $state('')
   let deletingId = $state<string | null>(null)
-  let activeTab = $state<'activos' | 'finalizados'>('activos')
-  let showFinalizados = $state(false)
+
+  // Collapse state — finalizados ocultos por defecto
+  let showMisActivos = $state(true)
+  let showParticipo = $state(true)
+  let showMisFinalizados = $state(false)
+  let showParticipoFinalizados = $state(false)
 
   let uid = $derived(authStore.user?.uid ?? '')
 
@@ -143,31 +147,29 @@
     </div>
   {:else}
     <div class="space-y-6">
-      <!-- Tabs -->
-      <div class="tabs tabs-boxed bg-base-200 inline-flex p-1">
-        <button
-          class="tab {activeTab === 'activos' ? 'tab-active' : ''}"
-          onclick={() => { activeTab = 'activos' }}
-        >
-          Activos
-        </button>
-        <button
-          class="tab {activeTab === 'finalizados' ? 'tab-active' : ''}"
-          onclick={() => { activeTab = 'finalizados'; showFinalizados = true }}
-        >
-          Finalizados
-        </button>
-      </div>
 
-      {#if activeTab === 'activos'}
-        <!-- ── Mis Pedidos Activos ───────────────────────────── -->
-        <section>
-          <div class="flex items-center gap-2 mb-3">
-            <h2 class="text-lg font-bold text-primary">Mis Pedidos</h2>
-            {#if misActivos.length > 0}
-              <span class="badge badge-ghost badge-sm">{misActivos.length}</span>
-            {/if}
-          </div>
+      <!-- ── Mis Pedidos Activos ───────────────────────────── -->
+      <section>
+        <!-- Section header / toggle -->
+        <button
+          class="flex items-center gap-2 mb-3 w-full text-left group"
+          onclick={() => showMisActivos = !showMisActivos}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
+            style="transform: rotate({showMisActivos ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
+            fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+          </svg>
+          <h2 class="text-lg font-bold text-primary group-hover:opacity-80 transition-opacity">Mis Pedidos</h2>
+          {#if misActivos.length > 0}
+            <span class="badge badge-ghost badge-sm">{misActivos.length}</span>
+          {/if}
+        </button>
+
+        {#if showMisActivos}
           {#if misActivos.length === 0}
             <div class="flex flex-col items-center justify-center py-10 text-center bg-base-200 rounded-xl border border-base-300">
               <p class="text-base-content/50 text-sm">No tenés pedidos activos.</p>
@@ -215,16 +217,30 @@
               <p class="text-xs text-base-content/40 mt-2 text-center">Scrolleá para ver los {misActivos.length} pedidos</p>
             {/if}
           {/if}
-        </section>
+        {/if}
+      </section>
 
-        <!-- ── Pedidos en los que Participo (Activos) ────────── -->
-        <section>
-          <div class="flex items-center gap-2 mb-3">
-            <h2 class="text-lg font-bold text-accent">Pedidos en los que Participo</h2>
-            {#if participoActivos.length > 0}
-              <span class="badge badge-ghost badge-sm">{participoActivos.length}</span>
-            {/if}
-          </div>
+      <!-- ── Pedidos en los que Participo (Activos) ────────── -->
+      <section>
+        <button
+          class="flex items-center gap-2 mb-3 w-full text-left group"
+          onclick={() => showParticipo = !showParticipo}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
+            style="transform: rotate({showParticipo ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
+            fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+          </svg>
+          <h2 class="text-lg font-bold text-accent group-hover:opacity-80 transition-opacity">Pedidos en los que Participo</h2>
+          {#if participoActivos.length > 0}
+            <span class="badge badge-ghost badge-sm">{participoActivos.length}</span>
+          {/if}
+        </button>
+
+        {#if showParticipo}
           {#if participoActivos.length === 0}
             <div class="flex flex-col items-center justify-center py-10 text-center bg-base-200 rounded-xl border border-base-300">
               <p class="text-base-content/50 text-sm">No participás en ningún pedido activo.</p>
@@ -254,105 +270,95 @@
               <p class="text-xs text-base-content/40 mt-2 text-center">Scrolleá para ver los {participoActivos.length} pedidos</p>
             {/if}
           {/if}
-        </section>
-      {:else}
-        <!-- Tab Finalizados -->
-        {#if showFinalizados}
-          <!-- ── Mis Pedidos Finalizados ───────────────────── -->
-          {#if misFinalizados.length > 0 || participoFinalizados.length > 0}
-            <div class="flex items-center justify-between mb-4">
-              <h2 class="text-lg font-bold text-base-content/70">Pedidos Finalizados</h2>
-              <button
-                class="btn btn-sm btn-ghost"
-                onclick={() => showFinalizados = false}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
-                </svg>
-                Ocultar
-              </button>
-            </div>
+        {/if}
+      </section>
 
-            {#if misFinalizados.length > 0}
-              <section class="mb-8">
-                <div class="flex items-center gap-2 mb-3">
-                  <h3 class="text-base font-semibold text-base-content/70">Mis Pedidos Entregados</h3>
-                  <span class="badge badge-ghost badge-sm">{misFinalizados.length}</span>
-                </div>
-                <div class="overflow-y-auto" style="max-height: {misFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
-                  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                    {#each misFinalizados as p (p.id)}
-                      <div class="card bg-base-200 border border-base-300 hover:border-primary transition-colors group opacity-60 hover:opacity-100">
-                        <div class="card-body p-4 gap-3">
-                          <div class="flex items-start justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                              <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                              <h3 class="font-bold text-sm leading-tight truncate group-hover:text-primary transition-colors">{p.nombre}</h3>
-                            </div>
-                            <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                          </div>
-                          <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                          <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
-                        </div>
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              </section>
-            {/if}
+      <!-- ── Mis Pedidos Finalizados ───────────────────────── -->
+      {#if misFinalizados.length > 0}
+        <section>
+          <button
+            class="flex items-center gap-2 mb-3 w-full text-left group"
+            onclick={() => showMisFinalizados = !showMisFinalizados}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
+              style="transform: rotate({showMisFinalizados ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
+              fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            <h2 class="text-lg font-bold text-base-content/50 group-hover:opacity-80 transition-opacity">Mis Pedidos Finalizados</h2>
+            <span class="badge badge-ghost badge-sm">{misFinalizados.length}</span>
+          </button>
 
-            {#if participoFinalizados.length > 0}
-              <section>
-                <div class="flex items-center gap-2 mb-3">
-                  <h3 class="text-base font-semibold text-base-content/70">Pedidos en los que Participé (Entregados)</h3>
-                  <span class="badge badge-ghost badge-sm">{participoFinalizados.length}</span>
-                </div>
-                <div class="overflow-y-auto" style="max-height: {participoFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
-                  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                    {#each participoFinalizados as p (p.id)}
-                      <div class="card bg-base-200 border border-base-300 hover:border-accent transition-colors group opacity-60 hover:opacity-100">
-                        <div class="card-body p-4 gap-3">
-                          <div class="flex items-start justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                              <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                              <h3 class="font-bold text-sm leading-tight truncate group-hover:text-accent transition-colors">{p.nombre}</h3>
-                            </div>
-                            <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                          </div>
-                          <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                          <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
+          {#if showMisFinalizados}
+            <div class="overflow-y-auto" style="max-height: {misFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
+                {#each misFinalizados as p (p.id)}
+                  <div class="card bg-base-200 border border-base-300 hover:border-primary transition-colors group opacity-60 hover:opacity-100">
+                    <div class="card-body p-4 gap-3">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
+                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-primary transition-colors">{p.nombre}</h3>
                         </div>
+                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
                       </div>
-                    {/each}
+                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
+                      <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
+                    </div>
                   </div>
-                </div>
-              </section>
-            {/if}
-          {:else}
-            <div class="flex flex-col items-center justify-center py-16 text-center">
-              <div class="text-6xl mb-4">✅</div>
-              <p class="text-base-content/50 mb-4">No tenés pedidos finalizados.</p>
-              <button class="btn btn-sm btn-outline" onclick={() => { activeTab = 'activos' }}>
-                Ver pedidos activos
-              </button>
+                {/each}
+              </div>
             </div>
           {/if}
-        {:else}
-          <div class="flex flex-col items-center justify-center py-16 text-center">
-            <div class="text-6xl mb-4">✅</div>
-            <p class="text-base-content/50 mb-4">Los pedidos finalizados están ocultos.</p>
-            <button
-              class="btn btn-sm btn-primary"
-              onclick={() => showFinalizados = true}
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-              </svg>
-              Mostrar Pedidos Finalizados
-            </button>
-          </div>
-        {/if}
+        </section>
       {/if}
+
+      <!-- ── Pedidos en los que Participé (Finalizados) ─────── -->
+      {#if participoFinalizados.length > 0}
+        <section>
+          <button
+            class="flex items-center gap-2 mb-3 w-full text-left group"
+            onclick={() => showParticipoFinalizados = !showParticipoFinalizados}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
+              style="transform: rotate({showParticipoFinalizados ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
+              fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            <h2 class="text-lg font-bold text-base-content/50 group-hover:opacity-80 transition-opacity">Pedidos Finalizados en los que Participé</h2>
+            <span class="badge badge-ghost badge-sm">{participoFinalizados.length}</span>
+          </button>
+
+          {#if showParticipoFinalizados}
+            <div class="overflow-y-auto" style="max-height: {participoFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
+                {#each participoFinalizados as p (p.id)}
+                  <div class="card bg-base-200 border border-base-300 hover:border-accent transition-colors group opacity-60 hover:opacity-100">
+                    <div class="card-body p-4 gap-3">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
+                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-accent transition-colors">{p.nombre}</h3>
+                        </div>
+                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
+                      </div>
+                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
+                      <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </section>
+      {/if}
+
     </div>
   {/if}
 </div>
