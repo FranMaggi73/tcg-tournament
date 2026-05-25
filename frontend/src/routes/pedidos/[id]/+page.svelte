@@ -91,9 +91,13 @@
         }
       })
 
-      // Solo el usuario actual tiene listener en tiempo real para sus cartas
       unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
         misCartas = cartas
+        // Sincronizar con cartasParticipantes para que el panel de Participantes
+        // muestre las propias cartas (el loop del F4 omite al usuario actual)
+        if (authStore.user?.uid) {
+          cartasParticipantes[authStore.user.uid] = cartas
+        }
       })
     }
   })
