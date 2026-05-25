@@ -47,54 +47,60 @@
   let pedidosBadge = $derived(pedidoNotifications.filter(n => !n.leida).length);
 
   onMount(async () => {
-    await waitForAuth();
-    if (!authStore.user) { isLoading = false; return; }
+      await waitForAuth();
+      if (!authStore.user) { isLoading = false; return; }
 
-    try {
-      profile = await getUserProfile(authStore.user.uid);
-      if (!profile) {
-        profile = {
-          uid: authStore.user.uid,
-          displayName: authStore.user.displayName || 'Nuevo Jugador',
-          photoURL: null,
-          updatedAt: new Date()
-        };
-      }
+      try {
+        profile = await getUserProfile(authStore.user.uid);
+        if (!profile) {
+          profile = {
+            uid: authStore.user.uid,
+            displayName: authStore.user.displayName || 'Nuevo Jugador',
+            photoURL: null,
+            updatedAt: new Date()
+          };
+        }
 
-      if (authStore.user?.uid) {
-        const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
-        unsubPedidoNotifs = onSnapshot(notifRef, (snapshot) => {
-          pedidoNotifications = snapshot.docs.map(docSnap => {
-            const data = docSnap.data();
-            return {
-              id: docSnap.id,
-              pedidoId: data.pedidoId,
-              pedidoNombre: data.pedidoNombre,
-              tipo: data.tipo,
-              inviteCode: data.inviteCode,
-              organizadorNombre: data.organizadorNombre,
-              subtotalCartas: data.subtotalCartas,
-              costoEnvioPropio: data.costoEnvioPropio,
-              total: data.total,
-              leida: data.leida,
-              creadaEn: data.creadaEn?.toDate?.() ?? new Date()
-            };
+        if (authStore.user?.uid) {
+          const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
+          unsubPedidoNotifs = onSnapshot(notifRef, (snapshot) => {
+            pedidoNotifications = snapshot.docs.map(docSnap => {
+              const data = docSnap.data();
+              return {
+                id: docSnap.id,
+                pedidoId: data.pedidoId,
+                pedidoNombre: data.pedidoNombre,
+                tipo: data.tipo,
+                inviteCode: data.inviteCode,
+                organizadorNombre: data.organizadorNombre,
+                subtotalCartas: data.subtotalCartas,
+                costoEnvioPropio: data.costoEnvioPropio,
+                total: data.total,
+                leida: data.leida,
+                creadaEn: data.creadaEn?.toDate?.() ?? new Date()
+              };
+            });
           });
-        });
-      }
+        }
 
-      await Promise.all([
-        loadFriends(),
-        loadPendingRequests(),
-        loadOutgoingRequests(),
-        loadNotifications(),
-      ]);
-    } catch (e: any) {
-      errorMessage = e.message;
-    } finally {
-      isLoading = false;
-    }
-  });
+        await Promise.all([
+          loadFriends(),
+          loadPendingRequests(),
+          loadOutgoingRequests(),
+          loadNotifications(),
+        ]);
+
+        await refreshInvitationCount({
+          notifications,
+          pendingRequestsCount: pendingRequests.length
+        });
+
+      } catch (e: any) {
+        errorMessage = e.message;
+      } finally {
+        isLoading = false;
+      }
+    });
 
   onDestroy(() => { unsubPedidoNotifs?.(); });
 

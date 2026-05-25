@@ -62,58 +62,90 @@
     }
   }
 
-  async function loadTournaments(email: string) {
-    try {
-      const q = query(collectionGroup(db, 'players'), where('email', '==', email))
-      const snap = await getDocs(q)
-      if (snap.empty) return
-
-      const entries: TournamentEntry[] = []
-
-      await Promise.all(snap.docs.map(async (playerDoc) => {
-        const playerData = playerDoc.data() as Player
-        const pathSegments = playerDoc.ref.path.split('/')
-        const tournamentId = pathSegments[1]
-
-        const tDoc = await getDoc(doc(db, 'tournaments', tournamentId))
-        if (!tDoc.exists()) return
-        const t = tDoc.data()
-
-        let position: number | null = null
-        let totalPlayers = 0
+    async function loadTournaments(email: string) {
         try {
-          const standings = await apiRequest<Player[]>(`/tournaments/${tournamentId}/standings`)
-          totalPlayers = standings.length
-          const sorted = [...standings].sort((a, b) => {
-            if (a.totalScore !== b.totalScore) return b.totalScore - a.totalScore
-            if (a.omw !== b.omw) return b.omw - a.omw
-            if (a.gw !== b.gw) return b.gw - a.gw
-            return b.ogw - a.ogw
-          })
-          const idx = sorted.findIndex(p => p.email === email)
-          if (idx !== -1) position = idx + 1
-        } catch {}
+        const q = query(collectionGroup(db, 'players'), where('email', '==', email))
+        const snap = await getDocs(q)
+        if (snap.empty) return
 
-        entries.push({
-          id: tournamentId,
-          name: t.name,
-          format: t.format,
-          status: t.status,
-          position,
-          totalPlayers,
-          wins: playerData.wins,
-          losses: playerData.losses,
-          draws: playerData.draws,
-          totalScore: playerData.totalScore
+        // Extraer tournamentId y playerData de cada doc
+        const playerEntries = snap.docs.map(playerDoc => ({
+            playerData: playerDoc.data() as Player,
+            tournamentId: playerDoc.ref.path.split('/')[1]
+        }))
+
+        // FIX F5: fetchear todos los torneos en paralelo en lugar de secuencialmente
+        const tDocs = await Promise.all(
+            playerEntries.map(({ tournamentId }) =>
+            getDoc(doc(db, 'tournaments', tournamentId))
+            )
+        )
+
+        // Construir entradas base usando win/loss/draw/totalScore del documento
+        // del jugador directamente — sin llamar a standings todavía
+        const baseEntries: TournamentEntry[] = []
+        for (let i = 0; i < playerEntries.length; i++) {
+            const tDoc = tDocs[i]
+            if (!tDoc.exists()) continue
+            const t = tDoc.data()
+            const { playerData, tournamentId } = playerEntries[i]
+
+            baseEntries.push({
+            id: tournamentId,
+            name: t.name,
+            format: t.format,
+            status: t.status,
+            // FIX F5: position null para torneos no completados — no hay posición final
+            position: null,
+            // FIX F5: usar datos del documento del jugador directamente,
+            // sin necesidad de llamar al endpoint standings
+            totalPlayers: 0,
+            wins: playerData.wins,
+            losses: playerData.losses,
+            draws: playerData.draws,
+            totalScore: playerData.totalScore
+            })
+        }
+
+        // FIX F5: solo llamar standings para torneos completados, máximo 5.
+        // Los torneos en registration o playing muestran position: null.
+        // Los fetches van en paralelo con un único Promise.all.
+        const completedEntries = baseEntries
+            .filter(e => e.status === 'completed')
+            .slice(0, 5)
+
+        if (completedEntries.length > 0) {
+            const standingsResults = await Promise.all(
+            completedEntries.map(entry =>
+                apiRequest<Player[]>(`/tournaments/${entry.id}/standings`).catch(() => null)
+            )
+            )
+
+            for (let i = 0; i < completedEntries.length; i++) {
+            const standings = standingsResults[i]
+            if (!standings) continue
+
+            const entry = baseEntries.find(e => e.id === completedEntries[i].id)
+            if (!entry) continue
+
+            entry.totalPlayers = standings.length
+            const sorted = [...standings].sort((a, b) => {
+                if (a.totalScore !== b.totalScore) return b.totalScore - a.totalScore
+                if (a.omw !== b.omw) return b.omw - a.omw
+                if (a.gw !== b.gw) return b.gw - a.gw
+                return b.ogw - a.ogw
+            })
+            const idx = sorted.findIndex(p => p.email === email)
+            if (idx !== -1) entry.position = idx + 1
+            }
+        }
+
+        tournaments = baseEntries.sort((a, b) => {
+            const order: Record<string, number> = { playing: 0, completed: 1, registration: 2 }
+            return (order[a.status] ?? 2) - (order[b.status] ?? 2)
         })
-      }))
-
-      tournaments = entries.sort((a, b) => {
-        const order: Record<string, number> = { playing: 0, completed: 1, registration: 2 }
-        return (order[a.status] ?? 2) - (order[b.status] ?? 2)
-      })
-    } catch {}
-  }
+        } catch {}
+    }
 
   function positionLabel(pos: number | null, total: number): string {
     if (pos === null) return '—'

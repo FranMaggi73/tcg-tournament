@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
@@ -379,37 +381,68 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 
 	costoEnvioPropio := req.CostoEnvio / float64(numParticipantes)
 
+	// FIX B3: leer cartas de todos los participantes en paralelo.
+	// Antes: N lecturas secuenciales. Ahora: N lecturas concurrentes.
+	type resultadoCarta struct {
+		uid            string
+		subtotalCartas float64
+		err            error
+	}
+
+	resultados := make([]resultadoCarta, 0, len(participantes))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
 	for _, part := range participantes {
-		// Organizer already knows the breakdown — skip their notification
 		if part.UID == p.OrganizadorID {
 			continue
 		}
+		wg.Add(1)
+		go func(part *models.Participante) {
+			defer wg.Done()
+			cartas, err := h.repo.ObtenerCartasDeParticipante(c.Request.Context(), p.ID, part.UID)
+			if err != nil {
+				mu.Lock()
+				resultados = append(resultados, resultadoCarta{uid: part.UID, err: err})
+				mu.Unlock()
+				return
+			}
+			var subtotal float64
+			for _, carta := range cartas {
+				subtotal += carta.Subtotal
+			}
+			mu.Lock()
+			resultados = append(resultados, resultadoCarta{uid: part.UID, subtotalCartas: subtotal})
+			mu.Unlock()
+		}(part)
+	}
+	wg.Wait()
 
-		cartas, err := h.repo.ObtenerCartasDeParticipante(c.Request.Context(), p.ID, part.UID)
-		if err != nil {
+	// FIX B4: construir el map de notificaciones y commitear en una sola
+	// operación de batch write en lugar de una write individual por participante.
+	notifs := make(map[string]*models.NotificacionPedido, len(resultados))
+	for _, res := range resultados {
+		if res.err != nil {
 			continue
 		}
-
-		var subtotalCartas float64
-		for _, carta := range cartas {
-			subtotalCartas += carta.Subtotal
-		}
-
-		total := subtotalCartas + costoEnvioPropio
-
-		notif := &models.NotificacionPedido{
+		total := res.subtotalCartas + costoEnvioPropio
+		notifs[res.uid] = &models.NotificacionPedido{
 			PedidoID:         p.ID,
 			PedidoNombre:     p.Nombre,
 			Tipo:             "cobro",
-			SubtotalCartas:   subtotalCartas,
+			SubtotalCartas:   res.subtotalCartas,
 			CostoEnvioPropio: costoEnvioPropio,
 			Total:            total,
 			Leida:            false,
 			CreadaEn:         time.Now(),
 		}
+	}
 
-		if err := h.repo.EscribirNotificacion(c.Request.Context(), part.UID, notif); err != nil {
-			continue
+	if len(notifs) > 0 {
+		if err := h.repo.EscribirNotificaciones(c.Request.Context(), notifs); err != nil {
+			// No bloqueamos el cierre del pedido si fallan las notificaciones,
+			// pero lo registramos para debugging.
+			log.Printf("CerrarPedido: error escribiendo notificaciones en batch: %v", err)
 		}
 	}
 
@@ -465,7 +498,6 @@ func (h *PedidosHandler) ActualizarTracking(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Tracking updated"})
 }
 
-// MarcarEntregado marks the pedido as delivered and notifies participants. (Protected - Organizer Only)
 func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 	pedidoID := c.Param("id")
 	uid, exists := c.Get("uid")
@@ -492,22 +524,24 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 		return
 	}
 
+	// FIX B4: construir el map y usar batch write en lugar del loop de writes individuales.
+	notifs := make(map[string]*models.NotificacionPedido, len(participantes))
 	for _, part := range participantes {
-		// Organizer already knows the order arrived — skip their notification
 		if part.UID == p.OrganizadorID {
 			continue
 		}
-
-		notif := &models.NotificacionPedido{
+		notifs[part.UID] = &models.NotificacionPedido{
 			PedidoID:     p.ID,
 			PedidoNombre: p.Nombre,
 			Tipo:         "llegada",
 			Leida:        false,
 			CreadaEn:     time.Now(),
 		}
+	}
 
-		if err := h.repo.EscribirNotificacion(c.Request.Context(), part.UID, notif); err != nil {
-			continue
+	if len(notifs) > 0 {
+		if err := h.repo.EscribirNotificaciones(c.Request.Context(), notifs); err != nil {
+			log.Printf("MarcarEntregado: error escribiendo notificaciones en batch: %v", err)
 		}
 	}
 
