@@ -23,22 +23,27 @@
 	let isDeleting = $state(false);
 	let isFinalizing = $state(false);
 
+	// FIX F1: evitar re-ejecutar findRound en cada snapshot cuando la ronda no cambió.
+	let lastProcessedRound = -1;
+
 	onMount(() => {
 		unsubscribeTournament = subscribeToTournament(data.tournamentId, async (updatedT) => {
 			tournament = updatedT;
 
-			// Resolve the round document ID for the current round
-			if (updatedT.currentRound > 0) {
+			// FIX F1: solo resolver el roundDocId y re-suscribir matches cuando
+			// la ronda realmente cambió, no en cada snapshot de Firestore.
+			if (updatedT.currentRound > 0 && updatedT.currentRound !== lastProcessedRound) {
+				lastProcessedRound = updatedT.currentRound;
 				const round = await findRound(data.tournamentId, updatedT.currentRound);
 				if (round) {
-					// Re-subscribe to matches if the round changed
 					if (unsubscribeMatches) unsubscribeMatches();
 					currentRoundDocId = round.id;
 					unsubscribeMatches = subscribeToMatches(data.tournamentId, round.id, (updatedM) => {
 						matches = updatedM;
 					});
 				}
-			} else {
+			} else if (updatedT.currentRound === 0) {
+				lastProcessedRound = 0;
 				matches = [];
 				currentRoundDocId = '';
 			}

@@ -14,6 +14,11 @@
 	let unsubscribeMatches: () => void;
 	let unsubscribePlayers: () => void;
 
+	// FIX F1: evitar re-ejecutar findRound + re-suscripción a matches en cada
+	// snapshot del torneo cuando la ronda no cambió. Con 20 resultados cargados
+	// en una ronda, esto evitaba que findRound se ejecutara 20 veces.
+	let lastProcessedRound = -1;
+
 	// Build a lookup map: playerId -> player name
 	let playerNames = $derived.by(() => {
 		const map: Record<string, string> = {};
@@ -33,8 +38,10 @@
 			tournament = updatedT;
 			role = getTournamentRole(authStore.user?.uid ?? null, updatedT);
 
-			// Resolve the round document ID
-			if (updatedT.currentRound > 0) {
+			// FIX F1: solo llamar findRound y re-suscribir matches cuando la ronda
+			// realmente cambió, no en cada snapshot de Firestore.
+			if (updatedT.currentRound > 0 && updatedT.currentRound !== lastProcessedRound) {
+				lastProcessedRound = updatedT.currentRound;
 				const round = await findRound(data.tournamentId, updatedT.currentRound);
 				if (round) {
 					if (unsubscribeMatches) unsubscribeMatches();
@@ -42,7 +49,8 @@
 						matches = updatedM;
 					});
 				}
-			} else {
+			} else if (updatedT.currentRound === 0) {
+				lastProcessedRound = 0;
 				matches = [];
 			}
 		});

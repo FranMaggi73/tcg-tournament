@@ -5,6 +5,8 @@
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
   import { suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { db } from '$lib/services/firebase'
+  import { getDocs, collection } from 'firebase/firestore'
   import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
 
   let id = $derived($page.params.id as string)
@@ -26,7 +28,9 @@
 
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
-  let unsubscribeCartasList: (() => void)[] = []
+
+  // FIX F4: eliminado unsubscribeCartasList — ya no usamos onSnapshot por
+  // cada participante ajeno. Solo el usuario actual tiene listener en tiempo real.
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
@@ -47,11 +51,6 @@
     return resumen
   })
 
-  // Participants other than me
-  let otrosParticipantes = $derived(
-    participantes.filter(p => p.uid !== authStore.user?.uid)
-  )
-
   async function loadPedido() {
     try {
       isLoading = true
@@ -62,15 +61,6 @@
     } finally {
       isLoading = false
     }
-  }
-
-  function subscribeToParticipant(p: Participante) {
-    if (cartasParticipantes[p.uid] !== undefined) return
-    cartasParticipantes[p.uid] = []
-    const unsub = suscribirseACartasDeParticipante(id, p.uid, (cartas) => {
-      cartasParticipantes[p.uid] = cartas
-    })
-    unsubscribeCartasList.push(unsub)
   }
 
   onMount(async () => {
@@ -85,11 +75,23 @@
     if (pedido) {
       unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
         participantes = nuevosParticipantes
+
+        // FIX F4: para participantes que NO son el usuario actual, hacer un getDocs
+        // one-time en lugar de abrir un onSnapshot por cada uno.
+        // Antes: 10 participantes = 10 listeners activos + 10 lecturas iniciales.
+        // Ahora: 9 getDocs puntuales + 1 listener en tiempo real (el propio).
         for (const p of nuevosParticipantes) {
-          subscribeToParticipant(p)
+          if (p.uid === authStore.user?.uid) continue
+          if (cartasParticipantes[p.uid] !== undefined) continue
+          getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
+            .then(snap => {
+              cartasParticipantes[p.uid] = snap.docs.map(d => ({ id: d.id, ...d.data() } as Carta))
+            })
+            .catch(() => { cartasParticipantes[p.uid] = [] })
         }
       })
 
+      // Solo el usuario actual tiene listener en tiempo real para sus cartas
       unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
         misCartas = cartas
       })
@@ -99,7 +101,7 @@
   onDestroy(() => {
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
-    unsubscribeCartasList.forEach(fn => fn())
+    // FIX F4: ya no hay unsubscribeCartasList que limpiar — los getDocs no necesitan unsub
   })
 
   async function handleAgregarCarta(carta: {
@@ -125,7 +127,6 @@
     cantidad: number; precioUnitario: number; rareza: string
   }) {
     actionError = ''
-    // Find the current carta to preserve fields not being edited
     const carta = misCartas.find(c => c.id === cartaId)
     if (!carta) return
     try {
@@ -139,7 +140,7 @@
       })
     } catch (e: any) {
       actionError = e.message
-      throw e // re-throw so CartaItem can stop its loading state
+      throw e
     }
   }
 
@@ -183,10 +184,6 @@
 
   function toggleParticipant(uid: string) {
     expandedParticipants[uid] = !expandedParticipants[uid]
-  }
-
-  function getCartasTotalDeParticipante(uid: string): number {
-    return (cartasParticipantes[uid] || []).reduce((s, c) => s + c.subtotal, 0)
   }
 </script>
 
@@ -296,7 +293,6 @@
               {@const isExpanded = expandedParticipants[p.uid] ?? false}
 
               <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
-                <!-- Participant header - always visible, clickable to expand -->
                 <button
                   class="flex items-center justify-between w-full px-4 py-3 hover:bg-base-200 transition-colors text-left"
                   onclick={() => toggleParticipant(p.uid)}
@@ -322,7 +318,6 @@
                   </div>
                 </button>
 
-                <!-- Collapsible card list -->
                 {#if isExpanded}
                   <div class="border-t border-base-100 px-4 py-3 space-y-2">
                     {#if cartasDeP.length === 0}
@@ -407,7 +402,6 @@
           </button>
         {/if}
 
-        <!-- Summary table -->
         <div class="overflow-x-auto rounded-lg border border-base-300">
           <table class="table table-zebra w-full">
             <thead>
@@ -436,7 +430,6 @@
           </table>
         </div>
 
-        <!-- Collapsible card breakdown per participant -->
         <div class="mt-6 space-y-2">
           <h3 class="font-bold text-base-content/70 mb-3 text-sm uppercase tracking-wide">Detalle por participante</h3>
           {#each participantes as p (p.uid)}
@@ -490,7 +483,6 @@
       </section>
     {/if}
 
-    <!-- ── Modals ─────────────────────────────────────────── -->
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
         <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />

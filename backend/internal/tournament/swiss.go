@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
+	"github.com/google/uuid"
 )
 
 type SwissService struct {
@@ -185,6 +185,10 @@ func (s *SwissService) ProcessMatchResult(ctx context.Context, tournamentID stri
 	return s.repo.ProcessMatchAtomic(ctx, tournamentID, roundID, matchID, match, p1Score, p1Wins, p1Loss, p1Draw, p2Score, p2Wins, p2Loss, p2Draw)
 }
 
+// FIX B1: UpdateStandings ahora usa un playerMap para lookups O(1) en lugar de
+// llamar a s.repo.GetPlayer() individualmente por cada oponente.
+// Esto elimina el N+1 de lecturas a Firestore que ocurría antes (64-128 reads extra
+// con 16 jugadores / 4 rondas).
 func (s *SwissService) UpdateStandings(ctx context.Context, tournamentID string) error {
 	players, err := s.repo.GetPlayersByTournament(ctx, tournamentID)
 	if err != nil {
@@ -194,6 +198,12 @@ func (s *SwissService) UpdateStandings(ctx context.Context, tournamentID string)
 	matches, err := s.getTournamentMatches(ctx, tournamentID)
 	if err != nil {
 		return err
+	}
+
+	// Build O(1) lookup map — elimina todas las llamadas a GetPlayer dentro del loop
+	playerMap := make(map[string]*models.Player, len(players))
+	for _, p := range players {
+		playerMap[p.ID] = p
 	}
 
 	for _, p := range players {
@@ -229,8 +239,9 @@ func (s *SwissService) UpdateStandings(ctx context.Context, tournamentID string)
 				continue
 			}
 
-			opp, err := s.repo.GetPlayer(ctx, tournamentID, oppID)
-			if err == nil && opp != nil {
+			// FIX B1: map lookup en lugar de s.repo.GetPlayer(ctx, tournamentID, oppID)
+			opp := playerMap[oppID]
+			if opp != nil {
 				opponentWins += float64(opp.Wins)
 				opponentMatches += float64(opp.Wins + opp.Losses + opp.Draws)
 			}
@@ -254,8 +265,9 @@ func (s *SwissService) UpdateStandings(ctx context.Context, tournamentID string)
 				continue
 			}
 
-			opp, err := s.repo.GetPlayer(ctx, tournamentID, oppID)
-			if err == nil && opp != nil {
+			// FIX B1: map lookup en lugar de s.repo.GetPlayer(ctx, tournamentID, oppID)
+			opp := playerMap[oppID]
+			if opp != nil {
 				sumOGW += opp.GW
 				oppCount++
 			}

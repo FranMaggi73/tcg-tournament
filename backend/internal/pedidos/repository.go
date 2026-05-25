@@ -210,9 +210,25 @@ func (r *PedidosRepository) EliminarPedido(ctx context.Context, pedidoID string)
 	return err
 }
 
+// EscribirNotificacion escribe una única notificación. Mantenido para
+// compatibilidad; preferir EscribirNotificaciones para envíos en bulk.
 func (r *PedidosRepository) EscribirNotificacion(ctx context.Context, uid string, notif *models.NotificacionPedido) error {
 	_, _, err := r.client.Collection("notificaciones_pedido").Doc(uid).
 		Collection("items").Add(ctx, notif)
+	return err
+}
+
+// FIX B4: EscribirNotificaciones usa firestore.WriteBatch para commitear todas
+// las notificaciones en una sola operación, eliminando el loop de writes individuales
+// que se hacía en CerrarPedido y MarcarEntregado.
+func (r *PedidosRepository) EscribirNotificaciones(ctx context.Context, notifs map[string]*models.NotificacionPedido) error {
+	batch := r.client.Batch()
+	for uid, notif := range notifs {
+		ref := r.client.Collection("notificaciones_pedido").Doc(uid).
+			Collection("items").NewDoc()
+		batch.Set(ref, notif)
+	}
+	_, err := batch.Commit(ctx)
 	return err
 }
 
@@ -229,5 +245,4 @@ func (r *PedidosRepository) ObtenerNombreUsuario(ctx context.Context, uid string
 		return email
 	}
 	return "User"
-
 }

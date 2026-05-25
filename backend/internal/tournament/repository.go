@@ -62,24 +62,27 @@ func (r *Repository) DeleteTournament(ctx context.Context, id string) error {
 
 // --- Player Methods ---
 
+// FIX B2: reemplaza la iteración completa de la subcolección por una query
+// Where("email", "==", email).Limit(1), evitando leer N documentos cuando
+// solo necesitamos saber si existe uno.
+// NOTA: esta query requiere el índice compuesto (email ASC) en la subcolección
+// players — verificar en Firebase Console > Firestore > Indexes.
 func (r *Repository) PlayerExists(ctx context.Context, tournamentID string, email string) (bool, error) {
 	iter := r.client.Collection("tournaments").Doc(tournamentID).
-		Collection("players").Documents(ctx)
+		Collection("players").
+		Where("email", "==", email).
+		Limit(1).
+		Documents(ctx)
 	defer iter.Stop()
-	for {
-		doc, err := iter.Next()
-		if err == iterator.Done {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		var p models.Player
-		doc.DataTo(&p)
-		if p.Email == email {
-			return true, nil
-		}
+
+	_, err := iter.Next()
+	if err == iterator.Done {
+		return false, nil
 	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *Repository) CreatePlayer(ctx context.Context, tournamentID string, p *models.Player) error {
