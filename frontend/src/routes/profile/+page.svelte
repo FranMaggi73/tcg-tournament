@@ -7,7 +7,7 @@
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
   import { db } from '$lib/services/firebase';
-  import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
+  import { collection, onSnapshot, updateDoc, doc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
   import { goto } from '$app/navigation';
   import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
   import type { NotificacionPedido } from '$lib/types/pedidos';
@@ -26,6 +26,7 @@
   // Friends state
   let friends = $state<Friendship[]>([]);
   let pendingRequests = $state<Friendship[]>([]);
+  let outgoingRequests = $state<Friendship[]>([]);
   let friendSearch = $state('');
   let isAddingFriend = $state(false);
   let friendProfiles = $state<Record<string, UserProfile | null>>({});
@@ -81,10 +82,12 @@
           });
         });
       }
+
       await Promise.all([
-          loadFriends(),
-          loadPendingRequests(),
-          loadNotifications(),
+        loadFriends(),
+        loadPendingRequests(),
+        loadOutgoingRequests(),
+        loadNotifications(),
       ]);
     } catch (e: any) {
       errorMessage = e.message;
@@ -118,8 +121,50 @@
   async function loadPendingRequests() {
     try {
       const result = await friendshipApi.getPendingRequests();
-      pendingRequests = result ?? [];
+      const now = new Date();
+      const valid: Friendship[] = [];
+      for (const r of result ?? []) {
+        const exp = (r as any).expiresAt;
+        const expDate = exp?.toDate?.() ?? (exp ? new Date(exp) : null);
+        if (expDate && expDate < now) {
+          // Expirada — borrar silenciosamente
+          friendshipApi.cancelRequest(r.id).catch(() => {});
+        } else {
+          valid.push(r);
+        }
+      }
+      pendingRequests = valid;
       await resolveFriendUids();
+    } catch {}
+  }
+
+  async function loadOutgoingRequests() {
+    if (!authStore.user) return;
+    try {
+      const q = query(
+        collection(db, 'friendships'),
+        where('user1Id', '==', authStore.user.uid),
+        where('status', '==', 'pending')
+      );
+      const snap = await getDocs(q);
+      const now = new Date();
+      const valid: Friendship[] = [];
+      for (const d of snap.docs) {
+        const f = { id: d.id, ...d.data() } as Friendship;
+        const exp = (f as any).expiresAt?.toDate?.() ?? null;
+        if (exp && exp < now) {
+          friendshipApi.cancelRequest(f.id).catch(() => {});
+        } else {
+          valid.push(f);
+        }
+      }
+      outgoingRequests = valid;
+      // Resolver perfiles de los destinatarios
+      const uids = valid.map(f => f.user2Id).filter(uid => !friendProfiles[uid]);
+      if (uids.length > 0) {
+        const resolved = await resolveUserProfiles(uids);
+        friendProfiles = { ...friendProfiles, ...resolved };
+      }
     } catch {}
   }
 
@@ -169,7 +214,7 @@
     try {
       await friendshipApi.addFriend(friendSearch);
       friendSearch = '';
-      alert('Solicitud enviada');
+      await loadOutgoingRequests();
     } catch (e: any) { alert(`Error: ${e.message}`); }
     finally { isAddingFriend = false; }
   }
@@ -186,6 +231,13 @@
       await friendshipApi.updateStatus(friendshipId, 'declined');
       await Promise.all([loadPendingRequests(), refreshInvitationCount()]);
     } catch {}
+  }
+
+  async function handleCancelRequest(friendshipId: string) {
+    try {
+      await friendshipApi.cancelRequest(friendshipId);
+      outgoingRequests = outgoingRequests.filter(r => r.id !== friendshipId);
+    } catch (e: any) { alert(`Error: ${e.message}`); }
   }
 
   async function handleSave() {
@@ -438,10 +490,6 @@
                 {/if}
               </div>
             </div>
-
-            {#if pendingRequests.length === 0 && notifications.length === 0 && !isNotifLoading}
-              <!-- ya cubierto arriba -->
-            {/if}
           </div>
 
         <!-- ── Tab: Amigos ──────────────────────────────────────── -->
@@ -466,6 +514,42 @@
                   {/if}
                 </button>
               </div>
+
+              <!-- Solicitudes enviadas -->
+              {#if outgoingRequests.length > 0}
+                <div class="mb-6">
+                  <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">
+                    Solicitudes enviadas ({outgoingRequests.length})
+                  </h3>
+                  <div class="space-y-2">
+                    {#each outgoingRequests as req}
+                      {@const name = getDisplayName(req.user2Id)}
+                      {@const photo = getPhotoURL(req.user2Id)}
+                      <div class="flex items-center justify-between p-3 bg-base-300 rounded-lg">
+                        <div class="flex items-center gap-3">
+                          <div class="w-9 h-9 rounded-full overflow-hidden bg-neutral flex items-center justify-center shrink-0">
+                            {#if photo}
+                              <img src={photo} alt="avatar" class="w-full h-full object-cover" />
+                            {:else}
+                              <span class="text-xs font-bold text-neutral-content">{name.charAt(0).toUpperCase()}</span>
+                            {/if}
+                          </div>
+                          <div>
+                            <p class="text-sm font-semibold">{name}</p>
+                            <p class="text-xs opacity-50">Pendiente de aceptación</p>
+                          </div>
+                        </div>
+                        <button
+                          class="btn btn-xs btn-outline btn-error shrink-0"
+                          onclick={() => handleCancelRequest(req.id)}
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
 
               <div class="divider my-0 mb-4"></div>
 

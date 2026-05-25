@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"cloud.google.com/go/firestore"
-	"google.golang.org/api/iterator"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
+	"google.golang.org/api/iterator"
 )
 
 type Repository struct {
@@ -126,8 +126,8 @@ func (r *Repository) UpdatePlayer(ctx context.Context, tournamentID string, p *m
 func (r *Repository) UpdatePlayerStatus(ctx context.Context, tournamentID string, playerID string, status string) error {
 	_, err := r.client.Collection("tournaments").Doc(tournamentID).
 		Collection("players").Doc(playerID).Update(ctx, []firestore.Update{
-			{Path: "status", Value: status},
-		})
+		{Path: "status", Value: status},
+	})
 	return err
 }
 
@@ -151,8 +151,12 @@ func (r *Repository) GetFriends(ctx context.Context, userID string) ([]*models.F
 	iter1 := r.client.Collection("friendships").Where("user1Id", "==", userID).Where("status", "==", "accepted").Documents(ctx)
 	for {
 		doc, err := iter1.Next()
-		if err == iterator.Done { break }
-		if err != nil { return nil, err }
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 		var f models.Friendship
 		doc.DataTo(&f)
 		allFriends = append(allFriends, &f)
@@ -162,8 +166,12 @@ func (r *Repository) GetFriends(ctx context.Context, userID string) ([]*models.F
 	iter2 := r.client.Collection("friendships").Where("user2Id", "==", userID).Where("status", "==", "accepted").Documents(ctx)
 	for {
 		doc, err := iter2.Next()
-		if err == iterator.Done { break }
-		if err != nil { return nil, err }
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 		var f models.Friendship
 		doc.DataTo(&f)
 		allFriends = append(allFriends, &f)
@@ -354,5 +362,20 @@ func (r *Repository) DeleteMatch(ctx context.Context, tournamentID string, round
 	_, err := r.client.Collection("tournaments").Doc(tournamentID).
 		Collection("rounds").Doc(roundID).
 		Collection("matches").Doc(matchID).Delete(ctx)
+	return err
+}
+
+func (r *Repository) GetFriendship(ctx context.Context, friendshipID string) (*models.Friendship, error) {
+	doc, err := r.client.Collection("friendships").Doc(friendshipID).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var f models.Friendship
+	doc.DataTo(&f)
+	return &f, nil
+}
+
+func (r *Repository) DeleteFriendship(ctx context.Context, friendshipID string) error {
+	_, err := r.client.Collection("friendships").Doc(friendshipID).Delete(ctx)
 	return err
 }

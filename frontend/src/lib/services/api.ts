@@ -161,10 +161,17 @@ export const friendshipApi = {
 		});
 	},
 
+	async cancelRequest(friendshipId: string) {
+		return apiRequest<any>(`/friends/${friendshipId}`, {
+			method: 'DELETE'
+		})
+	},
+
 	async updateStatus(friendshipId: string, status: 'accepted' | 'declined') {
 		return apiRequest<any>(`/friends/${friendshipId}`, {
 			method: 'PATCH',
 			body: JSON.stringify({ status })
 		});
 	}
+	
 };

@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 
+	"time"
+
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/models"
 	"github.com/FranMaggi73/tcg-tournament/backend/internal/tournament"
 	"github.com/gin-gonic/gin"
@@ -46,6 +48,8 @@ func (h *FriendshipHandler) AddFriend(c *gin.Context) {
 		User1ID:   uidStr,
 		User2ID:   req.FriendID,
 		Status:    "pending",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 
 	if err := h.repo.CreateFriendship(c.Request.Context(), f); err != nil {
@@ -120,4 +124,21 @@ func (h *FriendshipHandler) GetPendingRequests(c *gin.Context) {
 		requests = []*models.Friendship{}
 	}
 	c.JSON(http.StatusOK, requests)
+}
+
+func (h *FriendshipHandler) DeleteFriendship(c *gin.Context) {
+	friendshipID := c.Param("id")
+	uid, _ := c.Get("uid")
+	// Verificar que sea user1Id o user2Id
+	f, err := h.repo.GetFriendship(c.Request.Context(), friendshipID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
+		return
+	}
+	if f.User1ID != uid.(string) && f.User2ID != uid.(string) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Not authorized"})
+		return
+	}
+	h.repo.DeleteFriendship(c.Request.Context(), friendshipID)
+	c.JSON(http.StatusOK, gin.H{"message": "Deleted"})
 }

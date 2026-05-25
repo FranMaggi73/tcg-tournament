@@ -97,6 +97,7 @@ func main() {
 		authGroup.GET("/friends", fh.GetFriends)
 		authGroup.GET("/friends/pending", fh.GetPendingRequests)
 		authGroup.PATCH("/friends/:id", fh.UpdateFriendshipStatus)
+		authGroup.DELETE("/friends/:id", fh.DeleteFriendship)
 
 		// Pedidos Routes
 		authGroup.POST("/pedidos", ph.CrearPedido)
