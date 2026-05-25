@@ -55,6 +55,7 @@ export interface UserProfile {
 	uid: string;
 	displayName: string;
 	photoURL: string | null;
+	email?: string;
 	bio?: string;
 	updatedAt: Date;
 }

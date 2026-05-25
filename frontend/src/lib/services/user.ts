@@ -22,6 +22,7 @@ export async function ensureUserProfile(uid: string, displayName: string | null,
 			uid,
 			displayName: displayName || email?.split('@')[0] || 'Jugador',
 			photoURL: null,
+			email: email ?? undefined,
 			updatedAt: new Date()
 		};
 		await setDoc(docRef, profile);
