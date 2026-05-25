@@ -206,7 +206,7 @@
   }
 </script>
 
-<div class="p-8 max-w-5xl mx-auto">
+<div class="p-4 sm:p-8 max-w-5xl mx-auto">
   {#if isLoading}
     <div class="flex justify-center py-20">
       <span class="loading loading-ring loading-lg text-primary"></span>
@@ -216,13 +216,13 @@
       <span>{errorMessage}</span>
     </div>
   {:else if pedido}
-    <header class="flex justify-between items-start mb-8">
+    <header class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-6">
       <div>
         <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
-        <h1 class="text-3xl font-bold text-primary">{pedido.nombre}</h1>
+        <h1 class="text-2xl sm:text-3xl font-bold text-primary">{pedido.nombre}</h1>
         <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
       </div>
-      <div class="flex flex-row items-end gap-2">
+      <div class="flex flex-row flex-wrap items-center gap-2">
         {#if pedido.estado === 'abierto' && !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
           <button
             class="btn btn-error btn-outline btn-xs gap-1"
@@ -258,19 +258,19 @@
     {#if pedido.estado === 'abierto'}
       {#if esOrganizador}
         <div class="flex gap-2 mb-6 flex-wrap">
-          <button class="btn btn-outline btn-sm" onclick={copiarLink}>
+          <button class="btn btn-outline btn-sm flex-1 sm:flex-none" onclick={copiarLink}>
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
             </svg>
             Copiar Link
           </button>
-          <button class="btn btn-primary btn-sm" onclick={() => isInvitarModalOpen = true}>
+          <button class="btn btn-primary btn-sm flex-1 sm:flex-none" onclick={() => isInvitarModalOpen = true}>
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             Invitar Amigos
           </button>
-          <button class="btn btn-warning btn-sm" onclick={() => isCerrarModalOpen = true}>
+          <button class="btn btn-warning btn-sm flex-1 sm:flex-none" onclick={() => isCerrarModalOpen = true}>
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
             </svg>
@@ -327,32 +327,32 @@
 
               <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
                 <button
-                  class="flex items-center justify-between w-full px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                  class="flex items-center justify-between w-full px-3 sm:px-4 py-3 hover:bg-base-200 transition-colors text-left"
                   onclick={() => toggleParticipant(p.uid)}
                 >
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
-                      class="h-4 w-4 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                      class="h-4 w-4 shrink-0 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
                       fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
                     >
                       <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
                     </svg>
-                    <span class="font-medium text-sm">
+                    <span class="font-medium text-sm truncate">
                       {p.nombre}
                       {#if esMio}
                         <span class="badge badge-primary badge-xs ml-1">Yo</span>
                       {/if}
                     </span>
                   </div>
-                  <div class="flex items-center gap-3 text-right">
-                    <span class="text-xs opacity-50">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+                  <div class="flex items-center gap-2 shrink-0 text-right ml-2">
+                    <span class="text-xs opacity-50 hidden sm:inline">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
                     <span class="font-bold text-primary text-sm">${subtotalP.toFixed(2)}</span>
                   </div>
                 </button>
 
                 {#if isExpanded}
-                  <div class="border-t border-base-100 px-4 py-3 space-y-2">
+                  <div class="border-t border-base-100 px-3 sm:px-4 py-3 space-y-2">
                     {#if cartasDeP.length === 0}
                       <p class="text-xs opacity-50 italic text-center py-2">Sin cartas cargadas.</p>
                     {:else}
@@ -389,12 +389,12 @@
       </div>
 
     {:else}
-      <section class="mb-8">
+      <section class="mb-6 sm:mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
 
         {#if esOrganizador && !pedido.tracking}
           <div class="card bg-base-300 mb-6 border border-base-300">
-            <div class="card-body py-4">
+            <div class="card-body py-4 px-3 sm:px-6">
               <h3 class="font-bold mb-3">Cargar Tracking</h3>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <input
@@ -411,7 +411,7 @@
                   <option>Otro</option>
                 </select>
               </div>
-              <button class="btn btn-primary btn-sm mt-3 w-fit" onclick={handleActualizarTracking}>
+              <button class="btn btn-primary btn-sm mt-3 w-full sm:w-fit" onclick={handleActualizarTracking}>
                 Guardar Tracking
               </button>
             </div>
@@ -424,17 +424,17 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0z" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10l2-2m0 0h10m-10 0l2 2m8-2h2" />
             </svg>
-            <span><strong>{pedido.courier}</strong> · Tracking: <code class="font-mono">{pedido.tracking}</code></span>
+            <span class="text-sm"><strong>{pedido.courier}</strong> · Tracking: <code class="font-mono break-all">{pedido.tracking}</code></span>
           </div>
         {/if}
 
         {#if esOrganizador && pedido.estado !== 'entregado'}
-          <button class="btn btn-success mb-6" onclick={handleMarcarEntregado}>
+          <button class="btn btn-success w-full sm:w-auto mb-6" onclick={handleMarcarEntregado}>
             ✓ Marcar como Entregado
           </button>
         {/if}
 
-        <div class="overflow-x-auto rounded-lg border border-base-300">
+        <div class="-mx-4 sm:mx-0 overflow-x-auto rounded-none sm:rounded-lg border-y sm:border border-base-300">
           <table class="table table-zebra w-full">
             <thead>
               <tr>
@@ -447,10 +447,10 @@
             <tbody>
               {#each resumenParticipantes as resumen (resumen.uid)}
                 <tr>
-                  <td>
-                    {resumen.nombre}
+                  <td class="max-w-[120px] sm:max-w-none">
+                    <span class="block truncate">{resumen.nombre}</span>
                     {#if resumen.uid === authStore.user?.uid}
-                      <span class="badge badge-primary badge-xs ml-1">Yo</span>
+                      <span class="badge badge-primary badge-xs">Yo</span>
                     {/if}
                   </td>
                   <td class="text-right">${resumen.subtotalCartas.toFixed(2)}</td>
@@ -470,24 +470,24 @@
 
             <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
               <button
-                class="flex items-center justify-between w-full px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                class="flex items-center justify-between w-full px-3 sm:px-4 py-3 hover:bg-base-200 transition-colors text-left"
                 onclick={() => toggleParticipant(p.uid)}
               >
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 min-w-0">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    class="h-4 w-4 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
                     fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
                   >
                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
                   </svg>
-                  <span class="font-medium text-sm">{p.nombre}</span>
+                  <span class="font-medium text-sm truncate">{p.nombre}</span>
                 </div>
-                <span class="text-xs opacity-50">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+                <span class="text-xs opacity-50 shrink-0 ml-2">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
               </button>
 
               {#if isExpanded}
-                <div class="border-t border-base-100 px-4 py-3 space-y-2">
+                <div class="border-t border-base-100 px-3 sm:px-4 py-3 space-y-2">
                   {#if cartasDeP.length === 0}
                     <p class="text-xs opacity-50 italic text-center py-2">Sin cartas.</p>
                   {:else}

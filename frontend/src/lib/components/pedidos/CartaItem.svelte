@@ -40,7 +40,6 @@
     }
   }
 
-  // Rarity badge color mapping
   function rarezaColor(rareza: string): string {
     const colores: Record<string, string> = {
       'Common': 'badge-ghost',
@@ -62,48 +61,55 @@
 
 <div class="p-3 bg-base-300 rounded-lg border border-base-300 transition-all">
   {#if !editando}
-    <!-- Vista normal -->
-    <div class="flex items-center gap-3">
+    <div class="flex gap-3">
       <img src={carta.imagen} alt={carta.nombre} class="w-12 h-16 object-cover rounded shadow shrink-0" />
-      <div class="flex-1 min-w-0">
-        <h3 class="font-medium text-sm truncate">{carta.nombre}</h3>
-        <div class="flex items-center gap-2 mt-1 flex-wrap">
-          <span class="text-xs opacity-60">{carta.cantidad} x ${carta.precioUnitario.toFixed(2)}</span>
-          <span class="badge badge-xs {rarezaColor(carta.rareza || 'Sin especificar')} text-xs">
-            {carta.rareza || 'Sin especificar'}
+
+      <div class="flex-1 min-w-0 flex flex-col justify-between gap-1">
+        <div class="min-w-0">
+          <h3 class="font-medium text-sm leading-snug line-clamp-2">{carta.nombre}</h3>
+          {#if carta.rareza && carta.rareza !== 'Sin especificar'}
+            <span class="badge badge-xs {rarezaColor(carta.rareza)} mt-1">
+              {carta.rareza}
+            </span>
+          {/if}
+        </div>
+
+        <div class="flex items-center justify-between gap-2 mt-1 pr-0.5">
+          <span class="text-xs opacity-60 shrink-0">
+            {carta.cantidad} x ${carta.precioUnitario.toFixed(2)}
           </span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span class="font-bold text-primary text-sm">${carta.subtotal.toFixed(2)}</span>
+            {#if puedeEditar}
+              <button
+                class="btn btn-ghost btn-xs px-2"
+                onclick={iniciarEdicion}
+                title="Editar carta"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                </svg>
+              </button>
+              <button
+                class="btn btn-error btn-xs px-2"
+                onclick={onEliminar}
+                title="Eliminar carta"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            {/if}
+          </div>
         </div>
       </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <span class="font-bold text-primary text-sm">${carta.subtotal.toFixed(2)}</span>
-        {#if puedeEditar}
-          <button
-            class="btn btn-ghost btn-xs"
-            onclick={iniciarEdicion}
-            title="Editar carta"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-            </svg>
-          </button>
-          <button
-            class="btn btn-error btn-xs"
-            onclick={onEliminar}
-            title="Eliminar carta"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        {/if}
-      </div>
     </div>
+
   {:else}
-    <!-- Vista de edición inline -->
     <div class="space-y-3">
       <div class="flex items-center gap-3 mb-2">
         <img src={carta.imagen} alt={carta.nombre} class="w-10 h-14 object-cover rounded shadow shrink-0" />
-        <p class="font-medium text-sm">{carta.nombre}</p>
+        <p class="font-medium text-sm line-clamp-2">{carta.nombre}</p>
       </div>
 
       <div class="grid grid-cols-2 gap-3">
