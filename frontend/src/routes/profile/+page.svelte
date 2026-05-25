@@ -568,16 +568,16 @@
                     {@const uid = getFriendUid(friend)}
                     {@const name = getDisplayName(uid)}
                     {@const photo = getPhotoURL(uid)}
-                    <div class="flex items-center gap-3 p-3 bg-base-300 rounded-lg">
-                      <div class="w-9 h-9 rounded-full overflow-hidden bg-neutral flex items-center justify-center shrink-0">
-                        {#if photo}
-                          <img src={photo} alt="avatar" class="w-full h-full object-cover" />
-                        {:else}
-                          <span class="text-xs font-bold text-neutral-content">{name.charAt(0).toUpperCase()}</span>
-                        {/if}
-                      </div>
-                      <p class="text-sm font-semibold truncate">{name}</p>
+                  <a href="/profile/{uid}" class="flex items-center gap-3 p-3 bg-base-300 rounded-lg hover:border-primary border border-transparent transition-colors">
+                    <div class="w-9 h-9 rounded-full overflow-hidden bg-neutral flex items-center justify-center shrink-0">
+                      {#if photo}
+                        <img src={photo} alt="avatar" class="w-full h-full object-cover" />
+                      {:else}
+                        <span class="text-xs font-bold text-neutral-content">{name.charAt(0).toUpperCase()}</span>
+                      {/if}
                     </div>
+                    <p class="text-sm font-semibold truncate hover:text-primary transition-colors">{name}</p>
+                  </a>
                   {/each}
                 </div>
               {/if}
