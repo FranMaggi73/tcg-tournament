@@ -222,14 +222,7 @@
         <h1 class="text-3xl font-bold text-primary">{pedido.nombre}</h1>
         <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
       </div>
-      <div class="flex flex-col items-end gap-2">
-        <div class="badge badge-lg {
-          pedido.estado === 'abierto' ? 'badge-success' :
-          pedido.estado === 'cerrado' ? 'badge-warning' :
-          pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
-        }">
-          {pedido.estado}
-        </div>
+      <div class="flex flex-row items-end gap-2">
         {#if pedido.estado === 'abierto' && !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
           <button
             class="btn btn-error btn-outline btn-xs gap-1"
@@ -246,6 +239,13 @@
             {/if}
           </button>
         {/if}
+        <div class="badge badge-md {
+          pedido.estado === 'abierto' ? 'badge-success' :
+          pedido.estado === 'cerrado' ? 'badge-warning' :
+          pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
+        }">
+          {pedido.estado}
+        </div>
       </div>
     </header>
 
