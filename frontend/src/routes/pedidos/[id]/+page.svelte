@@ -216,18 +216,36 @@
       <span>{errorMessage}</span>
     </div>
   {:else if pedido}
-    <header class="flex justify-between items-center mb-8">
+    <header class="flex justify-between items-start mb-8">
       <div>
         <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
         <h1 class="text-3xl font-bold text-primary">{pedido.nombre}</h1>
         <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
       </div>
-      <div class="badge badge-lg {
-        pedido.estado === 'abierto' ? 'badge-success' :
-        pedido.estado === 'cerrado' ? 'badge-warning' :
-        pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
-      }">
-        {pedido.estado}
+      <div class="flex flex-col items-end gap-2">
+        <div class="badge badge-lg {
+          pedido.estado === 'abierto' ? 'badge-success' :
+          pedido.estado === 'cerrado' ? 'badge-warning' :
+          pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
+        }">
+          {pedido.estado}
+        </div>
+        {#if pedido.estado === 'abierto' && !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
+          <button
+            class="btn btn-error btn-outline btn-xs gap-1"
+            onclick={handleSalir}
+            disabled={isSaliendo}
+          >
+            {#if isSaliendo}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+              Salir del pedido
+            {/if}
+          </button>
+        {/if}
       </div>
     </header>
 
@@ -238,7 +256,6 @@
     {/if}
 
     {#if pedido.estado === 'abierto'}
-      <!-- ── Organizer actions ─────────────────────────────── -->
       {#if esOrganizador}
         <div class="flex gap-2 mb-6 flex-wrap">
           <button class="btn btn-outline btn-sm" onclick={copiarLink}>
@@ -261,27 +278,8 @@
           </button>
         </div>
       {/if}
-      {#if !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
-        <div class="flex mb-6">
-          <button
-            class="btn btn-error btn-outline btn-sm"
-            onclick={handleSalir}
-            disabled={isSaliendo}
-          >
-            {#if isSaliendo}
-              <span class="loading loading-spinner loading-xs"></span>
-            {:else}
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-              </svg>
-            {/if}
-            Salir del Pedido
-          </button>
-        </div>
-      {/if}
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <!-- ── My cards column ──────────────────────────────── -->
         <section>
           <div class="flex justify-between items-center mb-4">
             <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
@@ -291,7 +289,6 @@
             </div>
           </div>
 
-          <!-- Card searcher -->
           {#await import('$lib/components/pedidos/BuscadorCartas.svelte') then mod}
             <mod.default onSeleccionar={handleAgregarCarta} />
           {/await}
@@ -316,7 +313,6 @@
           {/if}
         </section>
 
-        <!-- ── Other participants column ────────────────────── -->
         <section>
           <h2 class="text-xl font-bold text-primary mb-4">
             Participantes ({participantes.length})
@@ -393,7 +389,6 @@
       </div>
 
     {:else}
-      <!-- ── Closed / en_camino / entregado state ─────────── -->
       <section class="mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
 
