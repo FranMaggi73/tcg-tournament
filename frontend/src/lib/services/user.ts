@@ -107,29 +107,28 @@ export async function resolveUserProfiles(uids: string[]): Promise<Record<string
  * Updates the user's profile in both Firestore and Firebase Auth
  */
 export async function updateUserProfile(uid: string, updates: Partial<UserProfile>) {
-	const user = auth.currentUser;
-	if (!user) throw new Error('No authenticated user found');
+    const user = auth.currentUser;
+    if (!user) throw new Error('No authenticated user found');
 
-	// 1. Update Firestore
-	const userRef = doc(db, USERS_COLLECTION, uid);
-	await setDoc(userRef, {
-		...updates,
-		uid,
-		updatedAt: new Date()
-	}, { merge: true });
+    // Filtrar undefined antes de guardar
+    const cleanUpdates = Object.fromEntries(
+        Object.entries(updates).filter(([_, v]) => v !== undefined)
+    );
 
-	// 2. Update Firebase Auth Profile (only photoURL since displayName is readonly)
-	if (updates.photoURL) {
-		await updateProfile(user, {
-			photoURL: updates.photoURL
-		});
-	}
+    const userRef = doc(db, USERS_COLLECTION, uid);
+    await setDoc(userRef, {
+        ...cleanUpdates,
+        uid,
+        updatedAt: new Date()
+    }, { merge: true });
 
-	// 3. Update Local Cache
-	const current = getCachedProfile(uid) || { uid, displayName: '', photoURL: null, updatedAt: new Date() };
-	setCachedProfile(uid, { ...current, ...updates });
+    if (updates.photoURL) {
+        await updateProfile(user, { photoURL: updates.photoURL });
+    }
+
+    const current = getCachedProfile(uid) || { uid, displayName: '', photoURL: null, updatedAt: new Date() };
+    setCachedProfile(uid, { ...current, ...cleanUpdates });
 }
-
 /**
  * Retrieves a single user profile
  */
