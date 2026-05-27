@@ -19,6 +19,8 @@
   let actionError = $state('')
   let isSaliendo = $state(false)
   let isReabriendo = $state(false)
+  let snackbar = $state<{ mensaje: string; tipo: 'success' | 'error' } | null>(null)
+  let snackbarTimer: ReturnType<typeof setTimeout>
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
@@ -41,13 +43,22 @@
   let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
     const resumen: ResumenParticipante[] = []
     if (!pedido || participantes.length === 0) return resumen
-    const numParticipantes = participantes.length
+
+    // Dividir envío solo entre quienes tienen cartas (igual que el backend)
+    const subtotalDe = (uid: string) =>
+      (cartasParticipantes[uid] || []).reduce((sum, c) => sum + c.subtotal, 0)
+
+    const cantConCartas = participantes.filter(p => subtotalDe(p.uid) > 0).length
+    const divisorEnvio = cantConCartas > 0 ? cantConCartas : 1
 
     for (const p of participantes) {
-      const cartas = cartasParticipantes[p.uid] || []
-      const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
-      const costoEnvioPropio = (pedido.costoEnvio ?? 0) / numParticipantes
-      const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
+      const subtotalCartas = subtotalDe(p.uid)
+      const tieneCartas = subtotalCartas > 0
+      const costoEnvioPropio =
+        pedido.estado !== 'abierto' && tieneCartas
+          ? (pedido.costoEnvio ?? 0) / divisorEnvio
+          : 0
+      const total = subtotalCartas + costoEnvioPropio
       const abono = p.abono ?? 0
       const restante = Math.max(0, total - abono)
       resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total, abono, restante })
@@ -55,6 +66,12 @@
 
     return resumen
   })
+
+  function mostrarSnackbar(mensaje: string, tipo: 'success' | 'error') {
+    clearTimeout(snackbarTimer)
+    snackbar = { mensaje, tipo }
+    snackbarTimer = setTimeout(() => { snackbar = null }, 3000)
+  }
 
   async function loadPedido() {
     try {
@@ -228,11 +245,11 @@
     const valor = parseFloat(abonoEdits[uid] ?? '0')
     if (isNaN(valor) || valor < 0) return
     abonoSaving[uid] = true
-    actionError = ''
     try {
       await pedidosApi.actualizarAbono(id, uid, valor)
+      mostrarSnackbar('actualizado', 'success')
     } catch (e: any) {
-      actionError = e.message
+      mostrarSnackbar(e.message ?? 'Error al actualizar el abono', 'error')
     } finally {
       abonoSaving[uid] = false
     }
@@ -650,5 +667,22 @@
         <mod.default {pedido} onClose={() => isInvitarModalOpen = false} />
       {/await}
     {/if}
+  {/if}
+  {#if snackbar}
+    <div
+      class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl shadow-xl text-sm font-medium flex items-center gap-2 transition-all
+        {snackbar.tipo === 'success' ? 'bg-success text-success-content' : 'bg-error text-error-content'}"
+    >
+      {#if snackbar.tipo === 'success'}
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+        </svg>
+      {:else}
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      {/if}
+      {snackbar.mensaje}
+    </div>
   {/if}
 </div>
