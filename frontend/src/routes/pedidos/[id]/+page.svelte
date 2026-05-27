@@ -18,20 +18,22 @@
   let errorMessage = $state('')
   let actionError = $state('')
   let isSaliendo = $state(false)
+  let isReabriendo = $state(false)
 
   let isCerrarModalOpen = $state(false)
   let isInvitarModalOpen = $state(false)
   let tracking = $state('')
   let courier = $state('')
 
-  // Track which participants have their card panel expanded
+  // Track collapse state per participant
   let expandedParticipants = $state<Record<string, boolean>>({})
+  // Track abono edit state per participant (valor en edición)
+  let abonoEdits = $state<Record<string, string>>({})
+  // Track saving state per participant abono
+  let abonoSaving = $state<Record<string, boolean>>({})
 
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
-
-  // FIX F4: eliminado unsubscribeCartasList — ya no usamos onSnapshot por
-  // cada participante ajeno. Solo el usuario actual tiene listener en tiempo real.
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
@@ -46,7 +48,9 @@
       const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
       const costoEnvioPropio = (pedido.costoEnvio ?? 0) / numParticipantes
       const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
-      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total })
+      const abono = p.abono ?? 0
+      const restante = Math.max(0, total - abono)
+      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total, abono, restante })
     }
 
     return resumen
@@ -77,10 +81,6 @@
       unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
         participantes = nuevosParticipantes
 
-        // FIX F4: para participantes que NO son el usuario actual, hacer un getDocs
-        // one-time en lugar de abrir un onSnapshot por cada uno.
-        // Antes: 10 participantes = 10 listeners activos + 10 lecturas iniciales.
-        // Ahora: 9 getDocs puntuales + 1 listener en tiempo real (el propio).
         for (const p of nuevosParticipantes) {
           if (p.uid === authStore.user?.uid) continue
           if (cartasParticipantes[p.uid] !== undefined) continue
@@ -94,8 +94,6 @@
 
       unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
         misCartas = cartas
-        // Sincronizar con cartasParticipantes para que el panel de Participantes
-        // muestre las propias cartas (el loop del F4 omite al usuario actual)
         if (authStore.user?.uid) {
           cartasParticipantes[authStore.user.uid] = cartas
         }
@@ -106,8 +104,9 @@
   onDestroy(() => {
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
-    // FIX F4: ya no hay unsubscribeCartasList que limpiar — los getDocs no necesitan unsub
   })
+
+  // ── Cartas ───────────────────────────────────────────────────────────────────
 
   async function handleAgregarCarta(carta: {
     nombre: string; imagen: string; cardId: number
@@ -158,6 +157,8 @@
     }
   }
 
+  // ── Estado del pedido ─────────────────────────────────────────────────────────
+
   async function handleActualizarTracking() {
     actionError = ''
     try {
@@ -177,6 +178,20 @@
       loadPedido()
     } catch (e: any) {
       actionError = e.message
+    }
+  }
+
+  async function handleReabrir() {
+    if (!confirm('¿Reabrir el pedido? Se restablecerá a estado "abierto" y podrán agregarse cartas nuevamente.')) return
+    isReabriendo = true
+    actionError = ''
+    try {
+      await pedidosApi.reabrirPedido(id)
+      loadPedido()
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      isReabriendo = false
     }
   }
 
@@ -200,6 +215,30 @@
     navigator.clipboard.writeText(link)
     alert('¡Link copiado al portapapeles!')
   }
+
+  // ── Abonos ────────────────────────────────────────────────────────────────────
+
+  function initAbonoEdit(uid: string, currentAbono: number) {
+    if (abonoEdits[uid] === undefined) {
+      abonoEdits[uid] = currentAbono.toString()
+    }
+  }
+
+  async function handleGuardarAbono(uid: string) {
+    const valor = parseFloat(abonoEdits[uid] ?? '0')
+    if (isNaN(valor) || valor < 0) return
+    abonoSaving[uid] = true
+    actionError = ''
+    try {
+      await pedidosApi.actualizarAbono(id, uid, valor)
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      abonoSaving[uid] = false
+    }
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────────
 
   function toggleParticipant(uid: string) {
     expandedParticipants[uid] = !expandedParticipants[uid]
@@ -239,6 +278,25 @@
             {/if}
           </button>
         {/if}
+
+        <!-- Reabrir solo desde estado cerrado -->
+        {#if pedido.estado === 'cerrado' && esOrganizador}
+          <button
+            class="btn btn-outline btn-sm gap-1"
+            onclick={handleReabrir}
+            disabled={isReabriendo}
+          >
+            {#if isReabriendo}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              Reabrir Pedido
+            {/if}
+          </button>
+        {/if}
+
         <div class="badge badge-md {
           pedido.estado === 'abierto' ? 'badge-success' :
           pedido.estado === 'cerrado' ? 'badge-warning' :
@@ -255,6 +313,7 @@
       </div>
     {/if}
 
+    <!-- ── ESTADO: ABIERTO ──────────────────────────────────────────────────── -->
     {#if pedido.estado === 'abierto'}
       {#if esOrganizador}
         <div class="flex gap-2 mb-6 flex-wrap">
@@ -280,6 +339,7 @@
       {/if}
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <!-- Mis cartas -->
         <section>
           <div class="flex justify-between items-center mb-4">
             <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
@@ -313,6 +373,7 @@
           {/if}
         </section>
 
+        <!-- Participantes -->
         <section>
           <h2 class="text-xl font-bold text-primary mb-4">
             Participantes ({participantes.length})
@@ -340,9 +401,7 @@
                     </svg>
                     <span class="font-medium text-sm truncate">
                       {p.nombre}
-                      {#if esMio}
-                        <span class="badge badge-primary badge-xs ml-1">Yo</span>
-                      {/if}
+                      {#if esMio}<span class="badge badge-primary badge-xs ml-1">Yo</span>{/if}
                     </span>
                   </div>
                   <div class="flex items-center gap-2 shrink-0 text-right ml-2">
@@ -350,6 +409,34 @@
                     <span class="font-bold text-primary text-sm">${subtotalP.toFixed(2)}</span>
                   </div>
                 </button>
+
+                <!-- Abono (solo organizador, solo cuando hay cartas) -->
+                {#if esOrganizador && !esMio && cartasDeP.length > 0}
+                  <div class="px-3 sm:px-4 pb-2 pt-0 flex items-center gap-2 border-t border-base-100">
+                    <span class="text-xs text-base-content/50 shrink-0">Abonó:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      class="input input-xs input-bordered w-24"
+                      value={p.abono ?? 0}
+                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value; initAbonoEdit(p.uid, p.abono ?? 0) }}
+                      onfocus={() => initAbonoEdit(p.uid, p.abono ?? 0)}
+                    />
+                    <span class="text-xs text-base-content/50">/ ${subtotalP.toFixed(2)}</span>
+                    <button
+                      class="btn btn-xs btn-primary ml-auto"
+                      onclick={() => handleGuardarAbono(p.uid)}
+                      disabled={abonoSaving[p.uid]}
+                    >
+                      {#if abonoSaving[p.uid]}
+                        <span class="loading loading-spinner loading-xs"></span>
+                      {:else}
+                        Guardar
+                      {/if}
+                    </button>
+                  </div>
+                {/if}
 
                 {#if isExpanded}
                   <div class="border-t border-base-100 px-3 sm:px-4 py-3 space-y-2">
@@ -388,6 +475,7 @@
         </section>
       </div>
 
+    <!-- ── ESTADO: CERRADO / EN CAMINO / ENTREGADO ──────────────────────────── -->
     {:else}
       <section class="mb-6 sm:mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
@@ -397,12 +485,7 @@
             <div class="card-body py-4 px-3 sm:px-6">
               <h3 class="font-bold mb-3">Cargar Tracking</h3>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <input
-                  type="text"
-                  bind:value={tracking}
-                  placeholder="Número de tracking"
-                  class="input input-bordered w-full"
-                />
+                <input type="text" bind:value={tracking} placeholder="Número de tracking" class="input input-bordered w-full" />
                 <select bind:value={courier} class="select select-bordered w-full">
                   <option value="">Seleccionar courier</option>
                   <option>Andreani</option>
@@ -434,36 +517,77 @@
           </button>
         {/if}
 
-        <div class="-mx-4 sm:mx-0 overflow-x-auto rounded-none sm:rounded-lg border-y sm:border border-base-300">
+        <!-- Tabla resumen con abono y restante -->
+        <div class="-mx-4 sm:mx-0 overflow-x-auto rounded-none sm:rounded-lg border-y sm:border border-base-300 mb-6">
           <table class="table table-zebra w-full">
             <thead>
               <tr>
                 <th>Participante</th>
                 <th class="text-right">Cartas</th>
                 <th class="text-right">Envío</th>
-                <th class="text-right font-bold">Total</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Abonado</th>
+                <th class="text-right font-bold">Restante</th>
+                {#if esOrganizador && pedido.estado !== 'entregado'}
+                  <th></th>
+                {/if}
               </tr>
             </thead>
             <tbody>
               {#each resumenParticipantes as resumen (resumen.uid)}
-                <tr>
-                  <td class="max-w-[120px] sm:max-w-none">
+                <tr class="{resumen.restante === 0 ? 'opacity-60' : ''}">
+                  <td class="max-w-[100px] sm:max-w-none">
                     <span class="block truncate">{resumen.nombre}</span>
                     {#if resumen.uid === authStore.user?.uid}
                       <span class="badge badge-primary badge-xs">Yo</span>
                     {/if}
+                    {#if resumen.restante === 0}
+                      <span class="badge badge-success badge-xs ml-1">✓ Pagado</span>
+                    {/if}
                   </td>
                   <td class="text-right">${resumen.subtotalCartas.toFixed(2)}</td>
                   <td class="text-right">${resumen.costoEnvioPropio.toFixed(2)}</td>
-                  <td class="text-right font-bold text-primary">${resumen.total.toFixed(2)}</td>
+                  <td class="text-right">${resumen.total.toFixed(2)}</td>
+                  <td class="text-right text-success">${resumen.abono.toFixed(2)}</td>
+                  <td class="text-right font-bold {resumen.restante > 0 ? 'text-error' : 'text-success'}">
+                    ${resumen.restante.toFixed(2)}
+                  </td>
+                  {#if esOrganizador && pedido.estado !== 'entregado'}
+                    <td class="text-right">
+                      <!-- Input abono inline -->
+                      <div class="flex items-center gap-1 justify-end">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          class="input input-xs input-bordered w-20 text-right"
+                          value={resumen.abono}
+                          oninput={(e) => { abonoEdits[resumen.uid] = (e.target as HTMLInputElement).value }}
+                        />
+                        <button
+                          class="btn btn-xs btn-outline"
+                          onclick={() => handleGuardarAbono(resumen.uid)}
+                          disabled={abonoSaving[resumen.uid]}
+                          title="Guardar abono"
+                        >
+                          {#if abonoSaving[resumen.uid]}
+                            <span class="loading loading-spinner loading-xs"></span>
+                          {:else}
+                            ✓
+                          {/if}
+                        </button>
+                      </div>
+                    </td>
+                  {/if}
                 </tr>
               {/each}
             </tbody>
           </table>
         </div>
 
-        <div class="mt-6 space-y-2">
-          <h3 class="font-bold text-base-content/70 mb-3 text-sm uppercase tracking-wide">Detalle por participante</h3>
+        <!-- Detalle por participante (collapsable) -->
+        <div class="space-y-2">
+          <h3 class="font-bold text-base-content/70 mb-3 text-sm uppercase tracking-wide">Detalle de cartas</h3>
           {#each participantes as p (p.uid)}
             {@const cartasDeP = cartasParticipantes[p.uid] || []}
             {@const isExpanded = expandedParticipants[p.uid] ?? false}

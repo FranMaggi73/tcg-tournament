@@ -67,17 +67,19 @@
             pedidoNotifications = snapshot.docs.map(docSnap => {
               const data = docSnap.data();
               return {
-                id: docSnap.id,
-                pedidoId: data.pedidoId,
-                pedidoNombre: data.pedidoNombre,
-                tipo: data.tipo,
-                inviteCode: data.inviteCode,
-                organizadorNombre: data.organizadorNombre,
-                subtotalCartas: data.subtotalCartas,
-                costoEnvioPropio: data.costoEnvioPropio,
-                total: data.total,
-                leida: data.leida,
-                creadaEn: data.creadaEn?.toDate?.() ?? new Date()
+                  id: docSnap.id,
+                  pedidoId: data.pedidoId,
+                  pedidoNombre: data.pedidoNombre,
+                  tipo: data.tipo,
+                  inviteCode: data.inviteCode,
+                  organizadorNombre: data.organizadorNombre,
+                  subtotalCartas: data.subtotalCartas,
+                  costoEnvioPropio: data.costoEnvioPropio,
+                  total: data.total,
+                  abono: data.abono ?? 0,        // ← faltaba esto
+                  restante: data.restante ?? 0,  // ← y esto
+                  leida: data.leida,
+                  creadaEn: data.creadaEn?.toDate?.() ?? new Date()
               };
             });
           });

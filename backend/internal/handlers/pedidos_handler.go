@@ -423,9 +423,12 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 			continue
 		}
 		if res.cantidadCartas == 0 {
-			if err := h.repo.RemoverParticipante(c.Request.Context(), p.ID, res.uid); err != nil {
-				log.Printf("CerrarPedido: error removiendo participante sin cartas %s: %v", res.uid, err)
+			if res.uid != p.OrganizadorID {
+				if err := h.repo.RemoverParticipante(c.Request.Context(), p.ID, res.uid); err != nil {
+					log.Printf("CerrarPedido: error removiendo participante sin cartas %s: %v", res.uid, err)
+				}
 			}
+
 		} else {
 			conCartas = append(conCartas, res)
 		}
