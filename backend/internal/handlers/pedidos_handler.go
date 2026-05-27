@@ -568,6 +568,38 @@ func (h *PedidosHandler) ActualizarAbono(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Abono actualizado"})
 }
 
+func (h *PedidosHandler) ActualizarListo(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	var req struct {
+		Listo bool `json:"listo"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Verificar que es participante
+	existe, err := h.repo.ParticipanteExiste(c.Request.Context(), pedidoID, uidStr)
+	if err != nil || !existe {
+		c.JSON(http.StatusForbidden, gin.H{"error": "No sos participante de este pedido"})
+		return
+	}
+
+	if err := h.repo.ActualizarListo(c.Request.Context(), pedidoID, uidStr, req.Listo); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Estado actualizado"})
+}
+
 // ActualizarTracking updates tracking info and sets estado to "en_camino". (Protected - Organizer Only)
 func (h *PedidosHandler) ActualizarTracking(c *gin.Context) {
 	pedidoID := c.Param("id")

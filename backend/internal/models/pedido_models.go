@@ -22,8 +22,8 @@ type Participante struct {
 	Nombre   string  `json:"nombre" firestore:"nombre"`
 	Email    string  `json:"email" firestore:"email"`
 	FCMToken *string `json:"fcmToken" firestore:"fcmToken"`
-	// Abono es cuánto ya pagó este participante (registrado por el organizador).
-	Abono float64 `json:"abono" firestore:"abono"`
+	Abono    float64 `json:"abono" firestore:"abono"`
+	Listo    bool    `json:"listo" firestore:"listo"`
 }
 
 // Carta represents a Yu-Gi-Oh card in a participant's order.

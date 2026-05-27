@@ -188,6 +188,16 @@
     }
   }
 
+  async function handleToggleListo() {
+    const yo = participantes.find(p => p.uid === authStore.user?.uid)
+    if (!yo) return
+    try {
+        await pedidosApi.actualizarListo(id, !yo.listo)
+    } catch (e: any) {
+        actionError = e.message
+    }
+  }
+
   async function handleMarcarEntregado() {
     actionError = ''
     try {
@@ -402,7 +412,22 @@
               {@const cartasDeP = cartasParticipantes[p.uid] || []}
               {@const subtotalP = cartasDeP.reduce((s, c) => s + c.subtotal, 0)}
               {@const isExpanded = expandedParticipants[p.uid] ?? false}
+              <div class="flex items-center gap-2 shrink-0 text-right ml-2">
+                  <!-- Indicador visible para todos -->
+                  <span class="badge badge-xs {p.listo ? 'badge-success' : 'badge-ghost'}">
+                      {p.listo ? '✓ Listo' : 'Pendiente'}
+                  </span>
 
+                  <!-- Botón solo para el propio participante -->
+                  {#if p.uid === authStore.user?.uid}
+                      <button
+                          class="btn btn-xs {p.listo ? 'btn-ghost' : 'btn-success'}"
+                          onclick={handleToggleListo}
+                      >
+                          {p.listo ? 'Desmarcar' : 'Marcar listo'}
+                      </button>
+                  {/if}
+              </div>
               <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
                 <button
                   class="flex items-center justify-between w-full px-3 sm:px-4 py-3 hover:bg-base-200 transition-colors text-left"
@@ -658,7 +683,7 @@
 
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
-        <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
+        <mod.default pedidoId={id} {participantes} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
       {/await}
     {/if}
 

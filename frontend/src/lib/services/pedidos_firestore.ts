@@ -46,7 +46,8 @@ export function suscribirseAParticipantes(
         nombre: data.nombre,
         email: data.email,
         fcmToken: data.fcmToken,
-        abono: data.abono ?? 0
+        abono: data.abono ?? 0,
+        listo: data.listo ?? false
       }
     })
     callback(participantes)

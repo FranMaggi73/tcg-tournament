@@ -63,4 +63,9 @@ export const pedidosApi = {
       method: 'PATCH',
       body: JSON.stringify({ abono })
     }),
+  actualizarListo: (id: string, listo: boolean) =>
+    apiRequest(`/pedidos/${id}/participantes/listo`, {
+        method: 'PATCH',
+        body: JSON.stringify({ listo })
+    }),
 }

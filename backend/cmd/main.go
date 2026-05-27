@@ -114,6 +114,7 @@ func main() {
 		authGroup.DELETE("/pedidos/:id/salir", ph.SalirDePedido)
 		authGroup.PATCH("/pedidos/:id/reabrir", ph.ReabrirPedido)
 		authGroup.PATCH("/pedidos/:id/participantes/:uid/abono", ph.ActualizarAbono)
+		authGroup.PATCH("/pedidos/:id/participantes/listo", ph.ActualizarListo)
 	}
 
 	// Graceful Shutdown Setup

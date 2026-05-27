@@ -280,3 +280,12 @@ func (r *PedidosRepository) ActualizarAbono(ctx context.Context, pedidoID, uid s
 		})
 	return err
 }
+
+func (r *PedidosRepository) ActualizarListo(ctx context.Context, pedidoID, uid string, listo bool) error {
+	_, err := r.client.Collection("pedidos").Doc(pedidoID).
+		Collection("participantes").Doc(uid).
+		Update(ctx, []firestore.Update{
+			{Path: "listo", Value: listo},
+		})
+	return err
+}

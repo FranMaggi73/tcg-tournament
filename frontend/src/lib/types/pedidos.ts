@@ -12,12 +12,12 @@ export interface Pedido {
 }
 
 export interface Participante {
-  uid: string
-  nombre: string
-  email: string
-  fcmToken: string | null
-  /** Cuánto ya abonó este participante (registrado por el organizador). */
-  abono: number
+    uid: string
+    nombre: string
+    email: string
+    fcmToken: string | null
+    abono: number
+    listo: boolean
 }
 
 export interface Carta {
