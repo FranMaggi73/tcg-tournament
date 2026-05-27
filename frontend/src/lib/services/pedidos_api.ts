@@ -42,6 +42,10 @@ export const pedidosApi = {
   cerrarPedido: (id: string, costoEnvio: number) =>
     apiRequest(`/pedidos/${id}/cerrar`, { method: 'PATCH', body: JSON.stringify({ costoEnvio }) }),
 
+  /** Reabre un pedido cerrado. Solo funciona desde estado "cerrado". */
+  reabrirPedido: (id: string) =>
+    apiRequest(`/pedidos/${id}/reabrir`, { method: 'PATCH' }),
+
   actualizarTracking: (id: string, tracking: string, courier: string) =>
     apiRequest(`/pedidos/${id}/tracking`, { method: 'PATCH', body: JSON.stringify({ tracking, courier }) }),
 
@@ -53,4 +57,10 @@ export const pedidosApi = {
 
   salirDePedido: (id: string) =>
     apiRequest(`/pedidos/${id}/salir`, { method: 'DELETE' }),
+
+  actualizarAbono: (id: string, uid: string, abono: number) =>
+    apiRequest(`/pedidos/${id}/participantes/${uid}/abono`, {
+      method: 'PATCH',
+      body: JSON.stringify({ abono })
+    }),
 }

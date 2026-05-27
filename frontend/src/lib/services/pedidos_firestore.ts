@@ -22,6 +22,8 @@ export function suscribirseANotificacionesPedido(
         subtotalCartas: data.subtotalCartas,
         costoEnvioPropio: data.costoEnvioPropio,
         total: data.total,
+        abono: data.abono ?? 0,
+        restante: data.restante ?? 0,
         leida: data.leida,
         creadaEn: data.creadaEn?.toDate?.() ?? new Date()
       }
@@ -43,7 +45,8 @@ export function suscribirseAParticipantes(
         uid: docSnap.id,
         nombre: data.nombre,
         email: data.email,
-        fcmToken: data.fcmToken
+        fcmToken: data.fcmToken,
+        abono: data.abono ?? 0
       }
     })
     callback(participantes)
@@ -68,7 +71,6 @@ export function suscribirseACartasDeParticipante(
         cantidad: data.cantidad,
         precioUnitario: data.precioUnitario,
         subtotal: data.subtotal,
-        // Default to 'Sin especificar' for cards saved before this field existed
         rareza: data.rareza || 'Sin especificar'
       }
     })

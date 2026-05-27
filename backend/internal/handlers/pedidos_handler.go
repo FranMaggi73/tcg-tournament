@@ -289,7 +289,7 @@ func (h *PedidosHandler) EditarCarta(c *gin.Context) {
 	}
 
 	if req.Rareza == "" {
-		req.Rareza = carta.Rareza // keep existing if not provided
+		req.Rareza = carta.Rareza
 	}
 
 	carta.Nombre = req.Nombre
@@ -378,8 +378,7 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 		return
 	}
 
-	// Leer cartas de TODOS los participantes en paralelo para identificar
-	// quiénes no tienen cartas y deben ser removidos antes del cálculo.
+	// Leer cartas de todos los participantes en paralelo.
 	type resultadoCarta struct {
 		uid            string
 		subtotalCartas float64
@@ -418,7 +417,6 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 	wg.Wait()
 
 	// Separar participantes con cartas de los que no tienen.
-	// Los que no tienen cartas son removidos del pedido antes del cálculo.
 	var conCartas []resultadoCarta
 	for _, res := range resultados {
 		if res.err != nil {
@@ -441,13 +439,27 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 	// El costo de envío se divide solo entre quienes tienen cartas.
 	costoEnvioPropio := req.CostoEnvio / float64(len(conCartas))
 
-	// Construir notificaciones de cobro para participantes con cartas (excepto el organizador).
+	// Construir mapa de abonos a partir de la lista de participantes ya cargada.
+	abonoMap := make(map[string]float64, len(participantes))
+	for _, part := range participantes {
+		abonoMap[part.UID] = part.Abono
+	}
+
+	// Construir notificaciones solo para participantes con saldo pendiente.
+	// Si restante <= 0 (ya pagaron todo), no se les notifica.
 	notifs := make(map[string]*models.NotificacionPedido, len(conCartas))
 	for _, res := range conCartas {
 		if res.uid == p.OrganizadorID {
 			continue
 		}
 		total := res.subtotalCartas + costoEnvioPropio
+		abono := abonoMap[res.uid]
+		restante := total - abono
+
+		if restante <= 0 {
+			continue
+		}
+
 		notifs[res.uid] = &models.NotificacionPedido{
 			PedidoID:         p.ID,
 			PedidoNombre:     p.Nombre,
@@ -455,6 +467,8 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 			SubtotalCartas:   res.subtotalCartas,
 			CostoEnvioPropio: costoEnvioPropio,
 			Total:            total,
+			Abono:            abono,
+			Restante:         restante,
 			Leida:            false,
 			CreadaEn:         time.Now(),
 		}
@@ -462,8 +476,6 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 
 	if len(notifs) > 0 {
 		if err := h.repo.EscribirNotificaciones(c.Request.Context(), notifs); err != nil {
-			// No bloqueamos el cierre del pedido si fallan las notificaciones,
-			// pero lo registramos para debugging.
 			log.Printf("CerrarPedido: error escribiendo notificaciones en batch: %v", err)
 		}
 	}
@@ -476,6 +488,81 @@ func (h *PedidosHandler) CerrarPedido(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Pedido closed and notifications sent"})
+}
+
+// ReabrirPedido vuelve un pedido cerrado a estado "abierto". Solo desde "cerrado". (Protected - Organizer Only)
+func (h *PedidosHandler) ReabrirPedido(c *gin.Context) {
+	pedidoID := c.Param("id")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Solo el organizador puede reabrir el pedido"})
+		return
+	}
+	if p.Estado != "cerrado" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Solo se pueden reabrir pedidos en estado 'cerrado'"})
+		return
+	}
+
+	p.Estado = "abierto"
+	p.CostoEnvio = 0
+	if err := h.repo.ActualizarPedido(c.Request.Context(), p); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Pedido reabierto correctamente"})
+}
+
+// ActualizarAbono registra cuánto ya abonó un participante. Solo el organizador. (Protected)
+func (h *PedidosHandler) ActualizarAbono(c *gin.Context) {
+	pedidoID := c.Param("id")
+	participanteUID := c.Param("uid")
+	uid, exists := c.Get("uid")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	uidStr := uid.(string)
+
+	p, err := h.repo.ObtenerPedidoPorID(c.Request.Context(), pedidoID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Pedido not found"})
+		return
+	}
+	if p.OrganizadorID != uidStr {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Solo el organizador puede registrar abonos"})
+		return
+	}
+
+	var req struct {
+		Abono float64 `json:"abono"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Abono < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "El abono no puede ser negativo"})
+		return
+	}
+
+	if err := h.repo.ActualizarAbono(c.Request.Context(), pedidoID, participanteUID, req.Abono); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Abono actualizado"})
 }
 
 // ActualizarTracking updates tracking info and sets estado to "en_camino". (Protected - Organizer Only)
@@ -546,7 +633,6 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 		return
 	}
 
-	// FIX B4: construir el map y usar batch write en lugar del loop de writes individuales.
 	notifs := make(map[string]*models.NotificacionPedido, len(participantes))
 	for _, part := range participantes {
 		if part.UID == p.OrganizadorID {
@@ -576,7 +662,7 @@ func (h *PedidosHandler) MarcarEntregado(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Pedido marked as delivered"})
 }
 
-// EliminarPedido borra un pedido abierto y notifica a todos los participantes. (Protected - Organizer Only)
+// EliminarPedido borra un pedido abierto. (Protected - Organizer Only)
 func (h *PedidosHandler) EliminarPedido(c *gin.Context) {
 	pedidoID := c.Param("id")
 	uid, exists := c.Get("uid")
@@ -610,8 +696,7 @@ func (h *PedidosHandler) EliminarPedido(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Pedido eliminado correctamente"})
 }
 
-// SalirDePedido permite a un participante (no organizador) salirse del pedido
-// mientras está abierto, removiendo todas sus cartas. (Protected)
+// SalirDePedido permite a un participante (no organizador) salirse del pedido. (Protected)
 func (h *PedidosHandler) SalirDePedido(c *gin.Context) {
 	pedidoID := c.Param("id")
 	uid, exists := c.Get("uid")

@@ -187,7 +187,6 @@ func (r *PedidosRepository) EliminarPedido(ctx context.Context, pedidoID string)
 	participantes, err := r.ObtenerParticipantes(ctx, pedidoID)
 	if err == nil {
 		for _, p := range participantes {
-			// Borrar cartas del participante
 			cartasIter := r.client.Collection("pedidos").Doc(pedidoID).
 				Collection("participantes").Doc(p.UID).
 				Collection("cartas").Documents(ctx)
@@ -201,7 +200,6 @@ func (r *PedidosRepository) EliminarPedido(ctx context.Context, pedidoID string)
 				}
 				cartaDoc.Ref.Delete(ctx) //nolint:errcheck
 			}
-			// Borrar participante
 			r.client.Collection("pedidos").Doc(pedidoID). //nolint:errcheck
 									Collection("participantes").Doc(p.UID).Delete(ctx)
 		}
@@ -271,4 +269,14 @@ func (r *PedidosRepository) ObtenerNombreUsuario(ctx context.Context, uid string
 		return email
 	}
 	return "User"
+}
+
+// ActualizarAbono actualiza el monto abonado de un participante (campo "abono").
+func (r *PedidosRepository) ActualizarAbono(ctx context.Context, pedidoID, uid string, abono float64) error {
+	_, err := r.client.Collection("pedidos").Doc(pedidoID).
+		Collection("participantes").Doc(uid).
+		Update(ctx, []firestore.Update{
+			{Path: "abono", Value: abono},
+		})
+	return err
 }

@@ -1,55 +1,66 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
+  import { page } from '$app/stores'
+  import { goto } from '$app/navigation'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
-  import type { Pedido } from '$lib/types/pedidos'
+  import { suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { db } from '$lib/services/firebase'
+  import { getDocs, collection } from 'firebase/firestore'
+  import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
 
-  const MAX_VISIBLE = 6
-
-  let allPedidos = $state<Pedido[]>([])
+  let id = $derived($page.params.id as string)
+  let pedido = $state<Pedido | null>(null)
+  let participantes = $state<Participante[]>([])
+  let misCartas = $state<Carta[]>([])
+  let cartasParticipantes = $state<Record<string, Carta[]>>({})
   let isLoading = $state(true)
   let errorMessage = $state('')
-  let busqueda = $state('')
-  let deletingId = $state<string | null>(null)
+  let actionError = $state('')
+  let isSaliendo = $state(false)
+  let isReabriendo = $state(false)
 
-  // Collapse state — finalizados ocultos por defecto
-  let showMisActivos = $state(true)
-  let showParticipo = $state(true)
-  let showMisFinalizados = $state(false)
-  let showParticipoFinalizados = $state(false)
+  let isCerrarModalOpen = $state(false)
+  let isInvitarModalOpen = $state(false)
+  let tracking = $state('')
+  let courier = $state('')
 
-  let uid = $derived(authStore.user?.uid ?? '')
+  // Track collapse state per participant
+  let expandedParticipants = $state<Record<string, boolean>>({})
+  // Track abono edit state per participant (valor en edición)
+  let abonoEdits = $state<Record<string, string>>({})
+  // Track saving state per participant abono
+  let abonoSaving = $state<Record<string, boolean>>({})
 
-  let filtrados = $derived(
-    busqueda.trim().length < 1
-      ? allPedidos
-      : allPedidos.filter(p =>
-          p.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-          p.vendedor.toLowerCase().includes(busqueda.toLowerCase())
-        )
-  )
+  let unsubscribeParticipantes: (() => void) | null = null
+  let unsubscribeMisCartas: (() => void) | null = null
 
-  let misActivos = $derived(
-    filtrados.filter(p => p.organizadorId === uid && p.estado !== 'entregado')
-  )
-  let misFinalizados = $derived(
-    filtrados.filter(p => p.organizadorId === uid && p.estado === 'entregado')
-  )
-  let participoActivos = $derived(
-    filtrados.filter(p => p.organizadorId !== uid && p.estado !== 'entregado')
-  )
-  let participoFinalizados = $derived(
-    filtrados.filter(p => p.organizadorId !== uid && p.estado === 'entregado')
-  )
+  let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
+  let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-  async function loadPedidos() {
-    isLoading = true
-    errorMessage = ''
+  let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
+    const resumen: ResumenParticipante[] = []
+    if (!pedido || participantes.length === 0) return resumen
+    const numParticipantes = participantes.length
+
+    for (const p of participantes) {
+      const cartas = cartasParticipantes[p.uid] || []
+      const subtotalCartas = cartas.reduce((sum, c) => sum + c.subtotal, 0)
+      const costoEnvioPropio = (pedido.costoEnvio ?? 0) / numParticipantes
+      const total = subtotalCartas + (pedido.estado !== 'abierto' ? costoEnvioPropio : 0)
+      const abono = p.abono ?? 0
+      const restante = Math.max(0, total - abono)
+      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total, abono, restante })
+    }
+
+    return resumen
+  })
+
+  async function loadPedido() {
     try {
-      await waitForAuth()
-      if (!authStore.user) return
-      const result = await pedidosApi.listarPedidos()
-      allPedidos = Array.isArray(result) ? (result as Pedido[]) : []
+      isLoading = true
+      const result = await pedidosApi.obtenerPedido(id) as { pedido: Pedido; participantes: Participante[] }
+      pedido = result.pedido
     } catch (e: any) {
       errorMessage = e.message
     } finally {
@@ -57,308 +68,587 @@
     }
   }
 
-  onMount(loadPedidos)
+  onMount(async () => {
+    await waitForAuth()
+    if (!authStore.user) {
+      goto('/')
+      return
+    }
 
-  async function handleEliminar(pedido: Pedido) {
-    if (!confirm(`¿Eliminar "${pedido.nombre}"? Se borrará para todos los participantes.`)) return
-    deletingId = pedido.id
+    await loadPedido()
+
+    if (pedido) {
+      unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
+        participantes = nuevosParticipantes
+
+        for (const p of nuevosParticipantes) {
+          if (p.uid === authStore.user?.uid) continue
+          if (cartasParticipantes[p.uid] !== undefined) continue
+          getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
+            .then(snap => {
+              cartasParticipantes[p.uid] = snap.docs.map(d => ({ id: d.id, ...d.data() } as Carta))
+            })
+            .catch(() => { cartasParticipantes[p.uid] = [] })
+        }
+      })
+
+      unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
+        misCartas = cartas
+        if (authStore.user?.uid) {
+          cartasParticipantes[authStore.user.uid] = cartas
+        }
+      })
+    }
+  })
+
+  onDestroy(() => {
+    unsubscribeParticipantes?.()
+    unsubscribeMisCartas?.()
+  })
+
+  // ── Cartas ───────────────────────────────────────────────────────────────────
+
+  async function handleAgregarCarta(carta: {
+    nombre: string; imagen: string; cardId: number
+    cantidad: number; precioUnitario: number; subtotal: number; rareza: string
+  }) {
+    actionError = ''
     try {
-      await pedidosApi.eliminarPedido(pedido.id)
-      allPedidos = allPedidos.filter(p => p.id !== pedido.id)
+      await pedidosApi.agregarCarta(id, {
+        nombre: carta.nombre,
+        imagen: carta.imagen,
+        cardId: carta.cardId,
+        cantidad: carta.cantidad,
+        precioUnitario: carta.precioUnitario,
+        rareza: carta.rareza
+      })
     } catch (e: any) {
-      alert(`Error: ${e.message}`)
+      actionError = e.message
+    }
+  }
+
+  async function handleEditarCarta(cartaId: string, cambios: {
+    cantidad: number; precioUnitario: number; rareza: string
+  }) {
+    actionError = ''
+    const carta = misCartas.find(c => c.id === cartaId)
+    if (!carta) return
+    try {
+      await pedidosApi.editarCarta(id, cartaId, {
+        nombre: carta.nombre,
+        imagen: carta.imagen,
+        cardId: carta.cardId,
+        cantidad: cambios.cantidad,
+        precioUnitario: cambios.precioUnitario,
+        rareza: cambios.rareza
+      })
+    } catch (e: any) {
+      actionError = e.message
+      throw e
+    }
+  }
+
+  async function handleEliminarCarta(cartaId: string) {
+    actionError = ''
+    try {
+      await pedidosApi.eliminarCarta(id, cartaId)
+    } catch (e: any) {
+      actionError = e.message
+    }
+  }
+
+  // ── Estado del pedido ─────────────────────────────────────────────────────────
+
+  async function handleActualizarTracking() {
+    actionError = ''
+    try {
+      await pedidosApi.actualizarTracking(id, tracking, courier)
+      tracking = ''
+      courier = ''
+      loadPedido()
+    } catch (e: any) {
+      actionError = e.message
+    }
+  }
+
+  async function handleMarcarEntregado() {
+    actionError = ''
+    try {
+      await pedidosApi.marcarEntregado(id)
+      loadPedido()
+    } catch (e: any) {
+      actionError = e.message
+    }
+  }
+
+  async function handleReabrir() {
+    if (!confirm('¿Reabrir el pedido? Se restablecerá a estado "abierto" y podrán agregarse cartas nuevamente.')) return
+    isReabriendo = true
+    actionError = ''
+    try {
+      await pedidosApi.reabrirPedido(id)
+      loadPedido()
+    } catch (e: any) {
+      actionError = e.message
     } finally {
-      deletingId = null
+      isReabriendo = false
     }
   }
 
-  function estadoBadge(estado: Pedido['estado']): string {
-    const m: Record<Pedido['estado'], string> = {
-      abierto: 'badge-success', cerrado: 'badge-warning',
-      en_camino: 'badge-info', entregado: 'badge-ghost'
+  async function handleSalir() {
+    if (!confirm('¿Seguro que querés salir del pedido? Se eliminarán todas tus cartas cargadas.')) return
+    isSaliendo = true
+    actionError = ''
+    try {
+      await pedidosApi.salirDePedido(id)
+      goto('/pedidos')
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      isSaliendo = false
     }
-    return m[estado] ?? 'badge-ghost'
   }
 
-  function estadoLabel(estado: Pedido['estado']): string {
-    const m: Record<Pedido['estado'], string> = {
-      abierto: 'Abierto', cerrado: 'Cerrado',
-      en_camino: 'En camino', entregado: 'Entregado'
-    }
-    return m[estado] ?? estado
+  function copiarLink() {
+    if (!pedido) return
+    const link = `${window.location.origin}/pedidos/${pedido.inviteCode}/join`
+    navigator.clipboard.writeText(link)
+    alert('¡Link copiado al portapapeles!')
   }
 
-  function estadoIcon(estado: Pedido['estado']): string {
-    const m: Record<Pedido['estado'], string> = {
-      abierto: '📋', cerrado: '🔒', en_camino: '🚚', entregado: '✅'
+  // ── Abonos ────────────────────────────────────────────────────────────────────
+
+  function initAbonoEdit(uid: string, currentAbono: number) {
+    if (abonoEdits[uid] === undefined) {
+      abonoEdits[uid] = currentAbono.toString()
     }
-    return m[estado] ?? '📦'
+  }
+
+  async function handleGuardarAbono(uid: string) {
+    const valor = parseFloat(abonoEdits[uid] ?? '0')
+    if (isNaN(valor) || valor < 0) return
+    abonoSaving[uid] = true
+    actionError = ''
+    try {
+      await pedidosApi.actualizarAbono(id, uid, valor)
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      abonoSaving[uid] = false
+    }
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────────
+
+  function toggleParticipant(uid: string) {
+    expandedParticipants[uid] = !expandedParticipants[uid]
   }
 </script>
 
-<div class="p-6 lg:p-8 max-w-6xl mx-auto">
-
-  <!-- Header -->
-  <header class="flex flex-col sm:flex-row sm:items-center gap-4 mb-8">
-    <div class="flex-1">
-      <h1 class="text-3xl font-bold text-primary">Pedidos</h1>
-      <p class="text-base-content/60 text-sm mt-0.5">Pedidos grupales de cartas Yu-Gi-Oh</p>
-    </div>
-    <a href="/pedidos/nuevo" class="btn btn-primary shrink-0">
-      <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-        <path fill-rule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 010 2h-3v3a1 1 0 01-2 0v-3H6a1 1 0 010-2h3V6a1 1 0 011-1z" clip-rule="evenodd" />
-      </svg>
-      Nuevo Pedido
-    </a>
-  </header>
-
-  <!-- Search -->
-  <div class="mb-8">
-    <div class="relative max-w-md">
-      <svg xmlns="http://www.w3.org/2000/svg" class="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-base-content/40 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-      </svg>
-      <input
-        type="text"
-        bind:value={busqueda}
-        placeholder="Buscar por nombre o vendedor..."
-        class="input input-bordered w-full pl-10 pr-9"
-      />
-      {#if busqueda}
-        <button
-          class="absolute right-3 top-1/2 -translate-y-1/2 text-base-content/40 hover:text-base-content transition-colors"
-          onclick={() => busqueda = ''}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      {/if}
-    </div>
-  </div>
-
-  {#if errorMessage}
-    <div class="alert alert-error mb-6"><span>{errorMessage}</span></div>
-  {/if}
-
+<div class="p-4 sm:p-8 max-w-5xl mx-auto">
   {#if isLoading}
-    <div class="flex justify-center py-24">
+    <div class="flex justify-center py-20">
       <span class="loading loading-ring loading-lg text-primary"></span>
     </div>
-  {:else}
-    <div class="space-y-6">
-
-      <!-- ── Mis Pedidos Activos ───────────────────────────── -->
-      <section>
-        <!-- Section header / toggle -->
-        <button
-          class="flex items-center gap-2 mb-3 w-full text-left group"
-          onclick={() => showMisActivos = !showMisActivos}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
-            style="transform: rotate({showMisActivos ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
-            fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-          >
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-          </svg>
-          <h2 class="text-lg font-bold text-primary group-hover:opacity-80 transition-opacity">Mis Pedidos</h2>
-          {#if misActivos.length > 0}
-            <span class="badge badge-ghost badge-sm">{misActivos.length}</span>
-          {/if}
-        </button>
-
-        {#if showMisActivos}
-          {#if misActivos.length === 0}
-            <div class="flex flex-col items-center justify-center py-10 text-center bg-base-200 rounded-xl border border-base-300">
-              <p class="text-base-content/50 text-sm">No tenés pedidos activos.</p>
-              <a href="/pedidos/nuevo" class="btn btn-sm btn-outline btn-primary mt-3">Crear tu primer pedido</a>
-            </div>
-          {:else}
-            <div class="overflow-y-auto" style="max-height: {misActivos.length > MAX_VISIBLE ? '480px' : 'none'}">
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                {#each misActivos as p (p.id)}
-                  <div class="card bg-base-200 border border-base-300 hover:border-primary transition-colors group">
-                    <div class="card-body p-4 gap-3">
-                      <div class="flex items-start justify-between gap-2">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-primary transition-colors">{p.nombre}</h3>
-                        </div>
-                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                      </div>
-                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                      <div class="flex gap-2 mt-1">
-                        <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs flex-1">Ver Pedido</a>
-                        {#if p.estado === 'abierto'}
-                          <button
-                            class="btn btn-error btn-xs btn-outline"
-                            disabled={deletingId === p.id}
-                            onclick={() => handleEliminar(p)}
-                            title="Eliminar pedido"
-                          >
-                            {#if deletingId === p.id}
-                              <span class="loading loading-spinner loading-xs"></span>
-                            {:else}
-                              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                              </svg>
-                            {/if}
-                          </button>
-                        {/if}
-                      </div>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-            {#if misActivos.length > MAX_VISIBLE}
-              <p class="text-xs text-base-content/40 mt-2 text-center">Scrolleá para ver los {misActivos.length} pedidos</p>
-            {/if}
-          {/if}
-        {/if}
-      </section>
-
-      <!-- ── Pedidos en los que Participo (Activos) ────────── -->
-      <section>
-        <button
-          class="flex items-center gap-2 mb-3 w-full text-left group"
-          onclick={() => showParticipo = !showParticipo}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
-            style="transform: rotate({showParticipo ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
-            fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-          >
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-          </svg>
-          <h2 class="text-lg font-bold text-accent group-hover:opacity-80 transition-opacity">Pedidos en los que Participo</h2>
-          {#if participoActivos.length > 0}
-            <span class="badge badge-ghost badge-sm">{participoActivos.length}</span>
-          {/if}
-        </button>
-
-        {#if showParticipo}
-          {#if participoActivos.length === 0}
-            <div class="flex flex-col items-center justify-center py-10 text-center bg-base-200 rounded-xl border border-base-300">
-              <p class="text-base-content/50 text-sm">No participás en ningún pedido activo.</p>
-              <p class="text-xs text-base-content/40 mt-1">Usá un link de invitación para unirte.</p>
-            </div>
-          {:else}
-            <div class="overflow-y-auto" style="max-height: {participoActivos.length > MAX_VISIBLE ? '480px' : 'none'}">
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                {#each participoActivos as p (p.id)}
-                  <div class="card bg-base-200 border border-base-300 hover:border-accent transition-colors group">
-                    <div class="card-body p-4 gap-3">
-                      <div class="flex items-start justify-between gap-2">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-accent transition-colors">{p.nombre}</h3>
-                        </div>
-                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                      </div>
-                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                      <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-            {#if participoActivos.length > MAX_VISIBLE}
-              <p class="text-xs text-base-content/40 mt-2 text-center">Scrolleá para ver los {participoActivos.length} pedidos</p>
-            {/if}
-          {/if}
-        {/if}
-      </section>
-
-      <!-- ── Mis Pedidos Finalizados ───────────────────────── -->
-      {#if misFinalizados.length > 0}
-        <section>
-          <button
-            class="flex items-center gap-2 mb-3 w-full text-left group"
-            onclick={() => showMisFinalizados = !showMisFinalizados}
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
-              style="transform: rotate({showMisFinalizados ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
-              fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-            </svg>
-            <h2 class="text-lg font-bold text-base-content/50 group-hover:opacity-80 transition-opacity">Mis Pedidos Finalizados</h2>
-            <span class="badge badge-ghost badge-sm">{misFinalizados.length}</span>
-          </button>
-
-          {#if showMisFinalizados}
-            <div class="overflow-y-auto" style="max-height: {misFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                {#each misFinalizados as p (p.id)}
-                  <div class="card bg-base-200 border border-base-300 hover:border-primary transition-colors group opacity-60 hover:opacity-100">
-                    <div class="card-body p-4 gap-3">
-                      <div class="flex items-start justify-between gap-2">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-primary transition-colors">{p.nombre}</h3>
-                        </div>
-                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                      </div>
-                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                      <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </section>
-      {/if}
-
-      <!-- ── Pedidos en los que Participé (Finalizados) ─────── -->
-      {#if participoFinalizados.length > 0}
-        <section>
-          <button
-            class="flex items-center gap-2 mb-3 w-full text-left group"
-            onclick={() => showParticipoFinalizados = !showParticipoFinalizados}
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-4 w-4 text-base-content/40 group-hover:text-base-content transition-all shrink-0"
-              style="transform: rotate({showParticipoFinalizados ? '90deg' : '0deg'}); transition: transform 0.18s ease, color 0.12s"
-              fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-            </svg>
-            <h2 class="text-lg font-bold text-base-content/50 group-hover:opacity-80 transition-opacity">Pedidos Finalizados en los que Participé</h2>
-            <span class="badge badge-ghost badge-sm">{participoFinalizados.length}</span>
-          </button>
-
-          {#if showParticipoFinalizados}
-            <div class="overflow-y-auto" style="max-height: {participoFinalizados.length > MAX_VISIBLE ? '480px' : 'none'}">
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-1 pr-1">
-                {#each participoFinalizados as p (p.id)}
-                  <div class="card bg-base-200 border border-base-300 hover:border-accent transition-colors group opacity-60 hover:opacity-100">
-                    <div class="card-body p-4 gap-3">
-                      <div class="flex items-start justify-between gap-2">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <span class="text-base shrink-0">{estadoIcon(p.estado)}</span>
-                          <h3 class="font-bold text-sm leading-tight truncate group-hover:text-accent transition-colors">{p.nombre}</h3>
-                        </div>
-                        <span class="badge {estadoBadge(p.estado)} badge-sm shrink-0">{estadoLabel(p.estado)}</span>
-                      </div>
-                      <p class="text-xs text-base-content/50 truncate"><span class="font-medium">Vendedor:</span> {p.vendedor}</p>
-                      <a href="/pedidos/{p.id}" class="btn btn-outline btn-xs w-full mt-1">Ver Pedido</a>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </section>
-      {/if}
-
+  {:else if errorMessage}
+    <div class="alert alert-error">
+      <span>{errorMessage}</span>
     </div>
+  {:else if pedido}
+    <header class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-6">
+      <div>
+        <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
+        <h1 class="text-2xl sm:text-3xl font-bold text-primary">{pedido.nombre}</h1>
+        <p class="text-base-content/60">Vendedor: {pedido.vendedor}</p>
+      </div>
+      <div class="flex flex-row flex-wrap items-center gap-2">
+        {#if pedido.estado === 'abierto' && !esOrganizador && participantes.some(p => p.uid === authStore.user?.uid)}
+          <button
+            class="btn btn-error btn-outline btn-xs gap-1"
+            onclick={handleSalir}
+            disabled={isSaliendo}
+          >
+            {#if isSaliendo}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+              Salir del pedido
+            {/if}
+          </button>
+        {/if}
+
+        <!-- Reabrir solo desde estado cerrado -->
+        {#if pedido.estado === 'cerrado' && esOrganizador}
+          <button
+            class="btn btn-outline btn-sm gap-1"
+            onclick={handleReabrir}
+            disabled={isReabriendo}
+          >
+            {#if isReabriendo}
+              <span class="loading loading-spinner loading-xs"></span>
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              Reabrir Pedido
+            {/if}
+          </button>
+        {/if}
+
+        <div class="badge badge-md {
+          pedido.estado === 'abierto' ? 'badge-success' :
+          pedido.estado === 'cerrado' ? 'badge-warning' :
+          pedido.estado === 'en_camino' ? 'badge-info' : 'badge-ghost'
+        }">
+          {pedido.estado}
+        </div>
+      </div>
+    </header>
+
+    {#if actionError}
+      <div class="alert alert-error mb-4 py-2 text-sm">
+        <span>{actionError}</span>
+      </div>
+    {/if}
+
+    <!-- ── ESTADO: ABIERTO ──────────────────────────────────────────────────── -->
+    {#if pedido.estado === 'abierto'}
+      {#if esOrganizador}
+        <div class="flex gap-2 mb-6 flex-wrap">
+          <button class="btn btn-outline btn-sm flex-1 sm:flex-none" onclick={copiarLink}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            Copiar Link
+          </button>
+          <button class="btn btn-primary btn-sm flex-1 sm:flex-none" onclick={() => isInvitarModalOpen = true}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            Invitar Amigos
+          </button>
+          <button class="btn btn-warning btn-sm flex-1 sm:flex-none" onclick={() => isCerrarModalOpen = true}>
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+            Cerrar Pedido
+          </button>
+        </div>
+      {/if}
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <!-- Mis cartas -->
+        <section>
+          <div class="flex justify-between items-center mb-4">
+            <h2 class="text-xl font-bold text-primary">Mis Cartas</h2>
+            <div class="text-right">
+              <span class="text-xs opacity-60">{misCartas.length} carta{misCartas.length !== 1 ? 's' : ''}</span>
+              <p class="font-bold text-primary">${totalPropiCartas.toFixed(2)}</p>
+            </div>
+          </div>
+
+          {#await import('$lib/components/pedidos/BuscadorCartas.svelte') then mod}
+            <mod.default onSeleccionar={handleAgregarCarta} />
+          {/await}
+
+          <div class="divider my-4"></div>
+
+          {#if misCartas.length === 0}
+            <p class="text-center opacity-50 italic text-sm py-4">Aún no agregaste cartas.</p>
+          {:else}
+            <div class="space-y-2">
+              {#each misCartas as carta (carta.id)}
+                {#await import('$lib/components/pedidos/CartaItem.svelte') then mod}
+                  <mod.default
+                    {carta}
+                    puedeEditar={true}
+                    onEliminar={() => handleEliminarCarta(carta.id)}
+                    onGuardar={(cambios) => handleEditarCarta(carta.id, cambios)}
+                  />
+                {/await}
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Participantes -->
+        <section>
+          <h2 class="text-xl font-bold text-primary mb-4">
+            Participantes ({participantes.length})
+          </h2>
+
+          <div class="space-y-2">
+            {#each participantes as p (p.uid)}
+              {@const esMio = p.uid === authStore.user?.uid}
+              {@const cartasDeP = cartasParticipantes[p.uid] || []}
+              {@const subtotalP = cartasDeP.reduce((s, c) => s + c.subtotal, 0)}
+              {@const isExpanded = expandedParticipants[p.uid] ?? false}
+
+              <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
+                <button
+                  class="flex items-center justify-between w-full px-3 sm:px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                  onclick={() => toggleParticipant(p.uid)}
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      class="h-4 w-4 shrink-0 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                      fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                    >
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                    </svg>
+                    <span class="font-medium text-sm truncate">
+                      {p.nombre}
+                      {#if esMio}<span class="badge badge-primary badge-xs ml-1">Yo</span>{/if}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0 text-right ml-2">
+                    <span class="text-xs opacity-50 hidden sm:inline">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+                    <span class="font-bold text-primary text-sm">${subtotalP.toFixed(2)}</span>
+                  </div>
+                </button>
+
+                <!-- Abono (solo organizador, solo cuando hay cartas) -->
+                {#if esOrganizador && !esMio && cartasDeP.length > 0}
+                  <div class="px-3 sm:px-4 pb-2 pt-0 flex items-center gap-2 border-t border-base-100">
+                    <span class="text-xs text-base-content/50 shrink-0">Abonó:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      class="input input-xs input-bordered w-24"
+                      value={p.abono ?? 0}
+                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value; initAbonoEdit(p.uid, p.abono ?? 0) }}
+                      onfocus={() => initAbonoEdit(p.uid, p.abono ?? 0)}
+                    />
+                    <span class="text-xs text-base-content/50">/ ${subtotalP.toFixed(2)}</span>
+                    <button
+                      class="btn btn-xs btn-primary ml-auto"
+                      onclick={() => handleGuardarAbono(p.uid)}
+                      disabled={abonoSaving[p.uid]}
+                    >
+                      {#if abonoSaving[p.uid]}
+                        <span class="loading loading-spinner loading-xs"></span>
+                      {:else}
+                        Guardar
+                      {/if}
+                    </button>
+                  </div>
+                {/if}
+
+                {#if isExpanded}
+                  <div class="border-t border-base-100 px-3 sm:px-4 py-3 space-y-2">
+                    {#if cartasDeP.length === 0}
+                      <p class="text-xs opacity-50 italic text-center py-2">Sin cartas cargadas.</p>
+                    {:else}
+                      {#each cartasDeP as carta (carta.id)}
+                        <div class="flex items-center gap-3 py-2 border-b border-base-100 last:border-0">
+                          <img src={carta.imagen} alt={carta.nombre} class="w-8 h-11 object-cover rounded shadow shrink-0" />
+                          <div class="flex-1 min-w-0">
+                            <p class="text-xs font-medium truncate">{carta.nombre}</p>
+                            <div class="flex items-center gap-1 mt-0.5 flex-wrap">
+                              <span class="text-xs opacity-50">{carta.cantidad} x ${carta.precioUnitario.toFixed(2)}</span>
+                              {#if carta.rareza && carta.rareza !== 'Sin especificar'}
+                                <span class="badge badge-xs badge-ghost">{carta.rareza}</span>
+                              {/if}
+                            </div>
+                          </div>
+                          <span class="text-xs font-bold text-primary shrink-0">${carta.subtotal.toFixed(2)}</span>
+                        </div>
+                      {/each}
+                      <div class="flex justify-between pt-2 text-xs font-bold">
+                        <span>Total cartas:</span>
+                        <span class="text-primary">${subtotalP.toFixed(2)}</span>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+
+            {#if participantes.length === 0}
+              <p class="opacity-50 italic text-sm text-center py-4">No hay participantes aún.</p>
+            {/if}
+          </div>
+        </section>
+      </div>
+
+    <!-- ── ESTADO: CERRADO / EN CAMINO / ENTREGADO ──────────────────────────── -->
+    {:else}
+      <section class="mb-6 sm:mb-8">
+        <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
+
+        {#if esOrganizador && !pedido.tracking}
+          <div class="card bg-base-300 mb-6 border border-base-300">
+            <div class="card-body py-4 px-3 sm:px-6">
+              <h3 class="font-bold mb-3">Cargar Tracking</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <input type="text" bind:value={tracking} placeholder="Número de tracking" class="input input-bordered w-full" />
+                <select bind:value={courier} class="select select-bordered w-full">
+                  <option value="">Seleccionar courier</option>
+                  <option>Andreani</option>
+                  <option>Correo Argentino</option>
+                  <option>OCA</option>
+                  <option>Otro</option>
+                </select>
+              </div>
+              <button class="btn btn-primary btn-sm mt-3 w-full sm:w-fit" onclick={handleActualizarTracking}>
+                Guardar Tracking
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        {#if pedido.tracking}
+          <div class="alert alert-info mb-4">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10l2-2m0 0h10m-10 0l2 2m8-2h2" />
+            </svg>
+            <span class="text-sm"><strong>{pedido.courier}</strong> · Tracking: <code class="font-mono break-all">{pedido.tracking}</code></span>
+          </div>
+        {/if}
+
+        {#if esOrganizador && pedido.estado !== 'entregado'}
+          <button class="btn btn-success w-full sm:w-auto mb-6" onclick={handleMarcarEntregado}>
+            ✓ Marcar como Entregado
+          </button>
+        {/if}
+
+        <!-- Tabla resumen con abono y restante -->
+        <div class="-mx-4 sm:mx-0 overflow-x-auto rounded-none sm:rounded-lg border-y sm:border border-base-300 mb-6">
+          <table class="table table-zebra w-full">
+            <thead>
+              <tr>
+                <th>Participante</th>
+                <th class="text-right">Cartas</th>
+                <th class="text-right">Envío</th>
+                <th class="text-right">Total</th>
+                <th class="text-right">Abonado</th>
+                <th class="text-right font-bold">Restante</th>
+                {#if esOrganizador && pedido.estado !== 'entregado'}
+                  <th></th>
+                {/if}
+              </tr>
+            </thead>
+            <tbody>
+              {#each resumenParticipantes as resumen (resumen.uid)}
+                <tr class="{resumen.restante === 0 ? 'opacity-60' : ''}">
+                  <td class="max-w-[100px] sm:max-w-none">
+                    <span class="block truncate">{resumen.nombre}</span>
+                    {#if resumen.uid === authStore.user?.uid}
+                      <span class="badge badge-primary badge-xs">Yo</span>
+                    {/if}
+                    {#if resumen.restante === 0}
+                      <span class="badge badge-success badge-xs ml-1">✓ Pagado</span>
+                    {/if}
+                  </td>
+                  <td class="text-right">${resumen.subtotalCartas.toFixed(2)}</td>
+                  <td class="text-right">${resumen.costoEnvioPropio.toFixed(2)}</td>
+                  <td class="text-right">${resumen.total.toFixed(2)}</td>
+                  <td class="text-right text-success">${resumen.abono.toFixed(2)}</td>
+                  <td class="text-right font-bold {resumen.restante > 0 ? 'text-error' : 'text-success'}">
+                    ${resumen.restante.toFixed(2)}
+                  </td>
+                  {#if esOrganizador && pedido.estado !== 'entregado'}
+                    <td class="text-right">
+                      <!-- Input abono inline -->
+                      <div class="flex items-center gap-1 justify-end">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          class="input input-xs input-bordered w-20 text-right"
+                          value={resumen.abono}
+                          oninput={(e) => { abonoEdits[resumen.uid] = (e.target as HTMLInputElement).value }}
+                        />
+                        <button
+                          class="btn btn-xs btn-outline"
+                          onclick={() => handleGuardarAbono(resumen.uid)}
+                          disabled={abonoSaving[resumen.uid]}
+                          title="Guardar abono"
+                        >
+                          {#if abonoSaving[resumen.uid]}
+                            <span class="loading loading-spinner loading-xs"></span>
+                          {:else}
+                            ✓
+                          {/if}
+                        </button>
+                      </div>
+                    </td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Detalle por participante (collapsable) -->
+        <div class="space-y-2">
+          <h3 class="font-bold text-base-content/70 mb-3 text-sm uppercase tracking-wide">Detalle de cartas</h3>
+          {#each participantes as p (p.uid)}
+            {@const cartasDeP = cartasParticipantes[p.uid] || []}
+            {@const isExpanded = expandedParticipants[p.uid] ?? false}
+
+            <div class="bg-base-300 rounded-lg border border-base-300 overflow-hidden">
+              <button
+                class="flex items-center justify-between w-full px-3 sm:px-4 py-3 hover:bg-base-200 transition-colors text-left"
+                onclick={() => toggleParticipant(p.uid)}
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    class="h-4 w-4 shrink-0 text-base-content/40 transition-transform {isExpanded ? 'rotate-90' : ''}"
+                    fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  <span class="font-medium text-sm truncate">{p.nombre}</span>
+                </div>
+                <span class="text-xs opacity-50 shrink-0 ml-2">{cartasDeP.length} carta{cartasDeP.length !== 1 ? 's' : ''}</span>
+              </button>
+
+              {#if isExpanded}
+                <div class="border-t border-base-100 px-3 sm:px-4 py-3 space-y-2">
+                  {#if cartasDeP.length === 0}
+                    <p class="text-xs opacity-50 italic text-center py-2">Sin cartas.</p>
+                  {:else}
+                    {#each cartasDeP as carta (carta.id)}
+                      <div class="flex items-center gap-3 py-2 border-b border-base-100 last:border-0">
+                        <img src={carta.imagen} alt={carta.nombre} class="w-8 h-11 object-cover rounded shadow shrink-0" />
+                        <div class="flex-1 min-w-0">
+                          <p class="text-xs font-medium truncate">{carta.nombre}</p>
+                          <div class="flex items-center gap-1 mt-0.5 flex-wrap">
+                            <span class="text-xs opacity-50">{carta.cantidad} x ${carta.precioUnitario.toFixed(2)}</span>
+                            {#if carta.rareza && carta.rareza !== 'Sin especificar'}
+                              <span class="badge badge-xs badge-ghost">{carta.rareza}</span>
+                            {/if}
+                          </div>
+                        </div>
+                        <span class="text-xs font-bold text-primary shrink-0">${carta.subtotal.toFixed(2)}</span>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if isCerrarModalOpen}
+      {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
+        <mod.default pedidoId={id} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
+      {/await}
+    {/if}
+
+    {#if isInvitarModalOpen && pedido}
+      {#await import('$lib/components/pedidos/InvitarAmigosModal.svelte') then mod}
+        <mod.default {pedido} onClose={() => isInvitarModalOpen = false} />
+      {/await}
+    {/if}
   {/if}
 </div>

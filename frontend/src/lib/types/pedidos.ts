@@ -16,6 +16,8 @@ export interface Participante {
   nombre: string
   email: string
   fcmToken: string | null
+  /** Cuánto ya abonó este participante (registrado por el organizador). */
+  abono: number
 }
 
 export interface Carta {
@@ -39,6 +41,10 @@ export interface NotificacionPedido {
   subtotalCartas?: number
   costoEnvioPropio?: number
   total?: number
+  /** Monto ya abonado al momento del cierre. */
+  abono?: number
+  /** Saldo restante a pagar (total - abono). */
+  restante?: number
   leida: boolean
   creadaEn: Date
 }
@@ -49,6 +55,10 @@ export interface ResumenParticipante {
   subtotalCartas: number
   costoEnvioPropio: number
   total: number
+  /** Cuánto ya abonó. */
+  abono: number
+  /** Saldo pendiente (total - abono, mínimo 0). */
+  restante: number
 }
 
 // Yu-Gi-Oh card rarities

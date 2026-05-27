@@ -615,7 +615,6 @@
                           <button class="btn btn-xs btn-primary" onclick={() => handleJoinPedido(noti)}>Unirse</button>
                         </div>
                       </div>
-
                     {:else if noti.tipo === 'cobro'}
                       <div class="p-4 bg-base-300 rounded-lg">
                         <div class="flex justify-between items-start mb-3">
@@ -634,13 +633,22 @@
                             <span class="opacity-60">Envío</span>
                             <span>${noti.costoEnvioPropio?.toFixed(2) ?? '0.00'}</span>
                           </div>
+                          <div class="flex justify-between border-t border-base-300 pt-1.5">
+                            <span class="opacity-60">Total</span>
+                            <span>${noti.total?.toFixed(2) ?? '0.00'}</span>
+                          </div>
+                          {#if (noti.abono ?? 0) > 0}
+                            <div class="flex justify-between text-success">
+                              <span>Ya abonado</span>
+                              <span>- ${noti.abono?.toFixed(2)}</span>
+                            </div>
+                          {/if}
                           <div class="flex justify-between font-bold border-t border-base-300 pt-1.5">
-                            <span>Total</span>
-                            <span class="text-primary">${noti.total?.toFixed(2) ?? '0.00'}</span>
+                            <span>Resta pagar</span>
+                            <span class="text-error">${noti.restante?.toFixed(2) ?? noti.total?.toFixed(2) ?? '0.00'}</span>
                           </div>
                         </div>
                       </div>
-
                     {:else if noti.tipo === 'llegada'}
                       <div class="flex items-center justify-between p-4 bg-success/10 border border-success/30 rounded-lg">
                         <div>
