@@ -23,7 +23,7 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 ## Modelo de datos
 
 ### Torneos
-- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra y `clock` si la ronda usa el reloj. **No** lleva el código de invitación.
+- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra, `reopened` (la última ronda a la que se volvió atrás) y `clock` si la ronda usa el reloj. **No** lleva el código de invitación.
 - `clock` (adentro del torneo): `roundId, left, startedAt, pausedAt`. Falta `left` (milisegundos) menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora. Las dos horas las pone el servidor. Vale solo si `roundId` es la ronda en curso. Los torneos sin reloj no lo llevan.
 - `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión que abra el torneo. Buscar en todos los torneos a la vez solo devuelve los propios.
 - `tournaments/{id}/registrations/{uid}`: `uid, email, code, createdAt`. Solo lo ven el juez y esa persona.
@@ -45,6 +45,8 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - Cerrar varias partidas pendientes juntas solo se puede al avanzar o finalizar, como doble derrota 0–0 y si el servidor comprueba que el reloj de esa ronda llegó a cero (`cierraPorTiempo`).
 - **Jugador**: se anota una vez, con el código y sin puntos. Después solo carga el resultado de su partida.
 - Carga cualquiera de los dos con cuenta, en la ronda en curso y mientras no se cumpla el tiempo según el servidor; en pausa o sin reloj también. Entra enseguida, hasta 6 veces cada uno por partida: sin tope, alguien podría cambiarlo sin parar y trabar al juez.
+- Al volver atrás a una ronda que ya estaba cerrada carga solo el juez (`reopened` es la ronda en curso). Si le arranca de nuevo el reloj, los jugadores vuelven a poder hasta que llegue a cero; en pausa también. Volver atrás con una app anterior no deja la marca: ahí los jugadores todavía pueden.
+- Quien se retira puede cargar la partida que ya está jugando, a propósito: esa partida sigue contando. En las rondas siguientes no tiene partida.
 - **Lo del juez es final**: lo que carga, corrige o confirma no lo pisa un jugador. Si el juez juega, carga como juez.
 - Si los dos jugadores cargaron distinto, vale lo último y queda marcado hasta que coincidan o decida el juez. Se puede avanzar igual, pero se avisa antes.
 - Un jugador no escribe puntos ni mueve `pending` sin su partida en el mismo envío. Cuando un jugador cierra la ronda, la tabla la rehace el celular del juez (`refreshStandings`); si no está, al entrar o al armar la ronda siguiente.
@@ -63,9 +65,9 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 
 ## Reloj de la ronda (`frontend/src/lib/torneo/reloj.ts`)
 - Es opcional. Sugiere 50 minutos, lo que dice el reglamento (KDE-US Tournament Policy 2.5, «Time Limits»). A un duelo no es oficial: sugiere 15.
-- **Al llegar a cero, las partidas de la ronda sin resultado son doble derrota**, en los dos formatos. Al mejor de 3 es lo que dice el reglamento («End of Match Procedures»); a un duelo lo decidió el dueño. Se deduce del reloj, sin escribir nada: todos lo ven y dejan de figurar como pendientes. El juez las cambia con los toques de siempre. Si suma tiempo o reinicia, vuelven a pendientes.
+- **Al llegar a cero, las partidas de la ronda sin resultado son doble derrota**, en los dos formatos. Al mejor de 3 es lo que dice el reglamento («End of Match Procedures»); a un duelo lo decidió el dueño. Se deduce del reloj, sin escribir nada (una lectura por persona, para confirmarlo): todos lo ven y dejan de figurar como pendientes. El juez las cambia con los toques de siempre. Si suma tiempo o reinicia, vuelven a pendientes.
 - Se guardan (0–0, sin ganador) recién al armar la ronda siguiente o finalizar, en el mismo envío y después de que el juez confirme cuáles son. Lo que otro dispositivo cargó en el medio queda. Guardadas, se corrigen como cualquiera.
-- Sin reloj, en pausa, sin señal o sin la hora del servidor, no se da el tiempo por cumplido ni se guarda nada.
+- Sin reloj, en pausa, sin señal o sin la hora del servidor, no se da el tiempo por cumplido ni se guarda nada. Al llegar a cero, y cada vez que el celular despierta con el reloj en cero, primero se confirman con el servidor la hora y el reloj.
 - Se escribe solo al tocar un botón, nunca por segundo. Al armar otra ronda, volver atrás o finalizar se borra en el mismo paso.
 
 ## Sistema suizo (`frontend/src/lib/torneo/suizo.ts`)

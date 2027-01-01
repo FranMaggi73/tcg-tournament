@@ -4,8 +4,11 @@ import type { TorneoEnVivo } from './torneoEnVivo.svelte';
 
 /** Lo que tarda en llegar la tabla cuando la rehace el mismo juez al cargar: con esto no se hace dos veces. */
 const ESPERA = 1500;
-/** Después de la primera vez en la ronda se espera más: cada una lee el torneo entero. */
-const ESPERA_OTRA = 10_000;
+/**
+ * Después de la primera vez en la ronda se espera más, y cada cambio vuelve a empezar la cuenta: rehacerla lee el torneo
+ * entero y todos reciben las fichas que cambian. Así varios cambios seguidos cuestan uno solo.
+ */
+const ESPERA_OTRA = 20_000;
 const REINTENTO = 15_000;
 
 /**

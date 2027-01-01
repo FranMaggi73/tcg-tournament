@@ -313,6 +313,80 @@ describe('el tiempo lo cuenta el servidor', () => {
 	});
 });
 
+describe('volver atrás a una ronda cerrada', () => {
+	/** r2 en curso y r1 cerrada, con m1 cargada por ana. El juez vuelve a r1, con la app nueva o con una anterior. */
+	async function volver(extra: object, quien = 'juez', torneo: object = {}) {
+		const db = base(quien);
+		const b = writeBatch(db);
+		b.update(doc(db, T), { currentRound: 2, currentRoundId: 'r1', status: 'playing', ...extra, ...torneo });
+		b.delete(doc(db, T, 'rounds/r2'));
+		return b.commit();
+	}
+	beforeEach(async () => {
+		await cargar('ana', 2, 0);
+		await cargar('eva', 2, 0, { m: 'm2' });
+		await sinReglas(async (db) => {
+			await setDoc(doc(db, T, 'rounds/r2'), { id: 'r2', tournamentId: 't', roundNumber: 3, status: 'playing', createdAt: new Date(), pending: 0, version: 0 });
+			await updateDoc(doc(db, T), { currentRound: 3, currentRoundId: 'r2' });
+		});
+	});
+	const nadiePuede = async () => {
+		for (const [quien, m] of [['ana', 'm1'], ['leo', 'm1'], ['eva', 'm2']]) for (const [a, b] of [[0, 2], [2, 1], [1, 1], [2, 0]]) await no(cargar(quien, a, b, { m }));
+	};
+	it('carga solo el juez, y ningún jugador la abre', async () => {
+		await si(volver({ reopened: 'r1' }));
+		await nadiePuede();
+		for (const quien of ['ana', 'leo', 'ajeno', null]) for (const reopened of [deleteField(), '', 'r0', null]) {
+			await no(updateDoc(doc(base(quien), T), { reopened }));
+			const db = base(quien);
+			const b = writeBatch(db);
+			const marcador = { player1Score: 0, player2Score: 2, winnerId: 'leo' };
+			b.update(doc(db, T), { reopened });
+			b.update(doc(db, R1, 'matches/m1'), { ...marcador, status: 'completed', loadedBy: 'player2', report2: { ...marcador, times: 1 } });
+			b.update(doc(db, R1), { version: 4, lastMatch: 'm1' });
+			await no(b.commit());
+		}
+		for (const quien of ['ana', 'leo']) await no(updateDoc(doc(base(quien), T), { clock: { roundId: 'r1', left: 50 * MIN, startedAt: serverTimestamp(), pausedAt: null } }));
+		await si(juez(0, 2));
+	});
+	it('con el reloj de nuevo se puede hasta el cero, y al sacarlo ya no', async () => {
+		await volver({ reopened: 'r1' });
+		await si(updateDoc(doc(base('juez'), T), { clock: { roundId: 'r1', left: 10 * MIN, startedAt: serverTimestamp(), pausedAt: null } }));
+		await si(cargar('leo', 0, 2));
+		await reloj({ pausedAt: new Date() });
+		await si(cargar('ana', 2, 1));
+		await reloj(CUMPLIDO);
+		await nadiePuede();
+		await reloj({ roundId: 'r2' });
+		await nadiePuede();
+		await si(updateDoc(doc(base('juez'), T), { clock: deleteField() }));
+		await nadiePuede();
+	});
+	it('la marca es solo la ronda a la que se vuelve, y solo al volver', async () => {
+		for (const reopened of ['r2', 'r0', '', null, 5, 'x', { a: 1 }]) await no(volver({ reopened }));
+		for (const quien of ['ana', 'ajeno']) await no(volver({ reopened: 'r1' }, quien));
+		await no(updateDoc(doc(base('juez'), T), { reopened: 'r2' }));
+		await no(updateDoc(doc(base('juez'), T), { reopened: 'r2', clock: { roundId: 'r2', left: MIN, startedAt: serverTimestamp(), pausedAt: null } }));
+		await no(updateDoc(doc(base('juez'), T), { status: 'completed', reopened: 'r2' }));
+		await si(volver({ reopened: 'r1' }));
+		for (const reopened of [deleteField(), 'r0']) await no(updateDoc(doc(base('juez'), T), { reopened }));
+	});
+	it('la marca de una ronda anterior no traba la siguiente', async () => {
+		await volver({ reopened: 'r1' });
+		const db = base('juez');
+		const b = writeBatch(db);
+		b.update(doc(db, T), { currentRound: 3, currentRoundId: 'r3', totalRounds: 3 });
+		b.set(doc(db, T, 'rounds/r3'), { id: 'r3', tournamentId: 't', roundNumber: 3, status: 'playing', createdAt: serverTimestamp(), pending: 1, version: 0 });
+		b.set(doc(db, T, 'rounds/r3/matches/m1'), partida('m1', 'r3', 'ana', 'leo'));
+		await si(b.commit());
+		await si(cargar('ana', 2, 0, { ronda: 'r3' }));
+	});
+	it('una app anterior vuelve atrás igual, sin dejar la marca', async () => {
+		await si(volver({}));
+		await si(cargar('leo', 0, 2));
+	});
+});
+
 it('lo que se guarda no agrega datos que antes no se veían', async () => {
 	await cargar('ana', 2, 0);
 	expect(Object.keys(await leer(`${R1}/matches/m1`)).sort()).toEqual(['id', 'loadedBy', 'player1Id', 'player1Score', 'player2Id', 'player2Score', 'report1', 'roundId', 'status', 'winnerId']);

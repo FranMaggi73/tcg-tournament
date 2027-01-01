@@ -179,7 +179,8 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - Los nombres no se cortan con puntos suspensivos: dos personas parecidas tienen que poder distinguirse. Una doble derrota lo dice con palabras, porque un «1–1» solo parece un empate.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
 - El jugador carga con los mismos toques y las mismas protecciones, arriba, en `Cruce.svelte`, y ve sus duelos primero. Va por una transacción: sin señal avisa y no queda nada en cola.
-- Debajo de cada resultado dice quién lo cargó: «cargó» en el nombre, «juez» o «ambos» en el marcador. «No coinciden» le da al juez un botón por cada versión. Los de antes y los que cerró el tiempo no dicen nada.
+- Debajo de cada resultado dice quién lo cargó: «cargó» en el nombre, «juez» o «ambos» en el marcador. «No coinciden» le da al juez un botón por cada versión, con quién ganó y sus duelos primero. Los de antes y los que cerró el tiempo no dicen nada.
+- Un marcador se escribe siempre con `marcador()`, que no deja que se parta en dos renglones.
 - `vivo.tablaAlDia` en `false` es que a la tabla le faltan resultados de la ronda: lo dice al pie y no se dibujan los recorridos.
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 
@@ -188,6 +189,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - `RelojRonda` se crea al armar la página, como `TorneoEnVivo`. Si el torneo no usa el reloj, no cuenta ni pide nada.
 - **No usar `Date.now()` para saber cuánto falta:** puede estar mal. `horaServidor` toma la hora del encabezado `Date` de Hosting, la confirma cada minuto y la vuelve a pedir al despertar el celular o si le cambian la hora. Una respuesta que quedó en camino con el celular dormido se descarta y se pide otra. Dos celulares difieren como mucho en un segundo, más lo que tarde la red.
 - Sin señal el número sigue, pero dice «sin señal», y no se anuncia el final: el juez pudo cambiarlo. Si hay wifi sin internet tarda más en notarse: hasta 68 segundos, los 60 entre una consulta de la hora y otra más los 8 que se espera la respuesta. En ese rato el celular no se entera de una pausa.
+- **El cero se confirma antes de mostrarse:** `RelojRonda` le pregunta al servidor la hora y el reloj (`leerReloj`, una lectura) y recién si es el mismo que se ve da `terminado`. Dormirse o quedarse sin señal borra esa confirmación. Hace falta porque Firestore puede tardar medio minuto en notar que la conexión se cortó mientras el celular dormía, y el juez pudo haber sumado tiempo. Mientras no se confirma, a los 3 segundos dice «sin señal».
 - `RelojRonda.terminado` es lo único que mira la pantalla para mostrar «Doble derrota por tiempo»: las partidas no se modifican en memoria, así que la tabla y el recorrido siguen saliendo de lo guardado.
 - Para guardar por tiempo se vuelve a preguntar la hora (`ahoraSeguro`), y las reglas lo comprueban con la del servidor.
 - Las órdenes van en una transacción: sin señal fallan y avisan. Con una escritura común quedarían en cola y el reloj cambiaría solo más tarde.

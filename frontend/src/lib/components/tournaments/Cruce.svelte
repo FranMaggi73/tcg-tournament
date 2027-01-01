@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { plural, puesto } from '$lib/textos';
+	import { marcador, plural, puesto } from '$lib/textos';
 	import { outcomeOf } from '$lib/torneo/suizo';
 	import Recorrido from '$lib/components/ui/Recorrido.svelte';
 	import { enPalabras, recorrido } from '$lib/torneo/recorrido';
 	import Demora from '$lib/components/ui/Demora.svelte';
-	import { esDelJuez, noCoinciden, quienCargo, reporteDe, type Lugar } from '$lib/torneo/carga';
+	import { esDelJuez, noCoinciden, quienCargo, reabierta, reporteDe, type Lugar } from '$lib/torneo/carga';
 	import MatchResultEditor from '$lib/components/tournaments/MatchResultEditor.svelte';
 	import type { Match, Player, Report, Tournament } from '$lib/types/firebase';
 
@@ -32,19 +32,19 @@
 	const lugar = $derived<Lugar>(soyElPrimero ? 'player1' : 'player2');
 	const enJuego = $derived(torneo.status === 'playing' && !!partida && !libre);
 	/** Por qué no la puedo cambiar; vacío si puedo. Los torneos de antes no dicen cuál es la ronda en curso. */
-	const trabada = $derived(!partida || esJuez ? '' : esDelJuez(partida) ? 'juez' : porTiempo ? 'tiempo' : torneo.currentRoundId ? '' : 'vieja');
+	const trabada = $derived(!partida || esJuez ? '' : esDelJuez(partida) ? 'juez' : porTiempo ? 'tiempo' : reabierta(torneo) ? 'reabierta' : torneo.currentRoundId ? '' : 'vieja');
 	const nombreRival = $derived(rival?.name ?? 'Jugador');
 
-	const marcadorDe = (r: Report) => `${soyElPrimero ? r.player1Score : r.player2Score}–${soyElPrimero ? r.player2Score : r.player1Score}${r.winnerId ? '' : ' (doble derrota)'}`;
+	const marcadorDe = (r: Report) => `${soyElPrimero ? marcador(r.player1Score, r.player2Score) : marcador(r.player2Score, r.player1Score)}${r.winnerId ? '' : ' (doble derrota)'}`;
 	const texto = $derived.by(() => {
 		if (!partida) return '';
 		if (noCoinciden(partida)) {
 			const [mio, suyo] = [reporteDe(partida, lugar)!, reporteDe(partida, soyElPrimero ? 'player2' : 'player1')!];
-			return `No coinciden: vos cargaste ${marcadorDe(mio)} y ${nombreRival}, ${marcadorDe(suyo)}. ${porTiempo ? 'Lo resuelve el juez.' : 'Pónganse de acuerdo o lo resuelve el juez.'}`;
+			return `No coinciden: vos cargaste ${marcadorDe(mio)} y ${nombreRival}, ${marcadorDe(suyo)}. ${trabada === 'reabierta' ? 'El juez volvió a esta ronda: lo resuelve el juez.' : trabada ? 'Lo resuelve el juez.' : 'Pónganse de acuerdo o lo resuelve el juez.'}`;
 		}
 		const quien = quienCargo(partida);
 		const cargo = quien === 'judge' ? (esJuez ? 'Lo cargaste como juez.' : 'Lo cargó el juez.') : quien === 'both' ? 'Lo cargaron los dos.' : quien === lugar ? 'Lo cargaste vos.' : quien ? `Lo cargó ${nombreRival}.` : '';
-		return [cargo, trabada === 'juez' ? (cargo ? 'Si está mal, avisale.' : 'Si está mal, avisale al juez.') : trabada === 'tiempo' ? 'Terminó el tiempo: lo cambia solo el juez.' : ''].filter(Boolean).join(' ');
+		return [cargo, trabada === 'juez' ? (cargo ? 'Si está mal, avisale.' : 'Si está mal, avisale al juez.') : trabada === 'tiempo' ? 'Terminó el tiempo: lo cambia solo el juez.' : trabada === 'reabierta' ? 'El juez volvió a esta ronda: lo cambia solo el juez.' : ''].filter(Boolean).join(' ');
 	});
 
 	const miRecorrido = $derived(recorrido(yo, cerradas));
@@ -55,8 +55,8 @@
 		const r = outcomeOf(partida);
 		if (!r) return porTiempo ? 'Doble derrota por tiempo con' : '';
 		const [mios, suyos] = soyElPrimero ? [partida.player1Score, partida.player2Score] : [partida.player2Score, partida.player1Score];
-		if (r === 'double_loss') return `Doble derrota ${mios}–${suyos} con`;
-		return `${(r === 'player1') === soyElPrimero ? 'Le ganaste' : 'Perdiste'} ${mios}–${suyos} ${(r === 'player1') === soyElPrimero ? 'a' : 'con'}`;
+		if (r === 'double_loss') return `Doble derrota ${marcador(mios, suyos)} con`;
+		return `${(r === 'player1') === soyElPrimero ? 'Le ganaste' : 'Perdiste'} ${marcador(mios, suyos)} ${(r === 'player1') === soyElPrimero ? 'a' : 'con'}`;
 	});
 </script>
 

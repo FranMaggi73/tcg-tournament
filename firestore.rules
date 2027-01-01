@@ -119,7 +119,9 @@ service cloud.firestore {
         getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound;
     }
     function vuelveRonda(id) {
-      return resource.data.status == 'playing' && cambiaSolo(['status', 'currentRound', 'currentRoundId', 'totalRounds']) &&
+      return resource.data.status == 'playing' && cambiaSolo(['status', 'currentRound', 'currentRoundId', 'totalRounds', 'reopened']) &&
+        // Marca la ronda a la que se vuelve. Las apps anteriores no la mandan.
+        (!('reopened' in cambiados()) || (nuevo().get('reopened', '') == nuevo().currentRoundId && nuevo().currentRoundId != '')) &&
         nuevo().totalRounds is int && nuevo().totalRounds >= 0 && nuevo().totalRounds <= 20 &&
         ((resource.data.currentRound == 0 && nuevo().currentRound == 0 && nuevo().status == 'registration') ||
          (nuevo().currentRound == resource.data.currentRound - 1 &&
@@ -237,9 +239,11 @@ service cloud.firestore {
 
         // ── Resultados que cargan los jugadores ──
         // Solo en la ronda en curso y mientras no se cumpla el tiempo. El juez no pasa por acá: carga como juez.
+        // Si se volvió atrás, la ronda ya estaba cerrada: hace falta que el juez le arranque el reloj de nuevo.
         function jugadoresCargan() {
           let t = torneo(tournamentId);
-          return t.status == 'playing' && t.get('currentRoundId', '') == roundId && !tiempoCumplido(t, roundId);
+          return t.status == 'playing' && t.get('currentRoundId', '') == roundId && !tiempoCumplido(t, roundId) &&
+            (t.get('reopened', '') != roundId || (t.get('clock', null) != null && t.clock.roundId == roundId));
         }
         function esMio(jugadorId) {
           return get(/databases/$(database)/documents/tournaments/$(tournamentId)/players/$(jugadorId)).data.get('uid', '') == request.auth.uid;

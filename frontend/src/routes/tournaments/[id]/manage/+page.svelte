@@ -12,7 +12,7 @@
 	import { mantenerTabla } from '$lib/stores/tablaAlDia.svelte';
 	import { noCoinciden } from '$lib/torneo/carga';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
-	import { plural, textoRonda } from '$lib/textos';
+	import { marcador, plural, textoFinalizar, textoRonda } from '$lib/textos';
 	import { calculateTotalRounds } from '$lib/torneo/suizo';
 	import type { Match, Tournament } from '$lib/types/firebase';
 	import AjustesTorneo from '$lib/components/tournaments/AjustesTorneo.svelte';
@@ -156,7 +156,7 @@
 	/** Lo que el juez tiene que saber antes de cerrar la ronda. `null` si no hay nada. */
 	function paraRevisar(quedan: ReturnType<typeof quedanPorTiempo>) {
 		if (sinAcuerdo.length === 0) return quedan;
-		const distintas = sinAcuerdo.map((c) => `${cruce(c)}, queda ${c.partida.player1Score}–${c.partida.player2Score}`);
+		const distintas = sinAcuerdo.map((c) => `${cruce(c)}, queda ${marcador(c.partida.player1Score, c.partida.player2Score)}`);
 		const texto = 'Los jugadores no coinciden, y queda lo último que cargaron:';
 		if (!quedan) return { texto, lista: distintas };
 		return { texto: 'Hay partidas para revisar:', lista: [...distintas.map((c) => `${c} (no coinciden)`), ...quedan.lista.map((c) => `${c}, doble derrota por tiempo`)] };
@@ -220,7 +220,7 @@
 		const si = await confirmar({
 			titulo: '¿Finalizar el torneo?',
 			lista: revisar?.lista,
-			texto: `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.${revisar ? ` ${revisar.texto}` : ''}`,
+			texto: [quedan ? 'Se suma la última ronda, así que la tabla puede cambiar. Después no se puede corregir nada más.' : textoFinalizar(t.currentRound > 0 ? vivo.partidas : [], vivo.tablaAlDia), revisar?.texto].filter(Boolean).join(' '),
 			boton: 'Finalizar',
 			peligro: true
 		});

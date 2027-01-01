@@ -24,6 +24,8 @@ export interface Tournament {
 	inviteCode?: string;
 	/** Reloj de la ronda, solo si el juez lo arrancó. Leerlo siempre con `relojDe`. */
 	clock?: Clock;
+	/** La última ronda a la que se volvió atrás. Vale si es la ronda en curso: leerlo con `reabierta`. */
+	reopened?: string;
 }
 
 /** Falta `left` menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora si no está en pausa. */

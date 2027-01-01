@@ -18,8 +18,8 @@ import {
 } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, sinConexion, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
-import { cumplido, ordenar, relojDe, type OrdenReloj } from '$lib/torneo/reloj';
-import { esDelJuez, MAX_CARGAS, mismoResultado, quienCargo, reporteDe, type Lugar } from '$lib/torneo/carga';
+import { cumplido, ordenar, relojDe, restante, type OrdenReloj } from '$lib/torneo/reloj';
+import { esDelJuez, MAX_CARGAS, mismoResultado, quienCargo, reabierta, reporteDe, type Lugar } from '$lib/torneo/carga';
 import { horaServidor } from '$lib/services/hora';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
@@ -126,6 +126,8 @@ export interface CierrePorTiempo {
 	/** La hora del servidor. Las reglas la vuelven a comprobar. */
 	ahora: number;
 }
+/** Dos preguntas de la hora pueden diferir en un par de segundos. */
+const JUSTO = 5000;
 const DOBLE_DERROTA = { player1Score: 0, player2Score: 0, winnerId: '', status: 'completed' as const };
 
 /**
@@ -138,7 +140,11 @@ function cerrarPorTiempo(tx: Transaction, id: string, t: Tournament, rounds: Rou
 	const sin = ronda?.matches.filter((m) => m.status !== 'completed') ?? [];
 	if (!cierre || !ronda || sin.length === 0) return () => {};
 	const c = relojDe(t);
-	if (!c || !cumplido(c, cierre.ahora) || sin.some((m) => !cierre.partidas.includes(m.id))) {
+	const otras = sin.some((m) => !cierre.partidas.includes(m.id));
+	if (c && !otras && !c.pausedAt && !cumplido(c, cierre.ahora) && restante(c, cierre.ahora) <= JUSTO) {
+		throw new AvisoError('El tiempo se está cumpliendo justo ahora. Esperá unos segundos y probá de nuevo.');
+	}
+	if (!c || !cumplido(c, cierre.ahora) || otras) {
 		throw new AvisoError('El reloj o las partidas cambiaron mientras confirmabas. Fijate y probá de nuevo.');
 	}
 	ronda.matches = ronda.matches.map((m) => (m.status === 'completed' ? m : { ...m, ...DOBLE_DERROTA }));
@@ -343,6 +349,8 @@ export const tournamentApi = {
 				if (t.currentRound !== fromRound) throw moved;
 				if (t.status !== 'playing') throw new AvisoError('El torneo volvió a la inscripción. Probá de nuevo.');
 				const { rounds, players } = await readAll(tx, id);
+				// Otro dispositivo la armó entre que se leyó el torneo y se leyeron las rondas.
+				if (rounds.some((r) => r.round.roundNumber > fromRound)) throw moved;
 				revisarVistas(t, rounds, vistas);
 				const guardarCierre = cerrarPorTiempo(tx, id, t, rounds, cierre);
 				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
@@ -438,6 +446,7 @@ export const tournamentApi = {
 					t = await readAnyTournament(tx, id);
 					if (t.status !== 'playing' || t.currentRoundId !== roundId) throw new AvisoError('Esta ronda ya cerró. Si hay un error, avisale al juez.');
 					if (tiempoCumplido(t)) throw tarde();
+					if (reabierta(t)) throw new AvisoError('El juez volvió a esta ronda, que ya estaba cerrada: el resultado lo cambia solo el juez.');
 					if (!isValidResult(t.format, outcome, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
 					const { roundRef, matchRef, round, match } = await readMatch(tx, id, roundId, matchId, true);
 					if (esDelJuez(match)) throw new AvisoError('Este resultado lo cargó el juez. Si hay un error, avisale.');
@@ -502,7 +511,8 @@ export const tournamentApi = {
 					currentRoundId: target === 0 ? '' : (kept.at(-1)?.ref.id ?? ''),
 					status: target === 0 ? 'registration' : 'playing',
 					...sinReloj(t),
-					...(target === 0 ? { totalRounds: 0 } : {})
+					// La ronda ya estaba cerrada: los jugadores no la cambian, salvo que el juez arranque el reloj de nuevo.
+					...(target === 0 ? { totalRounds: 0 } : kept.length ? { reopened: kept.at(-1)!.ref.id } : {})
 				});
 				writeStandings(tx, id, players, kept);
 			})

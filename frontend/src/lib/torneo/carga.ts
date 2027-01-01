@@ -2,7 +2,8 @@
  * Quién cargó cada resultado. Lo cargan el juez y los dos jugadores de la partida; lo del juez queda firme. Estas funciones
  * leen lo guardado igual que `esDelJuez` en `firestore.rules`.
  */
-import type { Match, Report } from '../types/firebase.ts';
+import type { Match, Report, Tournament } from '../types/firebase.ts';
+import { relojDe } from './reloj.ts';
 
 type Resultado = Pick<Match, 'status' | 'player1Score' | 'player2Score' | 'winnerId'>;
 type Marcador = Omit<Resultado, 'status'>;
@@ -29,6 +30,12 @@ export function quienCargo(m: Match): Lugar | 'judge' | 'both' | null {
 	const otro = reporteDe(m, m.loadedBy === 'player1' ? 'player2' : 'player1');
 	return otro && mismoMarcador(otro, suyo) ? 'both' : m.loadedBy;
 }
+
+/**
+ * El juez volvió atrás a esta ronda, que ya estaba cerrada: carga solo el juez, salvo que arranque de nuevo el reloj. Con el
+ * reloj puesto valen las reglas de siempre: se puede mientras no llegue a cero.
+ */
+export const reabierta = (t: Pick<Tournament, 'status' | 'currentRoundId' | 'clock' | 'reopened'>) => !!t.currentRoundId && t.reopened === t.currentRoundId && !relojDe(t);
 
 /** Los jugadores ya no lo pueden cambiar. */
 export const esDelJuez = (m: Match) => m.status === 'completed' && [null, 'judge'].includes(quienCargo(m));

@@ -14,6 +14,7 @@ const { tournamentApi: api } = await import('$lib/services/tournament_api');
 const { computeStandings } = await import('$lib/torneo/suizo');
 const { noCoinciden, quienCargo } = await import('$lib/torneo/carga');
 const { tablaAlDia } = await import('$lib/torneo/recorrido');
+const { textoFinalizar } = await import('$lib/textos');
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
 type Outcome = import('$lib/torneo/suizo').Outcome;
@@ -217,7 +218,7 @@ describe('tiempo y señal', () => {
 		expect((await partidas(id))[0].status).toBe('scheduled');
 		await carga(id, m, 'player1', 'player1', 2, 0);
 	});
-	it('volver atrás: la ronda anterior se puede cargar de nuevo, salvo lo del juez', async () => {
+	it('volver atrás: la ronda cerrada la cambia solo el juez, hasta que arranque el reloj', async () => {
 		const id = await crear(4);
 		const [a, b] = await partidas(id);
 		await carga(id, a, 'player1', 'player1', 2, 0);
@@ -226,7 +227,24 @@ describe('tiempo y señal', () => {
 		await expect(carga(id, (await partidas(id, a.roundId)).find((m) => m.id === a.id)!, 'player2', 'player2', 0, 2)).rejects.toThrow('ya cerró');
 		await api.rollbackRound(id, 2);
 		const ahora = await partidas(id);
+		await expect(carga(id, ahora.find((m) => m.id === a.id)!, 'player2', 'player2', 0, 2)).rejects.toThrow('ya estaba cerrada');
+		await api.setClock(id, a.roundId, { que: 'arrancar', ms: 5 * MIN }, Date.now());
 		await carga(id, ahora.find((m) => m.id === a.id)!, 'player2', 'player2', 0, 2);
 		await expect(carga(id, ahora.find((m) => m.id === b.id)!, 'player2', 'player2', 0, 2)).rejects.toThrow('lo cargó el juez');
+		await api.setClock(id, a.roundId, { que: 'reiniciar' }, Date.now());
+		await expect(carga(id, (await partidas(id)).find((m) => m.id === a.id)!, 'player1', 'player1', 2, 1)).rejects.toThrow('ya estaba cerrada');
+		// La ronda nueva no queda trabada por la marca de la anterior.
+		await api.advanceRound(id, 1);
+		await carga(id, (await partidas(id))[0], 'player1', 'player1', 2, 0);
+		await verificar(id);
+	});
+	it('finalizar con lo último cargado por un jugador suma a la tabla, como dice la pregunta', async () => {
+		const id = await crear(4);
+		for (const m of await partidas(id)) await carga(id, m, 'player1', 'player1', 2, 0);
+		const antes = await jugadores(id);
+		expect(textoFinalizar(await partidas(id), tablaAlDia(await torneo(id) as never, antes, await partidas(id)))).toContain('la tabla puede cambiar');
+		await api.completeTournament(id, undefined, await partidas(id));
+		expect(await jugadores(id)).not.toEqual(antes);
+		await verificar(id);
 	});
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { esDelJuez, noCoinciden, quienCargo } from '../../src/lib/torneo/carga';
+import { esDelJuez, noCoinciden, quienCargo, reabierta } from '../../src/lib/torneo/carga';
 import { tablaAlDia } from '../../src/lib/torneo/recorrido';
 import type { Match, Player } from '../../src/lib/types/firebase';
 
@@ -21,6 +21,13 @@ describe('quién cargó', () => {
 	])('%s', (_, m, quien, juez, distinto) => {
 		expect([quienCargo(m), esDelJuez(m), noCoinciden(m)]).toEqual([quien, juez, distinto]);
 	});
+});
+
+it('volver atrás deja la ronda solo para el juez, salvo con el reloj puesto', () => {
+	const t = { status: 'playing' as const, currentRoundId: 'r1' };
+	const clock = { roundId: 'r1' } as never;
+	expect([reabierta(t), reabierta({ ...t, reopened: 'r0' }), reabierta({ ...t, reopened: 'r1' }), reabierta({ ...t, reopened: 'r1', clock })]).toEqual([false, false, true, false]);
+	expect(reabierta({ ...t, reopened: 'r1', clock: { roundId: 'r0' } as never })).toBe(true);
 });
 
 describe('tabla al día', () => {

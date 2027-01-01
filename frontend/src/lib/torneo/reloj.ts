@@ -29,6 +29,10 @@ export function restante(c: Clock, ahora: number): number {
 /** El tiempo se cumplió: las partidas de la ronda sin resultado pasan a ser doble derrota. En pausa, nunca. */
 export const cumplido = (c: Clock, ahora: number) => !c.pausedAt && restante(c, ahora) === 0;
 
+/** Dos relojes guardados son el mismo, sin que el juez haya tocado nada entre uno y otro. */
+export const mismoReloj = (a: Clock | null, b: Clock | null) =>
+	!!a && !!b && a.roundId === b.roundId && a.left === b.left && a.startedAt.toMillis() === b.startedAt.toMillis() && a.pausedAt?.toMillis() === b.pausedAt?.toMillis();
+
 export function mostrar(ms: number): string {
 	const s = Math.ceil(ms / 1000);
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;

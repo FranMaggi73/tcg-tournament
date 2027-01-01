@@ -4,6 +4,7 @@
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import { enMesas } from '$lib/stores/torneoEnVivo.svelte';
 	import { isValidResult, outcomeOf, winsNeeded, type Outcome } from '$lib/torneo/suizo';
+	import { marcador } from '$lib/textos';
 	import { Toques } from '$lib/toques';
 	import { noCoinciden, type Lugar } from '$lib/torneo/carga';
 	import CargadoPor from '$lib/components/tournaments/CargadoPor.svelte';
@@ -35,7 +36,7 @@
 	}>();
 
 	const alReves = $derived(propia === 'player2');
-	const marcador = (a: number, b: number) => (alReves ? `${b}–${a}` : `${a}–${b}`);
+	const desdeMiLado = (a: number, b: number) => (alReves ? marcador(b, a) : marcador(a, b));
 	const lados = $derived<[Lugar, Lugar]>(alReves ? ['player2', 'player1'] : ['player1', 'player2']);
 	const de = (m: Match, lugar: Lugar) => (lugar === 'player1' ? m.player1Id : m.player2Id);
 
@@ -145,7 +146,7 @@
 			{:else}
 				{#if !propia}<span class="w-4 shrink-0 text-sm tabular-nums {yo && (m.player1Id === yo || m.player2Id === yo) ? 'font-semibold text-marca' : 'text-tenue'}"><span class="sr-only">Mesa </span>{mesa}{#if yo && (m.player1Id === yo || m.player2Id === yo)}<span class="sr-only">, la tuya</span>{/if}</span>{/if}
 				{#if guardando[m.id]}
-					<span class="flex h-11 items-center gap-2 text-tenue" role="status"><span class="loading loading-spinner loading-xs"></span>Guardando {marcador(...guardando[m.id]!)}…</span>
+					<span class="flex h-11 items-center gap-2 text-tenue" role="status"><span class="loading loading-spinner loading-xs"></span>Guardando {desdeMiLado(...guardando[m.id]!)}…</span>
 				{:else if abierta && r}
 					<span class="min-w-0 flex-1 py-1 pl-2 leading-tight font-semibold wrap-anywhere" title={r === 'double_loss' ? undefined : nombre(de(m, r))}>{r === 'double_loss' ? 'Doble derrota' : r === propia ? 'Ganaste' : `Ganó ${corto(de(m, r))}`}</span>
 					{#each marcadores(r) as [a, b] (`${a}${b}`)}
@@ -153,7 +154,7 @@
 							data-marcador
 							class="h-11 min-w-13 shrink-0 cursor-pointer rounded-field bg-primary px-1 text-base font-semibold text-primary-content tabular-nums hover:bg-primary/85 active:scale-96"
 							aria-label="Guardar {alReves ? b : a} a {alReves ? a : b}"
-							onclick={(e) => vale(m, e, m.status !== 'completed') && guardar(m, r, [a, b])}>{marcador(a, b)}</button>
+							onclick={(e) => vale(m, e, m.status !== 'completed') && guardar(m, r, [a, b])}>{desdeMiLado(a, b)}</button>
 					{/each}
 					<button class="boton-icono" aria-label="Cancelar" onclick={(e) => vale(m, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>
 				{:else if abierta}
@@ -178,7 +179,7 @@
 					{#if !locked && noCoinciden(m)}
 						<div class="grid basis-full grid-cols-2 gap-1.5 pb-1.5 pl-5.5">
 							{#each [[m.player1Id, m.report1], [m.player2Id, m.report2]] as const as [id, r] (id)}
-								<button class="min-h-11 min-w-0 cursor-pointer rounded-field bg-suave px-2 py-1 text-sm leading-tight wrap-anywhere text-marca hover:bg-suave-2 active:bg-suave-2" onclick={(e) => vale(m, e) && guardar(m, outcomeOf({ ...m, ...r })!, [r.player1Score, r.player2Score])}>Vale lo de {corto(id)}: <span class="font-semibold whitespace-nowrap">{r.player1Score}–{r.player2Score}</span>{#if !r.winnerId}{' '}doble derrota{/if}</button>
+								<button class="min-h-11 min-w-0 cursor-pointer rounded-field bg-suave px-2 py-1 text-sm leading-tight wrap-anywhere text-marca hover:bg-suave-2 active:bg-suave-2" title="Lo que cargó {nombre(id)}" onclick={(e) => vale(m, e) && guardar(m, outcomeOf({ ...m, ...r })!, [r.player1Score, r.player2Score])}>{r.winnerId ? `Ganó ${corto(r.winnerId)}` : 'Doble derrota'} <span class="font-semibold whitespace-nowrap">{r.winnerId === m.player2Id ? marcador(r.player2Score, r.player1Score) : marcador(r.player1Score, r.player2Score)}</span></button>
 							{/each}
 						</div>
 					{/if}
