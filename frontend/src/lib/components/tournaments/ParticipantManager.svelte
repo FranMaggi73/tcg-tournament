@@ -43,10 +43,13 @@
 	async function handleAddGuest() {
 		if (!guestName.trim() || isAddingGuest) return;
 		isAddingGuest = true;
+		// Se vacía ya, así se puede escribir el siguiente mientras este se guarda.
+		const name = guestName;
+		guestName = '';
 		try {
-			await tournamentApi.addGuest(tournament.id, guestName);
-			guestName = '';
+			await tournamentApi.addGuest(tournament.id, name);
 		} catch (e: any) {
+			guestName ||= name;
 			alert(`Error: ${e.message}`);
 		} finally {
 			isAddingGuest = false;

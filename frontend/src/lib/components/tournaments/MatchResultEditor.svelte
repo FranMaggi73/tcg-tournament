@@ -34,8 +34,8 @@
 		return playerNames[playerId] || playerId.substring(0, 8) + '...';
 	}
 
-	// Initialize scores
-	$effect(() => {
+	// Antes de dibujar: cada partida nueva necesita sus scores para mostrarse.
+	$effect.pre(() => {
 		matches.forEach((m: Match) => {
 			// Lo ya guardado sigue a Firestore, por si se cargó desde otra pestaña.
 			if (!untrack(() => scores[m.id]) || (m.status === 'completed' && !editing[m.id])) {

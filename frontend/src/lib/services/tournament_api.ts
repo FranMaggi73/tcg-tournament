@@ -223,7 +223,7 @@ export const tournamentApi = {
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,
-					totalRounds: t.totalRounds || Math.max(calculateTotalRounds(players.length), fromRound + 1)
+					totalRounds: t.totalRounds || Math.max(calculateTotalRounds(fromRound === 0 ? active.length : players.length), fromRound + 1)
 				});
 				tx.set(roundRef, {
 					id: roundRef.id,
