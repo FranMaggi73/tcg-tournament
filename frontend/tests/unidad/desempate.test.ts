@@ -24,5 +24,5 @@ it('saca el código de lo que se pegue', () => {
 
 it('después de ingresar solo se vuelve a una página propia', () => {
 	expect(destinoSeguro('/unirse/abcd2345')).toBe('/unirse/abcd2345');
-	for (const ruta of [null, '', 'https://otro.com', '//otro.com', '/\\otro.com', 'javascript:alert(1)']) expect(destinoSeguro(ruta)).toBe('/');
+	for (const ruta of [null, '', 'https://otro.com', '//otro.com', '/\\otro.com', 'javascript:alert(1)', '/\t/sitio', '/\n/sitio', '/\r/sitio', '\t//sitio', '/\t\\sitio']) expect(destinoSeguro(ruta)).toBe('/');
 });

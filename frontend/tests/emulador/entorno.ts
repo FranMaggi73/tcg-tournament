@@ -40,6 +40,13 @@ export function como(uid: string) {
 	sesion.auth.currentUser = { uid, email: email(uid), displayName: `Nombre ${uid}` };
 }
 
+/** La misma persona en un celular que no tiene nada guardado. */
+export function comoNuevo(uid: string): Firestore {
+	abiertas.delete(uid);
+	como(uid);
+	return base(uid);
+}
+
 /** Prepara o lee datos sin pasar por las reglas. */
 export async function sinReglas<T>(hacer: (db: Firestore) => Promise<T>): Promise<T> {
 	let resultado!: T;

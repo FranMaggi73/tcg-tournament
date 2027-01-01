@@ -4,8 +4,9 @@
 	import { page } from '$app/state';
 	import { avisar, mensajeDe } from '$lib/avisos.svelte';
 	import { miNombre } from '$lib/services/anotarse';
-	import { tournamentApi, type FoundTournament } from '$lib/services/tournament_api';
+	import { InscripcionCerrada, tournamentApi, type FoundTournament } from '$lib/services/tournament_api';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { descartarInvitacion } from '$lib/stores/notifications.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
 	import Vacio from '$lib/components/ui/Vacio.svelte';
 
@@ -36,10 +37,13 @@
 		try {
 			await tournamentApi.enroll(encontrado, nombre);
 			olvidarMisTorneos();
+			descartarInvitacion(encontrado.tournamentId);
 			avisar('Listo, ya estás en el torneo.');
 			await ver(encontrado.tournamentId);
 		} catch (e) {
-			error = mensajeDe(e);
+			// Cerró mientras la pantalla estaba abierta: se ofrece seguirlo.
+			if (e instanceof InscripcionCerrada) encontrado = e.torneo;
+			else error = mensajeDe(e);
 		} finally {
 			anotando = false;
 		}
@@ -62,7 +66,7 @@
 		</div>
 	{:else if encontrado}
 		<Vacio principal titulo="La inscripción ya cerró">
-			<p>{encontrado.name} ya empezó. Podés seguirlo igual.</p>
+			<p>{encontrado.name} {encontrado.ended ? 'ya terminó. Podés ver cómo salió.' : 'ya empezó. Podés seguirlo igual.'}</p>
 			<button class="btn btn-primary" onclick={() => encontrado && ver(encontrado.tournamentId)}>Ver el torneo</button>
 		</Vacio>
 	{:else if error}

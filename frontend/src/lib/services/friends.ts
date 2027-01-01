@@ -1,13 +1,18 @@
 import { db } from '$lib/services/firebase';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
-import { AvisoError, accion, usuarioActual } from '$lib/services/acciones';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, type QuerySnapshot } from 'firebase/firestore';
+import { AvisoError, accion, sinConexion, usuarioActual } from '$lib/services/acciones';
 import type { Friendship } from '$lib/types/firebase';
 
 const DIA = 24 * 60 * 60 * 1000;
 const friendships = () => collection(db, 'friendships');
 
+const search = (...filters: [keyof Friendship, string][]) => getDocs(query(friendships(), ...filters.map(([field, value]) => where(field, '==', value))));
+
 async function find(...filters: [keyof Friendship, string][]): Promise<Friendship[]> {
-	const snap = await getDocs(query(friendships(), ...filters.map(([field, value]) => where(field, '==', value))));
+	return asFriendships(await search(...filters));
+}
+
+function asFriendships(snap: QuerySnapshot): Friendship[] {
 	return snap.docs.map((d) => {
 		const data = d.data();
 		return {
@@ -66,10 +71,12 @@ export const friendshipApi = {
 		accion(async () => {
 			const { uid } = usuarioActual();
 			const lists = await Promise.all([
-				find(['user1Id', uid], ['status', 'accepted']),
-				find(['user2Id', uid], ['status', 'accepted'])
+				search(['user1Id', uid], ['status', 'accepted']),
+				search(['user2Id', uid], ['status', 'accepted'])
 			]);
-			return lists.flat();
+			// Sin señal y sin nada guardado no se sabe si tiene amigos.
+			if (lists.every((l) => l.empty) && lists.some((l) => l.metadata.fromCache)) throw sinConexion();
+			return lists.flatMap(asFriendships);
 		}),
 
 	getPendingRequests: () =>

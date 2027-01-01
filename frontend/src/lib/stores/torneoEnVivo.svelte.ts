@@ -1,5 +1,5 @@
 import { currentRoundId, followMatches, subscribeToPlayers, subscribeToTournament } from '$lib/services/tournament';
-import { actualizarEnLista } from './misTorneos.svelte';
+import { actualizarEnLista, actualizarMiPuesto } from './misTorneos.svelte';
 import type { Match, Player, Tournament } from '$lib/types/firebase';
 
 /**
@@ -8,7 +8,7 @@ import type { Match, Player, Tournament } from '$lib/types/firebase';
  */
 export class TorneoEnVivo {
 	torneo = $state<Tournament | null>(null);
-	/** `null` mientras se leen. */
+	/** `null` mientras se leen, o si no hay señal y no están guardados en el celular. */
 	jugadores = $state<Player[] | null>(null);
 	partidas = $state<Match[] | null>(null);
 	estado = $state<'cargando' | 'listo' | 'no-existe' | 'error'>('cargando');
@@ -33,7 +33,11 @@ export class TorneoEnVivo {
 	abrir() {
 		this.cerrar();
 		this.estado = this.torneo ? 'listo' : 'cargando';
-		this.#cortar = [subscribeToTournament(this.id, (t) => this.#recibir(t), this.#fallo), subscribeToPlayers(this.id, (p) => (this.jugadores = p), this.#fallo)];
+		const recibirJugadores = (p: Player[]) => {
+			this.jugadores = p;
+			actualizarMiPuesto(this.id, p);
+		};
+		this.#cortar = [subscribeToTournament(this.id, (t) => this.#recibir(t), this.#fallo), subscribeToPlayers(this.id, recibirJugadores, this.#fallo)];
 	}
 
 	cerrar() {

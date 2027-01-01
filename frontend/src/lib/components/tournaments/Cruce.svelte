@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { plural, puesto } from '$lib/textos';
 	import { outcomeOf } from '$lib/torneo/suizo';
+	import Demora from '$lib/components/ui/Demora.svelte';
 	import type { Match, Player, Tournament } from '$lib/types/firebase';
 
 	// La mesa vista desde tu silla: el rival enfrente, vos abajo.
@@ -8,7 +9,7 @@
 		torneo: Tournament;
 		yo: Player;
 		jugadores: Player[];
-		/** Mi partida de esta ronda; `undefined` si no juego y `null` mientras se lee. */
+		/** Mi partida de esta ronda; `undefined` si no juego y `null` mientras se lee o si no hay señal. */
 		partida: Match | undefined | null;
 		mesa: number | null;
 	}>();
@@ -46,7 +47,7 @@
 			<p class="mt-1 text-tenue">Cuando el juez arme la ronda 1, acá vas a ver contra quién jugás. No hace falta recargar.</p>
 		</div>
 	{:else if partida === null}
-		<div class="px-5 pt-5 pb-3"><p class="text-tenue">Ronda {torneo.currentRound}</p><p class="titulo mt-1 text-4xl text-tenue">Buscando tu partida…</p></div>
+		<div class="px-5 pt-5 pb-3"><p class="text-tenue">Ronda {torneo.currentRound}</p><p class="titulo mt-1 text-4xl text-tenue">Buscando tu partida…</p><Demora /></div>
 	{:else if !partida}
 		<div class="px-5 pt-5 pb-3">
 			<p class="titulo text-3xl">No jugás esta ronda</p>

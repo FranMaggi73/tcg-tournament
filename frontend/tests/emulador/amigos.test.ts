@@ -7,7 +7,7 @@ vi.mock('$lib/stores/auth.svelte', () => ({ authStore: { get user() { return ses
 const { friendshipApi } = await import('$lib/services/friends');
 const { notificationService } = await import('$lib/services/notifications');
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { invitationCountStore, refreshInvitationCount, resetInvitationCount } = await import('$lib/stores/notifications.svelte');
+const { descartarInvitacion, invitationCountStore, refreshInvitationCount, resetInvitationCount } = await import('$lib/stores/notifications.svelte');
 type Tournament = import('$lib/types/firebase').Tournament;
 
 beforeAll(async () => {
@@ -70,13 +70,20 @@ it('responder una invitación la saca en el momento y baja el contador; si falla
 	expect((await getDoc(doc(base('ana'), 'tournaments', ids.acepta, 'players', 'ana'))).exists()).toBe(true);
 	expect(await quedan()).toEqual(['Cerrado', 'Copa', 'Rechaza']);
 
+	// Quien ya se había anotado con el código no ve un error: la invitación se va, aunque el torneo haya empezado.
+	await sinReglas((db) => setDoc(doc(db, 'tournaments', de(ids.acepta).tournamentId), { status: 'playing' }, { merge: true }));
+	const copa = todas.find((n) => n.tournamentName === 'Copa')!;
+	await notificationService.acceptInvite(copa, 'Ana');
+	await notificationService.acceptInvite(de(ids.acepta), 'Ana');
+	expect(await quedan()).toEqual(['Cerrado', 'Rechaza']);
+
 	await notificationService.rejectInvite(de(ids.rechaza).id);
 	expect((await getDoc(doc(base('juez'), 'tournaments', ids.rechaza, 'players', 'ana'))).exists()).toBe(false);
-	expect(await quedan()).toEqual(['Cerrado', 'Copa']);
+	expect(await quedan()).toEqual(['Cerrado']);
 
 	// Aunque se haya leído hace un instante, con la lista de la página el contador baja.
 	await refreshInvitationCount({ notifications: await notificationService.getNotifications('ana'), pendingRequestsCount: 0 });
-	expect(invitationCountStore.count).toBe(2);
+	expect(invitationCountStore.count).toBe(1);
 });
 
 it('un rechazo de amistad se respeta', async () => {
@@ -127,7 +134,7 @@ it('al cambiar de cuenta no queda el contador de la anterior', async () => {
 	como('ana');
 	resetInvitationCount();
 	await refreshInvitationCount();
-	expect(invitationCountStore.count).toBe(2);
+	expect(invitationCountStore.count).toBe(1);
 
 	como('mia');
 	resetInvitationCount();
@@ -142,4 +149,14 @@ it('al cambiar de cuenta no queda el contador de la anterior', async () => {
 	como('mia');
 	await lectura;
 	expect(invitationCountStore.count).toBe(0);
+
+	// Al anotarse con el link o el código, la invitación se descarta con lo ya leído.
+	como('ana');
+	resetInvitationCount();
+	await refreshInvitationCount();
+	await descartarInvitacion('otro-torneo');
+	expect(invitationCountStore.count).toBe(1);
+	await descartarInvitacion(invitationCountStore.invites[0].tournamentId);
+	expect(invitationCountStore).toMatchObject({ count: 0, invites: [] });
+	expect(await notificationService.getNotifications('ana')).toEqual([]);
 });

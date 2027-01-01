@@ -61,6 +61,12 @@
 		}
 	}
 
+	/** Empieza sin nada marcado: pudo quedar algo elegido de antes de que otro dispositivo cargara el resultado. */
+	function corregir(m: Match) {
+		elegido[m.id] = undefined;
+		corrigiendo[m.id] = true;
+	}
+
 	function cancelar(m: Match) {
 		elegido[m.id] = undefined;
 		corrigiendo[m.id] = false;
@@ -102,7 +108,7 @@
 					{:else if cargada}
 						<span class="flex items-center text-sm">
 							{#if final === 'double_loss'}<span class="text-error">Doble derrota</span>{/if}
-							{#if !locked}<button class="btn btn-ghost -mr-2 font-normal" aria-label="Corregir mesa {mesa}" onclick={() => (corrigiendo[m.id] = true)}>Corregir</button>{/if}
+							{#if !locked}<button class="btn btn-ghost -mr-2 font-normal" aria-label="Corregir mesa {mesa}" onclick={() => corregir(m)}>Corregir</button>{/if}
 						</span>
 					{/if}
 				</div>

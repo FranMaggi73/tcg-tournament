@@ -6,7 +6,7 @@
 	import { notificationService } from '$lib/services/notifications';
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import { cargarMisTorneos, misTorneos, olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
-	import { invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
+	import { descartarInvitacion, invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 	import { leerCodigo, plural } from '$lib/textos';
 	import type { Notification } from '$lib/types/firebase';
 	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
@@ -48,6 +48,7 @@
 			if (t.open && !t.alreadyIn) {
 				await tournamentApi.enroll(t, await miNombre());
 				olvidarMisTorneos();
+				descartarInvitacion(t.tournamentId);
 				avisar('Listo, ya estás en el torneo.');
 			} else {
 				avisar(t.alreadyIn ? 'Ya estabas en este torneo.' : 'La inscripción ya cerró, pero podés seguirlo.');

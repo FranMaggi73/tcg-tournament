@@ -24,5 +24,5 @@ export function leerCodigo(texto: string): string {
 	return (enLink ? enLink[1] : texto.trim()).toLowerCase();
 }
 
-/** Solo se vuelve a una página propia después de ingresar. */
-export const destinoSeguro = (ruta: string | null) => (ruta && /^\/(?![/\\])/.test(ruta) ? ruta : '/');
+/** Solo se vuelve a una página propia después de ingresar. Sin espacios: el navegador saca tabulaciones y saltos de línea, y «/⇥/sitio» pasa a ser «//sitio». */
+export const destinoSeguro = (ruta: string | null) => (ruta && /^\/(?![/\\])\S*$/.test(ruta) ? ruta : '/');

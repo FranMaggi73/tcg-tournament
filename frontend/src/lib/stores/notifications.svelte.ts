@@ -101,6 +101,15 @@ export async function refreshInvitationCount(opts?: RefreshOptions) {
 	}
 }
 
+/** Al anotarse con el link o el código, la invitación a ese torneo ya no hace falta. Usa lo ya leído. */
+export async function descartarInvitacion(tournamentId: string) {
+	const invitacion = invitationCountStore.invites.find((n) => n.tournamentId === tournamentId);
+	if (!invitacion) return;
+	invitationCountStore.invites = invitationCountStore.invites.filter((n) => n !== invitacion);
+	if (!invitacion.read) invitationCountStore.count--;
+	await notificationService.discardInvite(invitacion);
+}
+
 export function startInvitationCountObserver() {
 	if (unsubscribe) return;
 

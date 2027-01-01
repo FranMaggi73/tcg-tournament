@@ -14,7 +14,7 @@ import {
 	type DocumentReference,
 	type Transaction
 } from 'firebase/firestore';
-import { AvisoError, accion, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
+import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
@@ -82,8 +82,17 @@ export interface FoundTournament {
 	name: string;
 	/** Se puede anotar gente. */
 	open: boolean;
+	/** Ya terminó: los puestos son los finales. */
+	ended: boolean;
 	/** Ya estoy anotado. Solo se mira si la inscripción está abierta. */
 	alreadyIn: boolean;
+}
+
+/** Se quiso anotar con la inscripción cerrada. Lleva el torneo para poder ofrecer seguirlo. */
+export class InscripcionCerrada extends AvisoError {
+	constructor(readonly torneo: FoundTournament) {
+		super('La inscripción de este torneo ya cerró.');
+	}
 }
 
 async function findByCode(rawCode: string): Promise<FoundTournament> {
@@ -99,11 +108,12 @@ async function findByCode(rawCode: string): Promise<FoundTournament> {
 	const { name, status, deleting } = t.data() as Tournament;
 	const open = status === 'registration' && !deleting;
 	// Con la inscripción cerrada no cambia nada: se ahorra la lectura.
-	const alreadyIn = open && !(await getDocs(query(playersRef(id), where('uid', '==', user.uid)))).empty;
-	return { tournamentId: id, code, name, open, alreadyIn };
+	const alreadyIn = open && !(await leerLista(query(playersRef(id), where('uid', '==', user.uid)))).empty;
+	return { tournamentId: id, code, name, open, ended: status === 'completed', alreadyIn };
 }
 
-async function enroll({ tournamentId: id, code }: FoundTournament, name: string): Promise<{ tournamentId: string }> {
+async function enroll(found: FoundTournament, name: string): Promise<{ tournamentId: string }> {
+	const { tournamentId: id, code } = found;
 	const user = usuarioActual();
 	const batch = writeBatch(db);
 	batch.set(doc(playersRef(id), user.uid), newPlayer(user.uid, user.uid, name));
@@ -113,7 +123,15 @@ async function enroll({ tournamentId: id, code }: FoundTournament, name: string)
 		code,
 		createdAt: serverTimestamp()
 	});
-	await batch.commit();
+	try {
+		await batch.commit();
+	} catch (e) {
+		if (codigoDeError(e) !== 'permission-denied') throw e;
+		// Lo más común es que el juez haya empezado mientras la pantalla estaba abierta.
+		const now = await findByCode(code);
+		if (!now.open) throw new InscripcionCerrada(now);
+		throw e;
+	}
 	return { tournamentId: id };
 }
 
@@ -158,7 +176,8 @@ export const tournamentApi = {
 	ensureInviteCode: (t: Tournament) =>
 		accion(async () => {
 			const { uid } = usuarioActual();
-			const snap = await getDocs(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', t.id)));
+			// Sin señal falla: si no, crearía un segundo código.
+			const snap = await leerLista(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', t.id)));
 			if (!snap.empty) return snap.docs[0].id;
 			const save = async (code: string) => {
 				const batch = writeBatch(db);
@@ -177,7 +196,7 @@ export const tournamentApi = {
 	joinByCode: (rawCode: string, name: string) =>
 		accion(async () => {
 			const found = await findByCode(rawCode);
-			if (!found.open) throw new AvisoError('La inscripción de este torneo ya cerró.');
+			if (!found.open) throw new InscripcionCerrada(found);
 			if (found.alreadyIn) throw new AvisoError('Ya estás en este torneo.');
 			return enroll(found, name);
 		}),

@@ -1,7 +1,7 @@
 import { authStore } from './auth.svelte';
 import { getMyTournaments, type MyTournament } from '$lib/services/tournament';
 import { tournamentApi } from '$lib/services/tournament_api';
-import type { Tournament } from '$lib/types/firebase';
+import type { Player, Tournament } from '$lib/types/firebase';
 
 /** La lista de inicio. Queda guardada mientras la app está abierta: volver atrás la muestra al instante. */
 export const misTorneos = $state<{ uid: string; lista: MyTournament[] | null; codigos: Record<string, string>; fallo: boolean }>({
@@ -40,6 +40,13 @@ export async function cargarMisTorneos() {
 export function actualizarEnLista(t: Tournament) {
 	const entrada = misTorneos.lista?.find((m) => m.tournament.id === t.id);
 	if (entrada) entrada.tournament = t;
+}
+
+/** Mi puesto y mis puntos, con los jugadores que ya se están viendo en vivo. */
+export function actualizarMiPuesto(tournamentId: string, jugadores: Player[]) {
+	const entrada = misTorneos.lista?.find((m) => m.tournament.id === tournamentId);
+	const yo = jugadores.find((p) => p.uid && p.uid === misTorneos.uid);
+	if (entrada && yo) entrada.me = yo;
 }
 
 /** La próxima vez se lee de nuevo: se creó, borró o sumó un torneo. */

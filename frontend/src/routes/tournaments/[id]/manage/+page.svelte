@@ -162,7 +162,7 @@
 {#if vivo.estado === 'error'}
 	<div class="pagina"><Vacio principal titulo="No se pudo leer el torneo"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={() => vivo.abrir()}>Probar de nuevo</button></Vacio></div>
 {:else if !torneo || !vivo.jugadores}
-	<Cargando texto="Abriendo el torneo…" />
+	<Cargando enVivo texto="Abriendo el torneo…" />
 {:else}
 	<div class="pagina flex-1">
 		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
@@ -201,7 +201,7 @@
 						<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} {yo} locked={torneo.status !== 'playing'} />
 					{/key}
 				{:else}
-					<Cargando texto="Buscando las partidas…" />
+					<Cargando enVivo texto="Buscando las partidas…" />
 				{/if}
 			{/if}
 		</div>

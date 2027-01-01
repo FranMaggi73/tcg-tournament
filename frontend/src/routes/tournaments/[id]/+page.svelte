@@ -37,7 +37,7 @@
 	{:else if vivo.estado === 'error'}
 		<Vacio principal titulo="No se pudo leer el torneo"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={() => vivo.abrir()}>Probar de nuevo</button></Vacio>
 	{:else if !torneo || !vivo.jugadores}
-		<Cargando texto="Abriendo el torneo…" />
+		<Cargando enVivo texto="Abriendo el torneo…" />
 	{:else}
 		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
 			{#if esJuez}<a href="/tournaments/{torneo.id}/manage" class="btn btn-ghost -mr-2 px-2 font-normal">Administrar</a>{/if}
@@ -82,7 +82,7 @@
 						{:else if vivo.partidas}
 							<ListaPartidas partidas={vivo.partidas} nombre={(id: string) => vivo.nombre(id)} yo={yo?.id} />
 						{:else}
-							<Cargando texto="Buscando las partidas…" />
+							<Cargando enVivo texto="Buscando las partidas…" />
 						{/if}
 					</div>
 				{/if}

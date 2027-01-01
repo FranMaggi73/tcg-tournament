@@ -32,7 +32,8 @@
 	<main class="flex flex-1 flex-col">
 		<!-- Las páginas leen datos que piden sesión: sin ella no se dibujan. -->
 		{#if authStore.user || enIngreso}
-			{@render children()}
+			<!-- Saltar en el historial de un torneo a otro, o de un perfil a otro, abre la página de nuevo con sus datos. -->
+			{#key page.url.pathname}{@render children()}{/key}
 		{:else}
 			<Cargando />
 		{/if}

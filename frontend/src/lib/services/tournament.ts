@@ -1,4 +1,5 @@
-import { db } from '$lib/services/firebase';
+import { leerLista, sinConexion } from '$lib/services/acciones';
+import { auth, db } from '$lib/services/firebase';
 import {
 	collection,
 	collectionGroup,
@@ -8,7 +9,10 @@ import {
 	getDocs,
 	onSnapshot,
 	query,
-	where
+	where,
+	type CollectionReference,
+	type QueryDocumentSnapshot,
+	type QuerySnapshot
 } from 'firebase/firestore';
 import type { Tournament, Match, Round, Player } from '$lib/types/firebase';
 
@@ -20,6 +24,31 @@ export interface MyTournament {
 	isJudge: boolean;
 	/** Cómo voy, si juego. */
 	me: Player | null;
+}
+
+/**
+ * Una lista que sale de la memoria del celular y puede no ser la verdadera: vacía, o solo conmigo, porque mi ficha
+ * se guarda sola al leer el inicio. No se muestra como respuesta: diría «0 jugadores» o «no jugás esta ronda».
+ */
+const sinConfirmar = (s: QuerySnapshot) => s.metadata.fromCache && s.docs.every((d) => d.id === auth.currentUser?.uid);
+
+/**
+ * Sigue una lista en vivo. Lo que ya estaba guardado se entrega enseguida, pero hasta la primera entrega se saltea
+ * lo que esté sin confirmar. Hay que pedir los cambios de `metadata` porque, si la lista está vacía de verdad, lo
+ * único que cambia es que el servidor lo confirma. No gasta lecturas de más.
+ */
+function escucharLista<T>(lista: CollectionReference, leer: (d: QueryDocumentSnapshot) => T, callback: (items: T[]) => void, onError?: (e: Error) => void) {
+	let entregada = false;
+	return onSnapshot(
+		lista,
+		{ includeMetadataChanges: true },
+		(snapshot) => {
+			if (entregada ? snapshot.docChanges().length === 0 : sinConfirmar(snapshot)) return;
+			entregada = true;
+			callback(snapshot.docs.map(leer));
+		},
+		onError
+	);
 }
 
 /** Un torneo terminado no cambia más: si ya está guardado en este celular, no gasta una lectura. */
@@ -38,6 +67,7 @@ export async function getMyTournaments(userId: string): Promise<MyTournament[]> 
 		getDocs(query(collection(db, TOURNAMENTS_COLLECTION), where('createdBy', '==', userId))),
 		getDocs(query(collectionGroup(db, 'players'), where('uid', '==', userId)))
 	]);
+	if (judged.empty && entries.empty && (judged.metadata.fromCache || entries.metadata.fromCache)) throw sinConexion();
 	// La ruta es tournaments/{tournamentId}/players/{playerId}.
 	const me = new Map(entries.docs.map((d) => [d.ref.path.split('/')[1], { ...d.data(), id: d.id } as Player]));
 	const mine = new Set(judged.docs.map((d) => d.id));
@@ -69,10 +99,11 @@ export async function getTournament(id: string): Promise<Tournament | null> {
 export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void, onError?: (e: Error) => void) {
 	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
 
-	return onSnapshot(docRef, (snapshot) => {
+	// Que no esté en la memoria del celular no quiere decir que no exista: eso lo dice el servidor.
+	return onSnapshot(docRef, { includeMetadataChanges: true }, (snapshot) => {
 		if (snapshot.exists()) {
 			callback({ id, ...snapshot.data() } as Tournament);
-		} else {
+		} else if (!snapshot.metadata.fromCache) {
 			callback(null);
 		}
 	}, onError);
@@ -84,7 +115,7 @@ export function subscribeToTournament(id: string, callback: (tournament: Tournam
 export async function findRound(tournamentId: string, roundNumber: number): Promise<Round | null> {
 	const roundsCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'rounds');
 	const q = query(roundsCol, where('roundNumber', '==', roundNumber));
-	const snapshot = await getDocs(q);
+	const snapshot = await leerLista(q);
 	if (snapshot.empty) return null;
 	const d = snapshot.docs[0];
 	return { id: d.id, ...d.data() } as Round;
@@ -99,16 +130,18 @@ export async function currentRoundId(t: Tournament): Promise<string> {
  * Emails de los inscriptos, por id de jugador. Las reglas solo se los muestran al juez.
  */
 export function subscribeToEmails(tournamentId: string, callback: (emails: Record<string, string>) => void) {
-	return onSnapshot(
+	return escucharLista(
 		collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'registrations'),
-		(snapshot) => callback(Object.fromEntries(snapshot.docs.map((d) => [d.id, d.data().email as string]))),
+		(d): [string, string] => [d.id, d.data().email],
+		(emails) => callback(Object.fromEntries(emails)),
 		() => callback({})
 	);
 }
 
-/** Jugadores de un torneo, una sola vez. */
+/** Jugadores de un torneo, una sola vez. Falla si no hay señal y no están guardados. */
 export async function getPlayers(tournamentId: string): Promise<Player[]> {
 	const snapshot = await getDocs(collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'players'));
+	if (sinConfirmar(snapshot)) throw sinConexion();
 	return snapshot.docs.map((d) => ({ ...d.data(), id: d.id }) as Player);
 }
 
@@ -119,13 +152,7 @@ export async function getPlayers(tournamentId: string): Promise<Player[]> {
 export function subscribeToMatches(tournamentId: string, roundDocId: string, callback: (matches: Match[]) => void, onError?: (e: Error) => void) {
 	const matchesCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'rounds', roundDocId, 'matches');
 
-	return onSnapshot(matchesCol, (snapshot) => {
-		const matches = snapshot.docs.map(doc => ({
-			id: doc.id,
-			...doc.data()
-		} as Match));
-		callback(matches);
-	}, onError);
+	return escucharLista(matchesCol, (d) => ({ id: d.id, ...d.data() }) as Match, callback, onError);
 }
 
 /**
@@ -157,11 +184,5 @@ export function followMatches(tournamentId: string, callback: (matches: Match[])
 export function subscribeToPlayers(tournamentId: string, callback: (players: Player[]) => void, onError?: (e: Error) => void) {
 	const playersCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'players');
 
-	return onSnapshot(playersCol, (snapshot) => {
-		const players = snapshot.docs.map(doc => ({
-			id: doc.id,
-			...doc.data()
-		} as Player));
-		callback(players);
-	}, onError);
+	return escucharLista(playersCol, (d) => ({ id: d.id, ...d.data() }) as Player, callback, onError);
 }

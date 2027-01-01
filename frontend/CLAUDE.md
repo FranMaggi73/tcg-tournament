@@ -100,10 +100,12 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - NO usar WebSockets.
 - Usar Firestore `onSnapshot` para actualizaciones en vivo.
 - Desuscribirse siempre en `onDestroy` para evitar memory leaks.
+- Sin conexión, Firestore contesta con lo que haya en el celular: una lista vacía ahí no quiere decir que no haya nada. Las listas en vivo van por `escucharLista` y las de una vez por `leerLista`, que no la dan por buena. Mientras tanto se muestra la espera con `Demora`, que avisa que no hay señal.
 - `subscribeToTournament` → documento del torneo
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
 - Las páginas de un torneo usan `TorneoEnVivo`: `abrir()` en `onMount` y `cerrar()` en `onDestroy`
+- `+layout.svelte` vuelve a crear la página cuando cambia la dirección: no hace falta reaccionar a que cambie `page.params`
 - `followMatches(tournamentId, cb)` → sigue las partidas de una ronda por vez (`follow`) y corta la anterior; usarlo en lugar de `subscribeToMatches`, y llamar a `stop` al salir
 - `findRound(tournamentId, roundNumber)` → resuelve el `roundDocId` a partir del número de ronda
 

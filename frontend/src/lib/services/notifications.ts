@@ -1,8 +1,12 @@
 import { auth, db } from './firebase';
-import { collection, query as firestoreQuery, where, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
-import { AvisoError, accion, codigoDeError } from './acciones';
-import { tournamentApi } from './tournament_api';
+import { collection, query as firestoreQuery, where, getDoc, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
+import { AvisoError, accion, codigoDeError, usuarioActual } from './acciones';
+import { InscripcionCerrada, tournamentApi } from './tournament_api';
 import type { Notification, Tournament } from '../types/firebase';
+
+/** Con la inscripción cerrada, `findByCode` no se fija. */
+const estoyAnotado = (tournamentId: string) =>
+	accion(async () => (await getDoc(doc(db, 'tournaments', tournamentId, 'players', usuarioActual().uid))).exists());
 
 export const notificationService = {
 	/**
@@ -104,10 +108,19 @@ export const notificationService = {
 		}
 	},
 
-	/** Anota a la persona en el torneo y borra la invitación. Si no se pudo anotar, la invitación queda. */
+	/**
+	 * Anota a la persona en el torneo y borra la invitación. Si ya estaba anotada, porque entró con el link, solo la
+	 * borra. Si no se pudo anotar, la invitación queda.
+	 */
 	async acceptInvite(invite: Notification, playerName: string) {
-		await tournamentApi.joinByCode(invite.inviteCode, playerName);
-		// Ya quedó anotada: si solo falla el borrado, no es un error de ingreso. La invitación vence sola.
+		const found = await tournamentApi.findByCode(invite.inviteCode);
+		if (found.open && !found.alreadyIn) await tournamentApi.enroll(found, playerName);
+		else if (!found.open && !(await estoyAnotado(found.tournamentId))) throw new InscripcionCerrada(found);
+		await this.discardInvite(invite);
+	},
+
+	/** Borra la invitación de quien ya quedó anotado. Si falla no es un error de ingreso: la invitación vence sola. */
+	async discardInvite(invite: Notification) {
 		await deleteDoc(doc(db, 'notifications', invite.id)).catch((e) => console.error('[notifications] Error deleting notification:', e));
 	},
 
