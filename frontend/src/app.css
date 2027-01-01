@@ -1,34 +1,158 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
-@plugin "daisyui";
-
-@theme {
-  /* YGO Hub — oro, navy oscuro, violeta místico */
-  --color-primary: #c99a1a;
-  --color-secondary: #5b21b6;
-  --color-accent: #991b1b;
-  --color-neutral: #09091e;
-  --color-base-100: #06061a;
-  --color-base-200: #0c0c28;
-  --color-base-300: #141440;
+/* Sin los temas de fábrica: solo los dos de abajo, que siguen el modo claro u oscuro del celular. */
+@plugin 'daisyui' {
+	themes: false;
 }
 
-:root {
-  --primary: var(--color-primary);
-  --secondary: var(--color-secondary);
-  --accent: var(--color-accent);
-  --neutral: var(--color-neutral);
-  --base-100: var(--color-base-100);
-  --base-200: var(--color-base-200);
-  --base-300: var(--color-base-300);
+/*
+ * «La mesa»: el tapete de duelo de fondo, las papeletas encima y un solo color fuerte, el azafrán, para la acción
+ * principal y para «vos». Todo color sale de acá: no usar colores sueltos en los componentes.
+ */
+@plugin 'daisyui/theme' {
+	name: 'mesa-dia';
+	default: true;
+	prefersdark: false;
+	color-scheme: light;
+	--color-base-100: #e8eef0;
+	--color-base-200: #ffffff;
+	--color-base-300: #c8d5da;
+	--color-base-content: #10252f;
+	--color-primary: #f2b134;
+	--color-primary-content: #1b1503;
+	--color-secondary: #17485c;
+	--color-secondary-content: #ffffff;
+	--color-accent: #17485c;
+	--color-accent-content: #ffffff;
+	--color-neutral: #10252f;
+	--color-neutral-content: #ffffff;
+	--color-info: #17485c;
+	--color-info-content: #ffffff;
+	--color-success: #12693c;
+	--color-success-content: #ffffff;
+	--color-warning: #8a5a00;
+	--color-warning-content: #ffffff;
+	--color-error: #b3261e;
+	--color-error-content: #ffffff;
+	--tenue: #47606b;
+	--marca: #7d5200;
+	--contorno: #6f8791;
+	--radius-selector: 0.25rem;
+	--radius-field: 0.375rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.275rem; /* botones y campos de 44 px */
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
 }
 
-/* Performance: sin highlight azul en mobile */
-* {
-  -webkit-tap-highlight-color: transparent;
+@plugin 'daisyui/theme' {
+	name: 'mesa-noche';
+	default: false;
+	prefersdark: true;
+	color-scheme: dark;
+	--color-base-100: #0d1f29;
+	--color-base-200: #152d3a;
+	--color-base-300: #264656;
+	--color-base-content: #eaf1f2;
+	--color-primary: #f7b93e;
+	--color-primary-content: #1b1503;
+	--color-secondary: #a9d6e8;
+	--color-secondary-content: #0d1f29;
+	--color-accent: #a9d6e8;
+	--color-accent-content: #0d1f29;
+	--color-neutral: #08151c;
+	--color-neutral-content: #eaf1f2;
+	--color-info: #a9d6e8;
+	--color-info-content: #0d1f29;
+	--color-success: #6fdca4;
+	--color-success-content: #04210f;
+	--color-warning: #f7b93e;
+	--color-warning-content: #1b1503;
+	--color-error: #ff9a90;
+	--color-error-content: #2d0605;
+	--tenue: #a5bbc4;
+	--marca: #f7b93e;
+	--contorno: #6d8b98;
+	--radius-selector: 0.25rem;
+	--radius-field: 0.375rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.275rem;
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
 }
 
-/* Borde dorado sutil para cards YGO */
-.card {
-  border-color: rgba(201, 154, 26, 0.15);
+/* Angosta a propósito: los nombres largos y los resultados entran en un celular. Ver LICENCIA junto al archivo. */
+@font-face {
+	font-family: 'Barlow Condensed';
+	src: url('$lib/assets/fuentes/barlow-condensed-latin-600-normal.woff2') format('woff2');
+	font-weight: 600;
+	font-display: swap;
+}
+
+@theme inline {
+	--font-titulo: 'Barlow Condensed', 'Arial Narrow', 'Roboto Condensed', system-ui, sans-serif;
+	--color-tenue: var(--tenue);
+	--color-marca: var(--marca);
+	--color-contorno: var(--contorno);
+}
+
+@layer base {
+	* {
+		-webkit-tap-highlight-color: transparent;
+	}
+	body {
+		background: var(--color-base-100);
+		color: var(--color-base-content);
+	}
+	h1,
+	h2,
+	h3 {
+		font-family: var(--font-titulo);
+		font-weight: 600;
+		line-height: 1.1;
+		text-wrap: balance;
+	}
+	:focus-visible {
+		outline: 3px solid var(--color-secondary);
+		outline-offset: 2px;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		::before,
+		::after {
+			animation-duration: 0.01ms !important;
+			transition-duration: 0.01ms !important;
+			scroll-behavior: auto !important;
+		}
+	}
+}
+
+/* Nombres, puestos y resultados. */
+@utility titulo {
+	font-family: var(--font-titulo);
+	font-weight: 600;
+	line-height: 1.1;
+	overflow-wrap: anywhere;
+}
+
+/* Papeleta: la superficie de toda tarjeta. */
+@utility papeleta {
+	background: var(--color-base-200);
+	border: 1px solid var(--color-base-300);
+	border-radius: var(--radius-box);
+}
+
+/* Ancho y márgenes de toda página. */
+@utility pagina {
+	width: 100%;
+	max-width: 64rem;
+	margin-inline: auto;
+	padding: 1rem 1rem 3rem;
+	@media (width >= 40rem) {
+		padding: 1.75rem 1.5rem 4rem;
+	}
 }
