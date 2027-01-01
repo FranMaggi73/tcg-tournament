@@ -96,6 +96,14 @@ describe('recorrido completo', () => {
 		expect((await fichas()).map((j) => j.totalScore)).toEqual([0, 3]);
 		await verificarTabla(id);
 
+		// Dos dispositivos: no se pisa lo que cargó el otro si acá todavía no se veía.
+		const vista = (await leerRondas(id))[0].partidas.find((m) => m.id === primera.id)!;
+		await expect(tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player1', 2, 0, primera)).rejects.toThrow('Otro dispositivo');
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 1, 2, primera);
+		expect((await leerRondas(id))[0].partidas.find((m) => m.id === primera.id)).toEqual(vista);
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 0, 2, vista);
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 1, 2);
+
 		const tablaRonda1 = (await leerJugadores(id)).sort((a, b) => a.id.localeCompare(b.id));
 		await tournamentApi.advanceRound(id, 1);
 		await jugarRonda(id);

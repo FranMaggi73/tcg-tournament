@@ -23,7 +23,7 @@ Nada de esto toca los datos reales: los emuladores usan el proyecto inventado `d
 
 ```sh
 npm --prefix frontend run check   # tipos
-npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres y fotos
+npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres, toques y fotos
 npm run test:emulador             # permisos, recorridos completos y migración, con el emulador
 ```
 

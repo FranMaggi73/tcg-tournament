@@ -16,11 +16,11 @@
 <!-- Las dos personas enfrentadas contra el resultado: la misma forma que usa el juez para cargarlo. -->
 <ul class="-mx-2 leading-tight" aria-label="{listas} de {partidas.length} partidas con resultado">
 	{#each filas as { m, mesa, r } (m.id)}
-		<li class="grid min-h-10 lg:min-h-11 grid-cols-[1rem_1fr_2.25rem_1fr] items-center gap-x-1.5 rounded-field px-2 py-1 {yo && (m.player1Id === yo || m.player2Id === yo) ? 'bg-suave' : ''}">
+		<li class="grid min-h-10 lg:min-h-11 {r === 'double_loss' ? 'grid-cols-[1rem_1fr_auto_1fr]' : 'grid-cols-[1rem_1fr_2.25rem_1fr]'} items-center gap-x-1.5 rounded-field px-2 py-1 {yo && (m.player1Id === yo || m.player2Id === yo) ? 'bg-suave' : ''}">
 			{#if mesa}
 				<span class="text-sm text-tenue tabular-nums"><span class="sr-only">Mesa </span>{mesa}</span>
 				<span class="text-right">{@render quien(m.player1Id, r === 'player1', !!r)}</span>
-				<span class="text-center whitespace-nowrap tabular-nums {r ? 'font-semibold' : 'text-sm text-tenue'}">{#if r}{m.player1Score}–{m.player2Score}{#if r === 'double_loss'}<span class="sr-only">, doble derrota</span>{/if}{:else}vs{/if}</span>
+				<span class="text-center whitespace-nowrap tabular-nums {r ? 'font-semibold' : 'text-sm text-tenue'}">{#if r}{m.player1Score}–{m.player2Score}{#if r === 'double_loss'}<span class="block text-xs font-normal text-tenue">doble derrota</span>{/if}{:else}vs{/if}</span>
 				{@render quien(m.player2Id, r === 'player2', !!r)}
 			{:else}
 				<span class="col-span-3 col-start-2"><Nombre completo={nombre(m.player1Id)} corto={corto(m.player1Id)} /> <span class="text-sm text-tenue">ronda libre (BYE)</span></span>

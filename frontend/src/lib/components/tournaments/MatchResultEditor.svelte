@@ -4,12 +4,13 @@
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import { enMesas } from '$lib/stores/torneoEnVivo.svelte';
 	import { isValidResult, outcomeOf, winsNeeded, type Outcome } from '$lib/torneo/suizo';
+	import { Toques } from '$lib/toques';
 	import type { Match } from '$lib/types/firebase';
 	import Nombre from '$lib/components/ui/Nombre.svelte';
 	import Icono from '$lib/components/ui/Icono.svelte';
 
-	// Un renglón por mesa. Dos toques: quién ganó y cómo; a un duelo alcanza con el primero. Todo pasa en el mismo
-	// renglón, sin abrir nada, así las otras mesas no se mueven.
+	// Un renglón por mesa. Dos toques: quién ganó y cómo; a un duelo alcanza con el primero, salvo al corregir. Todo pasa
+	// en el mismo renglón, sin abrir nada.
 	let { tournamentId, matches, format, nombre, corto, yo = '', locked = false } = $props<{
 		tournamentId: string;
 		matches: Match[];
@@ -22,9 +23,9 @@
 		locked?: boolean;
 	}>();
 
-	// Los marcadores salen donde estaba el nombre: un doble toque sin querer no tiene que guardar.
-	let elegidoEn = 0;
-	const DOBLE_TOQUE = 350;
+	const toques = new Toques();
+	/** Lo que mostraba cada mesa y su resultado, para notar cuándo cambian. */
+	const antes: Record<string, { vista: string; resultado: string } | undefined> = {};
 
 	/** Lo elegido en cada partida mientras falta el segundo toque. */
 	let elegido = $state<Record<string, Outcome | undefined>>({});
@@ -39,6 +40,20 @@
 		})
 	);
 
+	// Corre con la pantalla ya cambiada.
+	$effect(() => {
+		for (const { m, abierta, r } of mesas) {
+			const resultado = [m.status, m.player1Score, m.player2Score, m.winnerId].join();
+			const vista = [resultado, abierta, r, !!guardando[m.id]].join();
+			const previo = antes[m.id];
+			if (previo?.vista === vista) continue;
+			antes[m.id] = { vista, resultado };
+			toques.cambio(m.id);
+			// Lo cargó otro dispositivo: lo elegido acá era para lo que había antes.
+			if (previo && previo.resultado !== resultado && !guardando[m.id]) cancelar(m);
+		}
+	});
+
 	/** Los marcadores que valen para un resultado, de menos a más duelos. */
 	function marcadores(r: Outcome): [number, number][] {
 		const duelos = Array.from({ length: winsNeeded(format) + 1 }, (_, i) => i);
@@ -47,9 +62,8 @@
 
 	async function elegir(m: Match, r: Outcome) {
 		const opciones = marcadores(r);
-		if (opciones.length === 1 && r !== 'double_loss') return guardar(m, r, opciones[0]);
+		if (opciones.length === 1 && r !== 'double_loss' && m.status !== 'completed') return guardar(m, r, opciones[0]);
 		elegido[m.id] = r;
-		elegidoEn = Date.now();
 		await tick();
 		// El botón tocado dejó su lugar a los marcadores.
 		document.querySelector<HTMLElement>(`#mesa-${CSS.escape(m.id)} [data-marcador]`)?.focus({ preventScroll: true });
@@ -60,7 +74,7 @@
 		elegido[m.id] = r;
 		guardando[m.id] = marcador;
 		try {
-			await tournamentApi.submitMatchResult(tournamentId, m.roundId, m.id, r, ...marcador);
+			await tournamentApi.submitMatchResult(tournamentId, m.roundId, m.id, r, ...marcador, m);
 			corrigiendo[m.id] = false;
 			// El botón tocado desaparece: el foco queda en la misma mesa.
 			document.getElementById(`mesa-${m.id}`)?.focus({ preventScroll: true });
@@ -86,10 +100,10 @@
 
 {#snippet tocar(m: Match, r: 'player1' | 'player2', id: string)}
 	<button
-		class="flex h-11 min-w-0 cursor-pointer items-center bg-suave px-2 leading-tight font-medium hover:bg-suave-2 active:bg-suave-2 {r === 'player1' ? 'justify-end rounded-l-box text-right' : 'rounded-r-box'}"
+		class="flex min-h-11 min-w-0 cursor-pointer items-center bg-suave px-2 py-1 leading-tight font-medium hover:bg-suave-2 active:bg-suave-2 {r === 'player1' ? 'justify-end rounded-l-box text-right' : 'rounded-r-box text-left'}"
 		aria-label="Ganó {nombre(id)}"
 		title={nombre(id)}
-		onclick={() => elegir(m, r)}><span class="line-clamp-2 wrap-anywhere">{corto(id)}</span></button>
+		onclick={(e) => toques.vale(m.id, e) && elegir(m, r)}><span class="min-w-0 wrap-anywhere">{corto(id)}</span></button>
 {/snippet}
 
 {#snippet quien(id: string, gano: boolean)}
@@ -106,29 +120,29 @@
 				{#if guardando[m.id]}
 					<span class="flex h-11 items-center gap-2 text-tenue" role="status"><span class="loading loading-spinner loading-xs"></span>Guardando {guardando[m.id]?.join('–')}…</span>
 				{:else if abierta && r}
-					<span class="line-clamp-2 min-w-0 flex-1 pl-2 leading-tight font-semibold wrap-anywhere" title={r === 'double_loss' ? undefined : nombre(r === 'player1' ? m.player1Id : m.player2Id)}>{r === 'double_loss' ? 'Doble derrota' : `Ganó ${corto(r === 'player1' ? m.player1Id : m.player2Id)}`}</span>
+					<span class="min-w-0 flex-1 py-1 pl-2 leading-tight font-semibold wrap-anywhere" title={r === 'double_loss' ? undefined : nombre(r === 'player1' ? m.player1Id : m.player2Id)}>{r === 'double_loss' ? 'Doble derrota' : `Ganó ${corto(r === 'player1' ? m.player1Id : m.player2Id)}`}</span>
 					{#each marcadores(r) as [a, b] (`${a}${b}`)}
 						<button
 							data-marcador
 							class="h-11 min-w-13 shrink-0 cursor-pointer rounded-field bg-primary px-1 text-base font-semibold text-primary-content tabular-nums hover:bg-primary/85 active:scale-96"
 							aria-label="Guardar {a} a {b}"
-							onclick={() => Date.now() - elegidoEn > DOBLE_TOQUE && guardar(m, r, [a, b])}>{a}–{b}</button>
+							onclick={(e) => toques.vale(m.id, e) && guardar(m, r, [a, b])}>{a}–{b}</button>
 					{/each}
-					<button class="boton-icono" aria-label="Cancelar" onclick={() => cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>
+					<button class="boton-icono" aria-label="Cancelar" onclick={(e) => toques.vale(m.id, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>
 				{:else if abierta}
 					<div class="grid min-w-0 flex-1 grid-cols-[1fr_2.75rem_1fr] gap-px">
 						{@render tocar(m, 'player1', m.player1Id)}
-						<button class="flex h-11 cursor-pointer items-center justify-center bg-suave text-tenue hover:bg-suave-2 hover:text-base-content active:bg-suave-2" aria-label="Doble derrota en la mesa {mesa}" title="Doble derrota" onclick={() => elegir(m, 'double_loss')}><Icono nombre="nadie" class="size-4" /></button>
+						<button class="flex min-h-11 cursor-pointer items-center justify-center bg-suave text-tenue hover:bg-suave-2 hover:text-base-content active:bg-suave-2" aria-label="Doble derrota en la mesa {mesa}" title="Doble derrota" onclick={(e) => toques.vale(m.id, e) && elegir(m, 'double_loss')}><Icono nombre="nadie" class="size-4" /></button>
 						{@render tocar(m, 'player2', m.player2Id)}
 					</div>
-					{#if corrigiendo[m.id]}<button class="boton-icono" aria-label="Cancelar" onclick={() => cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>{/if}
+					{#if corrigiendo[m.id]}<button class="boton-icono" aria-label="Cancelar" onclick={(e) => toques.vale(m.id, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>{/if}
 				{:else}
-					<div class="relative grid min-h-11 min-w-0 flex-1 grid-cols-[1fr_2.75rem_1fr] items-center gap-px leading-tight">
+					<div class="relative grid min-h-11 min-w-0 flex-1 {final === 'double_loss' ? 'grid-cols-[1fr_auto_1fr]' : 'grid-cols-[1fr_2.75rem_1fr]'} items-center gap-px leading-tight">
 						<span class="pr-2 text-right">{@render quien(m.player1Id, final === 'player1')}</span>
-						<span class="text-center font-semibold whitespace-nowrap tabular-nums">{#if final}{m.player1Score}–{m.player2Score}{#if final === 'double_loss'}<span class="sr-only">, doble derrota</span>{/if}{:else}vs{/if}</span>
+						<span class="text-center font-semibold whitespace-nowrap tabular-nums">{#if final}{m.player1Score}–{m.player2Score}{#if final === 'double_loss'}<span class="block text-xs font-normal text-tenue">doble derrota</span>{/if}{:else}vs{/if}</span>
 						<span class="flex min-w-0 items-center pl-2"><span class="min-w-0 flex-1">{@render quien(m.player2Id, final === 'player2')}</span>
 							<!-- Se toca el lápiz, el resultado o cualquier parte del renglón. -->
-							{#if !locked}<button class="flex h-11 w-9 shrink-0 cursor-pointer items-center justify-center rounded-field text-tenue after:absolute after:inset-0 after:rounded-field hover:text-marca hover:after:bg-primary/6 active:after:bg-primary/12" aria-label="Corregir mesa {mesa}, {m.player1Score} a {m.player2Score}" title="Corregir" onclick={() => corregir(m)}><Icono nombre="lapiz" class="size-4" /></button>{/if}
+							{#if !locked}<button class="flex h-11 w-9 shrink-0 cursor-pointer items-center justify-center rounded-field text-tenue after:absolute after:inset-0 after:rounded-field hover:text-marca hover:after:bg-primary/6 active:after:bg-primary/12" aria-label="Corregir mesa {mesa}, {m.player1Score} a {m.player2Score}" title="Corregir" onclick={(e) => toques.vale(m.id, e) && corregir(m)}><Icono nombre="lapiz" class="size-4" /></button>{/if}
 						</span>
 					</div>
 				{/if}

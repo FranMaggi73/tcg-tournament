@@ -7,8 +7,9 @@
 	import type { Tournament } from '$lib/types/firebase';
 	import ElegirFormato from './ElegirFormato.svelte';
 
-	let { torneo, volverAtras, finalizar, ocupado, borrando = $bindable(false) } = $props<{
+	let { torneo, guardarCambios, volverAtras, finalizar, ocupado, borrando = $bindable(false) } = $props<{
 		torneo: Tournament;
+		guardarCambios: (cambios: Pick<Tournament, 'name' | 'format'>) => Promise<void>;
 		volverAtras: () => void;
 		finalizar: () => void;
 		ocupado: boolean;
@@ -22,10 +23,10 @@
 	const cambio = $derived(nombre.trim() !== torneo.name || formato !== torneo.format);
 
 	async function guardar() {
-		if (!cambio || guardando) return;
+		if (!cambio || guardando || ocupado) return;
 		guardando = true;
 		try {
-			await tournamentApi.updateTournament(torneo.id, { name: nombre, format: formato });
+			await guardarCambios({ name: nombre, format: formato });
 			avisar('Cambios guardados.');
 		} catch (e) {
 			avisarError(e);
@@ -76,7 +77,7 @@
 				<input type="text" class="campo" maxlength="100" bind:value={nombre} onkeydown={(e) => e.key === 'Enter' && guardar()} />
 			</label>
 			<ElegirFormato bind:format={formato} />
-			{#if cambio}<button class="btn btn-primary justify-self-start" disabled={guardando} onclick={guardar}>
+			{#if cambio}<button class="btn btn-primary justify-self-start" disabled={guardando || ocupado} onclick={guardar}>
 				{#if guardando}<span class="loading loading-spinner loading-sm"></span>{/if}Guardar cambios
 			</button>{/if}
 		</div>

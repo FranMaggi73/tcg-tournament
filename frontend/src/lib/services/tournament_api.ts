@@ -63,6 +63,9 @@ async function readAll(tx: Transaction, id: string): Promise<{ rounds: RoundData
 }
 
 const asPlayed = (rounds: RoundData[]) => rounds.map((r) => ({ roundNumber: r.round.roundNumber, matches: r.matches }));
+type Resultado = Pick<Match, 'status' | 'player1Score' | 'player2Score' | 'winnerId'>;
+const mismoResultado = (a: Resultado, b: Resultado) =>
+	a.status === b.status && a.player1Score === b.player1Score && a.player2Score === b.player2Score && (a.winnerId ?? '') === (b.winnerId ?? '');
 const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
 
 /** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
@@ -300,8 +303,11 @@ export const tournamentApi = {
 			});
 		}),
 
-	/** Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. */
-	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number) =>
+	/**
+	 * Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. Con `visto`, la
+	 * partida como estaba en pantalla, no pisa lo que otro dispositivo haya cargado mientras tanto.
+	 */
+	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number, visto?: Resultado) =>
 		accion(() =>
 			transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
@@ -320,6 +326,10 @@ export const tournamentApi = {
 					winnerId: outcome === 'player1' ? match.player1Id : outcome === 'player2' ? match.player2Id : '',
 					status: 'completed' as const
 				};
+				if (visto && !mismoResultado(match, visto)) {
+					if (mismoResultado(match, result)) return;
+					throw new AvisoError('Otro dispositivo ya cargó esta partida. Fijate el resultado antes de cambiarlo.');
+				}
 
 				// Las rondas viejas no llevaban la cuenta de pendientes: se arma acá.
 				const before =

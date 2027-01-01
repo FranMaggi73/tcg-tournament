@@ -25,6 +25,7 @@ src/
 │   ├── ancho.svelte.ts       # `escritorio`: si entran las partidas y la tabla lado a lado
 │   ├── barra.svelte.ts       # `ponerEnBarra`: lo que cada página suma a la barra de arriba
 │   ├── nombres.ts            # `acortar`: nombres largos en un renglón, sin confundir a dos personas
+│   ├── toques.ts             # `Toques`: qué toques valen al cargar resultados
 │   ├── avisos.svelte.ts      # avisar, avisarError, confirmar, copiar (en lugar de alert y confirm)
 │   ├── textos.ts             # Cómo se dicen estados, puestos y porcentajes; links de invitación
 │   ├── components/
@@ -128,7 +129,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
 | `advanceRound(id, fromRound)` | Crea la ronda siguiente a la que se ve en pantalla |
-| `submitMatchResult(id, roundId, matchId, outcome, s1, s2)` | Carga o corrige un resultado |
+| `submitMatchResult(id, roundId, matchId, outcome, s1, s2, visto?)` | Carga o corrige un resultado; con `visto`, no pisa el de otro dispositivo |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
 | `completeTournament(id)` / `deleteTournament(id)` | Finalizar / borrar con todo lo de adentro |
 
@@ -160,7 +161,9 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
 ## Resultados
-- El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos. Para corregir se toca el resultado o su lápiz.
+- El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos. Para corregir se toca el resultado o su lápiz, y siempre se elige también el marcador, aun a un duelo.
+- Un toque doble o rápido nunca cambia lo cargado: todo botón de una mesa pasa por `Toques.vale()`, que pide 350 ms de quietud. Si el resultado cambia desde otro dispositivo, la corrección abierta se cierra, y `submitMatchResult` recibe la partida como se veía para no pisar lo que cargó el otro.
+- Los nombres no se cortan con puntos suspensivos: dos personas parecidas tienen que poder distinguirse. Una doble derrota lo dice con palabras, porque un «1–1» solo parece un empate.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 

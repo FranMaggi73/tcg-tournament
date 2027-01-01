@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
 	import { findRound, followMatches } from '$lib/services/tournament';
+	import { AvisoError } from '$lib/services/acciones';
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import { escritorio } from '$lib/ancho.svelte';
 	import { authStore } from '$lib/stores/auth.svelte';
@@ -117,11 +118,27 @@
 		}
 	}
 
+	/** Guardado del nombre y el formato que está en camino. Queda acá porque se puede cambiar de pestaña mientras termina. */
+	let guardado: Promise<void> | null = null;
+
+	function guardarCambios(cambios: Pick<Tournament, 'name' | 'format'>) {
+		const este = tournamentApi.updateTournament(tournamentId, cambios).finally(() => {
+			if (guardado === este) guardado = null;
+		});
+		return (guardado = este);
+	}
+
 	async function avanzar() {
 		const t = vivo.torneo;
 		if (!t || trabajando) return;
 		if (jugadasTodas && !(await confirmar({ titulo: '¿Jugar una ronda más?', texto: `Ya se jugaron las ${t.totalRounds} rondas previstas.`, boton: `Armar la ronda ${t.currentRound + 1}` }))) return;
-		await hacer('avanzar', () => tournamentApi.advanceRound(t.id, t.currentRound));
+		// Al empezar quedan fijos el nombre y el formato: primero tienen que terminar de guardarse.
+		await hacer('avanzar', async () => {
+			await guardado?.catch(() => {
+				throw new AvisoError('El torneo no empezó, porque no se guardaron los cambios.');
+			});
+			await tournamentApi.advanceRound(t.id, t.currentRound);
+		});
 	}
 
 	async function volverAtras() {
@@ -183,7 +200,7 @@
 					<ParticipantManager tournament={torneo} players={jugadores} />
 				</div>
 			{:else if pestana === 'ajustes'}
-				<AjustesTorneo {torneo} {volverAtras} {finalizar} ocupado={!!trabajando} bind:borrando />
+				<AjustesTorneo {torneo} {guardarCambios} {volverAtras} {finalizar} ocupado={!!trabajando} bind:borrando />
 			{:else if pestana === 'tabla'}
 				{@render tabla()}
 			{:else if torneo.currentRound === 0}

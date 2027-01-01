@@ -4,7 +4,7 @@ const PARTICULAS = /^(de|del|la|las|los|y|da|do|dos|van|von)$/i;
 
 /** De la más corta a la entera. */
 function formas(nombre: string): string[] {
-	const palabras = nombre.trim().split(/\s+/);
+	const palabras = nombre.split(' ');
 	if (nombre.length <= LARGO || palabras.length < 2) return [nombre];
 	const hasta = palabras.flatMap((p, i) => (i > 0 && !PARTICULAS.test(p) ? [palabras.slice(0, i + 1).join(' ')] : []));
 	const entran = hasta.filter((f) => f.length <= LARGO);
@@ -17,8 +17,12 @@ function formas(nombre: string): string[] {
  * distingan. El nombre entero tiene que seguir a mano: ver `Nombre.svelte`.
  */
 export function acortar(nombres: string[]): Record<string, string> {
-	const todos = [...new Set(nombres)].map((n) => ({ n, bajo: n.toLowerCase() }));
+	// Los espacios de más no se ven: se sacan antes de comparar.
+	const todos = [...new Set(nombres)].map((n) => {
+		const limpio = n.trim().replace(/\s+/g, ' ');
+		return { n, limpio, bajo: limpio.toLowerCase() };
+	});
 	return Object.fromEntries(
-		todos.map(({ n }) => [n, formas(n).find((f) => !todos.some((o) => o.n !== n && o.bajo.startsWith(f.replace(/\.$/, '').toLowerCase()))) ?? n])
+		todos.map(({ n, limpio }) => [n, formas(limpio).find((f) => !todos.some((o) => o.limpio !== limpio && o.bajo.startsWith(f.replace(/\.$/, '').toLowerCase()))) ?? limpio])
 	);
 }
