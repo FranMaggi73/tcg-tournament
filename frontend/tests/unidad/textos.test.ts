@@ -47,3 +47,11 @@ it('un nombre con símbolos de formato de WhatsApp se ve como lo escribieron', (
 	expect(nombres).not.toMatch(/[*~`]|(?<![a-z0-9])_|_(?![a-z0-9])/i);
 	expect(link).toBe('https://ejemplo.web.app/tournaments/t_1_');
 });
+
+it('finalizar no dice que la tabla queda igual si falta sumar lo que cargaron los jugadores', () => {
+	const todas = [{ status: 'completed' as const, player2Id: 'b' }];
+	expect(textoFinalizar(todas, true)).toContain('La tabla queda como está');
+	expect(textoFinalizar(todas, false)).toContain('la tabla puede cambiar');
+	// Con estos datos no se sabe: no promete nada.
+	expect(textoFinalizar(todas, null)).toBe('Después no se puede cambiar nada más.');
+});

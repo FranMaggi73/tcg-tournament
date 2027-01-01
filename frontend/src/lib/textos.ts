@@ -2,6 +2,8 @@
 import type { Match, Tournament } from '$lib/types/firebase';
 
 export const puesto = (n: number) => `${n}.º`;
+/** El espacio invisible evita que se parta en dos renglones. */
+export const marcador = (a: number, b: number) => `${a}\u2060–\u2060${b}`;
 export const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 export const porcentaje = (n: number | undefined) => `${(n ?? 0).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}\u00a0%`;
 export const formato = (f: Tournament['format']) => (f === 'BO1' ? 'A un duelo' : 'Al mejor de 3');
@@ -18,9 +20,11 @@ export function estado(t: Pick<Tournament, 'status' | 'currentRound' | 'totalRou
 /**
  * Qué pasa con la tabla al finalizar sin el tiempo cumplido. La ronda en curso se suma recién cuando están todos sus
  * resultados: si falta alguno, al finalizar entran los que ya se cargaron y el BYE. `null` es que todavía no se leyó.
+ * `alDia` es `vivo.tablaAlDia`: lo que cargaron los jugadores puede no estar sumado todavía, o no saberse.
  */
-export function textoFinalizar(partidas: Pick<Match, 'status' | 'player2Id'>[] | null): string {
-	if (!partidas) return 'Después no se puede cambiar nada más.';
+export function textoFinalizar(partidas: Pick<Match, 'status' | 'player2Id'>[] | null, alDia: boolean | null = true): string {
+	if (!partidas || alDia === null) return 'Después no se puede cambiar nada más.';
+	if (!alDia) return 'Se suman los últimos resultados que cargaron los jugadores, así que la tabla puede cambiar. Después no se puede corregir nada más.';
 	const faltan = partidas.filter((m) => m.status !== 'completed').length;
 	const igual = 'La tabla queda como está y no se puede cambiar nada más.';
 	if (faltan === 0) return igual;

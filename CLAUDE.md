@@ -23,12 +23,12 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 ## Modelo de datos
 
 ### Torneos
-- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra y `clock` si la ronda usa el reloj. **No** lleva el código de invitación.
+- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra, `reopened` (la última ronda a la que se volvió atrás) y `clock` si la ronda usa el reloj. **No** lleva el código de invitación.
 - `clock` (adentro del torneo): `roundId, left, startedAt, pausedAt`. Falta `left` (milisegundos) menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora. Las dos horas las pone el servidor. Vale solo si `roundId` es la ronda en curso. Los torneos sin reloj no lo llevan.
 - `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión que abra el torneo. Buscar en todos los torneos a la vez solo devuelve los propios.
 - `tournaments/{id}/registrations/{uid}`: `uid, email, code, createdAt`. Solo lo ven el juez y esa persona.
-- `tournaments/{id}/rounds/{roundId}`: `id, tournamentId, roundNumber, status, createdAt, pending, version`. `pending` son los resultados que faltan; `version` sube con cada resultado, para que dos pestañas no se pisen.
-- `tournaments/{id}/rounds/{roundId}/matches/{matchId}`: `id, roundId, player1Id, player2Id, player1Score, player2Score, winnerId, status`. `player2Id = "BYE"` para el BYE; `winnerId = ""` en una partida completa es doble derrota.
+- `tournaments/{id}/rounds/{roundId}`: `id, tournamentId, roundNumber, status, createdAt, pending, version`. `pending` son los resultados que faltan; `version` sube con cada resultado, para que dos pestañas no se pisen. `lastMatch` es la última partida que cargó un jugador: con eso las reglas comprueban la cuenta.
+- `tournaments/{id}/rounds/{roundId}/matches/{matchId}`: `id, roundId, player1Id, player2Id, player1Score, player2Score, winnerId, status`, y desde que cargan los jugadores `loadedBy` (`player1`, `player2` o `judge`), `report1` y `report2` (lo último que cargó cada uno, con `times`, cuántas veces). Leerlos siempre con `torneo/carga.ts`. Un resultado sin `loadedBy`, o distinto del informe de quien figura, es del juez. `player2Id = "BYE"` para el BYE; `winnerId = ""` en una partida completa es doble derrota.
 - `tournament_codes/{code}`: `tournamentId, createdBy`. Se abre solo sabiendo el código.
 
 ### Personas
@@ -43,7 +43,13 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - **Juez** (`createdBy`): todo lo del torneo. Agrega jugadores solo en la inscripción.
 - El reloj lo mueve solo el juez, con una ronda en curso. Las reglas piden esos cuatro campos, hasta 3 horas y horas del servidor.
 - Cerrar varias partidas pendientes juntas solo se puede al avanzar o finalizar, como doble derrota 0–0 y si el servidor comprueba que el reloj de esa ronda llegó a cero (`cierraPorTiempo`).
-- **Jugador**: se anota una vez, con el código y sin puntos. Después solo mira.
+- **Jugador**: se anota una vez, con el código y sin puntos. Después solo carga el resultado de su partida.
+- Carga cualquiera de los dos con cuenta, en la ronda en curso y mientras no se cumpla el tiempo según el servidor; en pausa o sin reloj también. Entra enseguida, hasta 6 veces cada uno por partida: sin tope, alguien podría cambiarlo sin parar y trabar al juez.
+- Al volver atrás a una ronda que ya estaba cerrada carga solo el juez (`reopened` es la ronda en curso). Si le arranca de nuevo el reloj, los jugadores vuelven a poder hasta que llegue a cero; en pausa también. Volver atrás con una app anterior no deja la marca: ahí los jugadores todavía pueden.
+- Quien se retira puede cargar la partida que ya está jugando, a propósito: esa partida sigue contando. En las rondas siguientes no tiene partida.
+- **Lo del juez es final**: lo que carga, corrige o confirma no lo pisa un jugador. Si el juez juega, carga como juez.
+- Si los dos jugadores cargaron distinto, vale lo último y queda marcado hasta que coincidan o decida el juez. Se puede avanzar igual, pero se avisa antes.
+- Un jugador no escribe puntos ni mueve `pending` sin su partida en el mismo envío. Cuando un jugador cierra la ronda, la tabla la rehace el celular del juez (`refreshStandings`); si no está, al entrar o al armar la ronda siguiente.
 - El historial de torneos lo ve solo su dueño.
 - Una amistad la acepta solo quien la recibe, y un rechazo solo lo borra quien rechazó. Las invitaciones van solo a amigos y a nombre propio.
 

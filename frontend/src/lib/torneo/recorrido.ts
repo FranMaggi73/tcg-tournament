@@ -1,4 +1,5 @@
 import type { Match, Player, Tournament } from '../types/firebase';
+import { outcomeOf } from './suizo.ts';
 
 /**
  * Cómo le fue a alguien en cada ronda, en orden: `true` si la ganó. No lee nada: sale de la ficha, porque la suma de los
@@ -32,6 +33,28 @@ export function rondasCerradas(t: Pick<Tournament, 'status' | 'currentRound'>, j
 	if (!partidas || partidas.length === 0) return null;
 	const cuenta = t.status === 'completed' ? partidas.some((m) => m.status === 'completed') : partidas.every((m) => m.status === 'completed');
 	return cuenta ? t.currentRound : t.currentRound - 1;
+}
+
+/**
+ * La tabla guardada ya incluye los resultados de la ronda en curso. Cuando la cierra o la cambia un jugador, queda atrasada
+ * hasta que la rehace el celular del juez. `false` es seguro que le falta algo; `null`, que con estos datos no se sabe.
+ */
+export function tablaAlDia(t: Pick<Tournament, 'status' | 'currentRound'>, jugadores: Player[], partidas: Match[] | null): boolean | null {
+	// Una ronda sin terminar no suma.
+	if (t.status !== 'playing' || !partidas?.length || partidas.some((m) => m.status !== 'completed')) return true;
+	const porId = new Map(jugadores.map((p) => [p.id, p]));
+	let segura = true;
+	for (const m of partidas) {
+		for (const [id, gano] of [[m.player1Id, outcomeOf(m) === 'player1'], [m.player2Id, outcomeOf(m) === 'player2']] as const) {
+			const p = porId.get(id);
+			if (!p) continue;
+			const rondas = recorrido(p, t.currentRound);
+			if (!rondas) segura = false;
+			else if (rondas.at(-1) !== gano) return false;
+		}
+	}
+	if (!jugadores.some((p) => p.wins + p.losses === t.currentRound)) return false;
+	return segura || null;
 }
 
 /** «ganó la ronda 1, perdió la 2 y la 3». */

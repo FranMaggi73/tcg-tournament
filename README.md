@@ -23,7 +23,7 @@ Nada de esto toca los datos reales: los emuladores usan el proyecto inventado `d
 
 ```sh
 npm --prefix frontend run check   # tipos
-npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres, toques, fotos, reloj y textos
+npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres, toques, fotos, reloj, quién cargó y textos
 npm run test:emulador             # permisos, recorridos completos y migración, con el emulador
 ```
 
@@ -110,6 +110,8 @@ El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. E
 | Total | **~15.000** | **~500** |
 
 El reloj de la ronda es opcional. Cada toque del juez (arrancar, pausar, sumar minutos) son 34 lecturas y 1 escritura con 32 jugadores mirando: una por persona y una más para guardar. Arrancarlo una vez por ronda suma 34 lecturas por ronda, unas 170 en todo el torneo; con una pausa y minutos de más, 136 por ronda. Mientras corre no lee nada: cada celular hace la cuenta y le pregunta la hora a Hosting una vez por minuto, que no gasta cupo de Firestore. Que se cumpla el tiempo gasta una lectura por persona, para confirmar que el juez no lo haya cambiado: 33 por ronda, unas 165 por torneo, y una más por cada vez que alguien desbloquea el celular con el reloj en cero. Guardar las dobles derrotas cuesta lo mismo que cargarlas a mano.
+
+Que carguen los jugadores casi no cambia la cuenta: cada resultado son unas 41 lecturas y 2 escrituras, contra 38 y 2 cuando lo carga el juez, porque las reglas miran las fichas de los dos. En todo el torneo son unas 250 lecturas más. Si en cada partida además se cambia o se confirma una vez, se suman unas 3.300 lecturas y 160 escrituras: **~18.600 y ~660** en total. Cambiar quién ganó con la ronda ya completa rehace la tabla: hasta 1.200 lecturas y 32 escrituras por vez; para eso se esperan 20 segundos sin otros cambios, así varios seguidos cuestan uno solo. Cada jugador puede cargar su partida 6 veces como mucho.
 
 Cada vez que alguien recarga la página suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.
 

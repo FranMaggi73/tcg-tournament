@@ -78,13 +78,16 @@ service cloud.firestore {
       return resource.data.status == 'playing' && cambiados().hasOnly(['clock']) &&
         (!('clock' in nuevo()) || relojValido(nuevo().clock, resource.data.get('clock', {}), resource.data.get('currentRoundId', '')));
     }
+    // El reloj de esa ronda llegó a cero, según la hora del servidor. Sin reloj o en pausa, nunca.
+    function tiempoCumplido(t, rondaId) {
+      return t.get('clock', null) != null && t.clock.roundId == rondaId && t.clock.pausedAt == null &&
+        request.time >= t.clock.startedAt + duration.value(t.clock.left, 'ms');
+    }
     // Este mismo envío cierra la ronda en curso porque su reloj llegó a cero, según la hora del servidor: avanza o finaliza,
     // y las partidas sin resultado quedan todas juntas como doble derrota.
     function cierraPorTiempo(id, rondaId) {
       let t = torneo(id);
-      return t.status == 'playing' && t.get('currentRoundId', '') == rondaId && t.get('clock', null) != null &&
-        t.clock.roundId == rondaId && t.clock.pausedAt == null &&
-        request.time >= t.clock.startedAt + duration.value(t.clock.left, 'ms') &&
+      return t.status == 'playing' && t.get('currentRoundId', '') == rondaId && tiempoCumplido(t, rondaId) &&
         (avanzando(id) || torneoDespues(id).status == 'completed') &&
         getAfter(rondaPath(id, rondaId)).data.pending == 0;
     }
@@ -116,7 +119,9 @@ service cloud.firestore {
         getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound;
     }
     function vuelveRonda(id) {
-      return resource.data.status == 'playing' && cambiaSolo(['status', 'currentRound', 'currentRoundId', 'totalRounds']) &&
+      return resource.data.status == 'playing' && cambiaSolo(['status', 'currentRound', 'currentRoundId', 'totalRounds', 'reopened']) &&
+        // Marca la ronda a la que se vuelve. Las apps anteriores no la mandan.
+        (!('reopened' in cambiados()) || (nuevo().get('reopened', '') == nuevo().currentRoundId && nuevo().currentRoundId != '')) &&
         nuevo().totalRounds is int && nuevo().totalRounds >= 0 && nuevo().totalRounds <= 20 &&
         ((resource.data.currentRound == 0 && nuevo().currentRound == 0 && nuevo().status == 'registration') ||
          (nuevo().currentRound == resource.data.currentRound - 1 &&
@@ -193,7 +198,20 @@ service cloud.firestore {
           nuevo().roundNumber == torneoDespues(tournamentId).currentRound &&
           nuevo().pending is int && nuevo().pending >= 0 && nuevo().pending <= 250 &&
           nuevo().version == 0 && nuevo().status in ['playing', 'completed'] && nuevo().createdAt == request.time;
+        // Un jugador solo toca la cuenta junto con su propia partida, que nombra en `lastMatch`. Que esa partida cambie en
+        // este mismo envío prueba que pasó por `cargaJugador`; y se descuenta solo si no tenía resultado.
+        function cuentaJugador() {
+          let partida = partidaPath(nuevo().lastMatch);
+          let antes = get(partida).data;
+          return jugadoresCargan() && 'pending' in resource.data &&
+            cambiados().hasOnly(['pending', 'version', 'status', 'lastMatch']) &&
+            getAfter(partida).data != antes &&
+            nuevo().version == resource.data.get('version', 0) + 1 &&
+            nuevo().pending == resource.data.pending - (antes.status == 'completed' ? 0 : 1) && nuevo().pending >= 0 &&
+            nuevo().status == (nuevo().pending == 0 ? 'completed' : 'playing');
+        }
         // Cada resultado guardado descuenta una pendiente y sube la versión: así dos pestañas no se pisan.
+        allow update: if conSesion() && !esJuez(tournamentId) && cuentaJugador();
         allow update: if esJuez(tournamentId) && torneo(tournamentId).status == 'playing' &&
           cambiados().hasOnly(['pending', 'version', 'status']) &&
           nuevo().version == resource.data.get('version', 0) + 1 &&
@@ -217,6 +235,46 @@ service cloud.firestore {
         function rondaAntes() { return get(rondaPath(tournamentId, roundId)).data; }
         function rondaDespues() { return getAfter(rondaPath(tournamentId, roundId)).data; }
 
+        function partidaPath(id) { return /databases/$(database)/documents/tournaments/$(tournamentId)/rounds/$(roundId)/matches/$(id); }
+
+        // ── Resultados que cargan los jugadores ──
+        // Solo en la ronda en curso y mientras no se cumpla el tiempo. El juez no pasa por acá: carga como juez.
+        // Si se volvió atrás, la ronda ya estaba cerrada: hace falta que el juez le arranque el reloj de nuevo.
+        function jugadoresCargan() {
+          let t = torneo(tournamentId);
+          return t.status == 'playing' && t.get('currentRoundId', '') == roundId && !tiempoCumplido(t, roundId) &&
+            (t.get('reopened', '') != roundId || (t.get('clock', null) != null && t.clock.roundId == roundId));
+        }
+        function esMio(jugadorId) {
+          return get(/databases/$(database)/documents/tournaments/$(tournamentId)/players/$(jugadorId)).data.get('uid', '') == request.auth.uid;
+        }
+        // Qué lugar ocupa en la partida quien escribe. Por alguien sin cuenta no carga nadie: su `uid` está vacío.
+        function miLugar(d) { return esMio(d.player1Id) ? 'player1' : esMio(d.player2Id) ? 'player2' : ''; }
+        function mismoResultado(d, r) {
+          return r.get('player1Score', -1) == d.player1Score && r.get('player2Score', -1) == d.player2Score && r.get('winnerId', null) == d.winnerId;
+        }
+        // Tiene un resultado que no es el que cargó un jugador: lo puso el juez, también con la app anterior, que no
+        // guarda quién fue. No se vuelve a tocar.
+        function esDelJuez(d) {
+          return d.status == 'completed' && !(
+            (d.get('loadedBy', '') == 'player1' && mismoResultado(d, d.get('report1', {}))) ||
+            (d.get('loadedBy', '') == 'player2' && mismoResultado(d, d.get('report2', {}))));
+        }
+        // Lo que carga un jugador queda como resultado y como su versión, que solo escribe él. Tiene 6 veces por partida:
+        // sin un tope podría cambiarla sin parar, y el juez no llegaría a armar la ronda siguiente.
+        function cargaJugador(matchId, lugar) {
+          let mio = lugar == 'player1' ? 'report1' : 'report2';
+          let r = nuevo().get(mio, {});
+          return lugar != '' && !esDelJuez(resource.data) &&
+            cambiados().hasOnly(['player1Score', 'player2Score', 'winnerId', 'status', 'loadedBy', mio]) &&
+            nuevo().status == 'completed' && nuevo().loadedBy == lugar &&
+            resultadoValido(torneo(tournamentId).format, nuevo()) &&
+            r.keys().hasOnly(['player1Score', 'player2Score', 'winnerId', 'times']) && mismoResultado(nuevo(), r) &&
+            r.times is int && r.times == resource.data.get(mio, {}).get('times', 0) + 1 && r.times <= 6 &&
+            rondaDespues().lastMatch == matchId &&
+            rondaDespues().version == rondaAntes().get('version', 0) + 1;
+        }
+
         match /matches/{matchId} {
           allow read: if conSesion();
           allow create: if esJuez(tournamentId) && avanzando(tournamentId) &&
@@ -229,9 +287,13 @@ service cloud.firestore {
             (nuevo().player2Id == 'BYE'
               ? (nuevo().status == 'completed' && nuevo().winnerId == nuevo().player1Id)
               : (nuevo().status == 'scheduled' && nuevo().winnerId == ''));
+          allow update: if conSesion() && !esJuez(tournamentId) && resource.data.player2Id != 'BYE' &&
+            jugadoresCargan() && cargaJugador(matchId, miLugar(resource.data));
+          // El juez cambia cualquiera, y lo suyo queda firme. La app anterior no manda `loadedBy`.
           allow update: if esJuez(tournamentId) && torneo(tournamentId).status == 'playing' &&
             resource.data.player2Id != 'BYE' &&
-            cambiados().hasOnly(['player1Score', 'player2Score', 'winnerId', 'status']) &&
+            cambiados().hasOnly(['player1Score', 'player2Score', 'winnerId', 'status', 'loadedBy']) &&
+            (!('loadedBy' in cambiados()) || nuevo().get('loadedBy', '') == 'judge') &&
             nuevo().status == 'completed' &&
             resultadoValido(torneo(tournamentId).format, nuevo()) &&
             rondaDespues().version == rondaAntes().get('version', 0) + 1 &&

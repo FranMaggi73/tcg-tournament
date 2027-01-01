@@ -1,7 +1,7 @@
 import { currentRoundId, followMatches, subscribeToPlayers, subscribeToTournament } from '$lib/services/tournament';
 import { actualizarEnLista, actualizarMiPuesto } from './misTorneos.svelte';
 import { acortar } from '$lib/nombres';
-import { rondasCerradas } from '$lib/torneo/recorrido';
+import { rondasCerradas, tablaAlDia } from '$lib/torneo/recorrido';
 import type { Match, Player, Tournament } from '$lib/types/firebase';
 
 /**
@@ -19,8 +19,11 @@ export class TorneoEnVivo {
 	/** Cómo se escriben en las listas de partidas: ver `acortar`. */
 	cortos = $derived(acortar(Object.values(this.nombres)));
 
+	/** La tabla ya tiene los resultados de la ronda en curso: ver `tablaAlDia`. */
+	tablaAlDia = $derived(this.torneo ? tablaAlDia(this.torneo, this.jugadores ?? [], this.partidas) : true);
+
 	/** Rondas que ya cuentan en la tabla, o `null` si todavía no se sabe. */
-	cerradas = $derived(this.torneo ? rondasCerradas(this.torneo, this.jugadores ?? [], this.partidas) : null);
+	cerradas = $derived(this.torneo && this.tablaAlDia !== false ? rondasCerradas(this.torneo, this.jugadores ?? [], this.partidas) : null);
 
 	/** El servidor confirmó lo último que se ve del torneo. Falso al abrir y sin señal. */
 	confirmado = $state(false);

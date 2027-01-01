@@ -6,6 +6,7 @@
 	import { getTournamentRole } from '$lib/services/roles';
 	import { RelojRonda } from '$lib/stores/relojRonda.svelte';
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
+	import { mantenerTabla } from '$lib/stores/tablaAlDia.svelte';
 	import AvisoTiempo from '$lib/components/tournaments/AvisoTiempo.svelte';
 	import Cruce from '$lib/components/tournaments/Cruce.svelte';
 	import EncabezadoTorneo from '$lib/components/tournaments/EncabezadoTorneo.svelte';
@@ -18,6 +19,7 @@
 
 	const vivo = new TorneoEnVivo(page.params.id as string);
 	const reloj = new RelojRonda(vivo);
+	mantenerTabla(vivo, () => !!esJuez);
 	onMount(() => vivo.abrir());
 	onDestroy(() => vivo.cerrar());
 
@@ -50,7 +52,7 @@
 		<AvisoTiempo ronda={reloj} partidas={vivo.partidas} />
 
 		{#if yo}
-			<Cruce {torneo} {yo} {jugadores} partida={vivo.partidas && miMesa?.partida} mesa={miMesa?.mesa ?? null} porTiempo={reloj.terminado} cerradas={vivo.cerradas} />
+			<Cruce {torneo} {yo} {jugadores} partida={vivo.partidas && miMesa?.partida} mesa={miMesa?.mesa ?? null} porTiempo={reloj.terminado} cerradas={vivo.cerradas} esJuez={!!esJuez} corto={(id: string) => vivo.corto(id)} />
 		{:else if torneo.status === 'completed' && primeros.length > 0}
 			<p class="mt-1.5 mb-2 text-2xl leading-7.5 font-semibold sm:mb-5 sm:text-3xl">{primeros.length === 1 ? 'Ganó' : 'Ganaron'} {primeros.map((p) => p.name).join(' y ')}</p>
 		{/if}
@@ -91,5 +93,5 @@
 {/snippet}
 
 {#snippet tabla()}
-	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} yo={yo?.id} note={torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
+	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} yo={yo?.id} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
 {/snippet}
