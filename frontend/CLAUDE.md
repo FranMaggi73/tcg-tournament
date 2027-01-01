@@ -123,7 +123,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - Las reglas solo dejan invitar a amigos, a nombre propio y a un torneo que uno organiza
 - `notificationService.sendInvite(...)` usa un id fijo por torneo y persona: no hay invitaciones repetidas
 - Expiración automática a los 7 días (`expiresAt`)
-- Al aceptar/rechazar, se marcan como leídas y se eliminan de Firestore con un delay de 500ms
+- Al aceptar o rechazar se borran en el momento, y la tarjeta y el contador se actualizan sin volver a leer. Si falla el ingreso al torneo, la invitación queda
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
 ## Resultados

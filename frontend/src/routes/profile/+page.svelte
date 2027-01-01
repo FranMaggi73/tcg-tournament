@@ -3,7 +3,6 @@
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
   import { getUserProfile, updateUserProfile, resolveUserProfiles } from '$lib/services/user';
   import { friendshipApi } from '$lib/services/friends';
-  import { tournamentApi } from '$lib/services/tournament_api';
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
   import { auth } from '$lib/services/firebase';
@@ -141,19 +140,22 @@
   async function handleJoinTournament(notification: Notification) {
     try {
       const playerName = profile?.displayName || authStore.user?.displayName || 'Jugador';
-      await tournamentApi.joinByCode(notification.inviteCode, playerName);
-      await notificationService.markAsReadAndDelete(notification.id);
-      await loadNotifications();
-      await refreshInvitationCount();
+      await notificationService.acceptInvite(notification, playerName);
+      await quitarInvitacion(notification.id);
     } catch (e: any) { alert(`Error al unirse: ${e.message}`); }
   }
 
   async function handleRejectInvite(notificationId: string) {
     try {
-      await notificationService.markAsReadAndDelete(notificationId);
-      await loadNotifications();
-      await refreshInvitationCount();
-    } catch {}
+      await notificationService.rejectInvite(notificationId);
+      await quitarInvitacion(notificationId);
+    } catch (e: any) { alert(`Error al rechazar: ${e.message}`); }
+  }
+
+  /** Saca la tarjeta y actualiza el contador con lo que ya está cargado, sin volver a leer. */
+  async function quitarInvitacion(notificationId: string) {
+    notifications = notifications.filter(n => n.id !== notificationId);
+    await refreshInvitationCount({ notifications, pendingRequestsCount: pendingRequests.length });
   }
 
   async function handleAddFriend() {

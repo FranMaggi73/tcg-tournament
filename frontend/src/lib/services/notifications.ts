@@ -1,6 +1,7 @@
 import { auth, db } from './firebase';
 import { collection, query as firestoreQuery, where, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError } from './acciones';
+import { tournamentApi } from './tournament_api';
 import type { Notification, Tournament } from '../types/firebase';
 
 export const notificationService = {
@@ -103,21 +104,14 @@ export const notificationService = {
 		}
 	},
 
-	/**
-	 * Marks a notification as read and deletes it after a short delay.
-	 */
-	async markAsReadAndDelete(notificationId: string) {
-		const notificationRef = doc(db, 'notifications', notificationId);
-		await updateDoc(notificationRef, { read: true });
-		// Delete after 500ms so the UI can show the "accepted" state briefly
-		setTimeout(async () => {
-			try {
-				await deleteDoc(notificationRef);
-			} catch (e) {
-				console.error('[notifications] Error deleting notification:', e);
-			}
-		}, 500);
+	/** Anota a la persona en el torneo y borra la invitación. Si no se pudo anotar, la invitación queda. */
+	async acceptInvite(invite: Notification, playerName: string) {
+		await tournamentApi.joinByCode(invite.inviteCode, playerName);
+		// Ya quedó anotada: si solo falla el borrado, no es un error de ingreso. La invitación vence sola.
+		await deleteDoc(doc(db, 'notifications', invite.id)).catch((e) => console.error('[notifications] Error deleting notification:', e));
 	},
+
+	rejectInvite: (notificationId: string) => accion(() => deleteDoc(doc(db, 'notifications', notificationId))),
 
 	/**
 	 * Marks a notification as read.
