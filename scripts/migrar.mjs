@@ -244,7 +244,7 @@ async function principal() {
 	} else if (quedan.length > 0) {
 		console.error(`\nERROR: todavía hay ${quedan.length} documentos con un email a la vista:\n  ${quedan.join('\n  ')}\nNo sigas con la publicación.`);
 		process.exitCode = 1;
-	} else console.log('\nNo quedan emails a la vista de otras personas.');
+	} else console.log('\nNo quedan emails a la vista de otras personas en torneos y perfiles.\nLos datos viejos de pedidos no se cuentan ni se tocan: quedan cerrados para todos al publicar las reglas nuevas.');
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

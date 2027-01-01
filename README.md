@@ -2,6 +2,8 @@
 
 App para organizar torneos suizos de Yu-Gi-Oh. Es una página estática (SvelteKit) que usa Firebase para entrar con Google y guardar los datos. **No tiene servidor** y funciona en el plan gratuito de Firebase (Spark).
 
+**En Windows, todos los comandos de esta página van en Git Bash** (viene con Git: clic derecho en la carpeta del repo → «Open Git Bash here»; en Windows 11 está en «Mostrar más opciones»). En PowerShell o CMD varios no funcionan.
+
 ## Probar en la PC
 
 Hace falta Node 22.18 o más nuevo y Java 25 o más nuevo (lo pide el emulador de Firestore).
@@ -38,7 +40,7 @@ Publica índices, reglas y hosting. La primera vez seguí la sección que viene.
 
 **La primera publicación se hace recién con el PR que saca los pedidos grupales ya mezclado en `main`**, y desde `main` al día. Antes de eso no hay que publicar nada.
 
-Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerlo **sin torneos en curso** y avisando que la app no se va a poder usar durante un rato. Los comandos van desde la raíz del repo; los que empiezan con `gcloud` también se pueden hacer desde la consola de Google Cloud.
+Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerlo **sin torneos en curso** y avisando que la app no se va a poder usar durante un rato. Los comandos van en Git Bash, desde la raíz del repo y siempre en la misma ventana. Los que empiezan con `gcloud` piden tener instalado Google Cloud CLI; si no, se pueden hacer desde la consola de Google Cloud.
 
 1. **Preparar.** `npm ci`, `npm --prefix frontend ci`, `npx firebase login`, y tener `frontend/.env.production` completo. Comprobá que las pruebas pasen.
 2. **Copia de seguridad (recomendada).** Las exportaciones de Firestore solo se pueden hacer mientras el proyecto siga en Blaze:
@@ -47,28 +49,31 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
    `npx firebase deploy --project tcg-tournament-51eba --only firestore:indexes`
 4. **Frenar el servidor viejo** sin borrarlo todavía, así nadie escribe con la forma anterior:
    `gcloud run services update tcg-backend --region southamerica-east1 --ingress internal --project tcg-tournament-51eba`
-5. **Simular la migración.** En la consola de Firebase → Configuración del proyecto → Cuentas de servicio, generá una clave, guardala **fuera del repo** y corré:
+5. **Simular la migración.** En la consola de Firebase → Configuración del proyecto → Cuentas de servicio, generá una clave y guardala **fuera del repo**, en tu carpeta de usuario y con el nombre `clave.json` (en Windows, `C:\Users\TU_USUARIO\clave.json`). Así el comando anda tal cual, porque `$HOME` es esa carpeta:
    ```sh
-   export GOOGLE_APPLICATION_CREDENTIALS="/ruta/a/la/clave.json"
+   export GOOGLE_APPLICATION_CREDENTIALS="$HOME/clave.json"
    npm run migrar -- --proyecto tcg-tournament-51eba
    ```
    No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. La cuenta no incluye los pedidos viejos, que quedan cerrados en el paso 7. Si avisa que un torneo «tiene rondas repetidas» y está **en curso**, es posible que no deje avanzar (pide resultados que no se ven): no es un problema para migrar, pero después de publicar conviene finalizarlo en lugar de seguirlo.
-6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Si un dato está mal, el error dice en qué documento y campo, sin mostrar emails: se corrige en la consola y se vuelve a correr. Se puede repetir sin problema.
+6. **Aplicar la migración**, si lo anterior está bien:
+   `npm run migrar -- --proyecto tcg-tournament-51eba --aplicar`. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Si un dato está mal, el error dice en qué documento y campo, sin mostrar emails: se corrige en la consola y se vuelve a correr. Se puede repetir sin problema.
    Lo que quedó de torneos ya eliminados se conserva sin emails; con `--aplicar --borrar-huerfanos` se borra.
 7. **Publicar las reglas, nunca antes de migrar** (sin la migración, alguien podría ocupar el código de un torneo viejo), y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados. Desde ese momento nadie puede leer los pedidos viejos ni los emails que tienen:
    `npx firebase deploy --project tcg-tournament-51eba --only firestore:rules`
-8. **Publicar la app:** `npm --prefix frontend run build` y después
+8. **Repetir la migración**, después de esperar esos 10 minutos y antes de publicar la app. Si alguien entró con la app vieja entre los pasos 6 y 7, su email quedó guardado y se puede leer; esto lo saca:
+   `npm run migrar -- --proyecto tcg-tournament-51eba --aplicar`. Otra vez **tiene que decir que no queda ninguno**; si no, no sigas. Si cerraste la ventana, repetí antes el `export` del paso 5.
+9. **Publicar la app:** `npm --prefix frontend run build` y después
    `npx firebase deploy --project tcg-tournament-51eba --only hosting`
-9. **Comprobar** en la consola de Firebase → Authentication que Google sea el único ingreso habilitado, y **probar** con dos cuentas: crear un torneo, anotarse con el código, jugar una ronda, finalizarlo y borrarlo.
-10. **Borrar lo pago,** cuando todo ande bien. Mirá antes qué hay en cada lugar:
+10. **Comprobar** en la consola de Firebase → Authentication que Google sea el único ingreso habilitado, y **probar** con dos cuentas: crear un torneo, anotarse con el código, jugar una ronda, finalizarlo y borrarlo.
+11. **Borrar lo pago,** cuando todo ande bien. Mirá antes qué hay en cada lugar:
     - Cloud Run: `gcloud run services delete tcg-backend --region southamerica-east1 --project tcg-tournament-51eba`
     - Las imágenes `gcr.io/tcg-tournament-51eba/tcg-backend`, en Artifact Registry o Container Registry.
     - El bucket `artifacts.tcg-tournament-51eba.appspot.com`, si existe y solo tiene esas imágenes.
     - El bucket de la copia de seguridad, después de bajarla si la querés conservar.
-11. **Volver a Spark.** Consola de Firebase → Uso y facturación → Detalles y configuración → Modificar plan → Spark. En Google Cloud → Facturación, comprobá que el proyecto ya no tenga una cuenta asociada.
-12. **Borrar la clave** de la migración y las que usaba el servidor viejo (Google Cloud → IAM → Cuentas de servicio → Claves).
+12. **Volver a Spark.** Consola de Firebase → Uso y facturación → Detalles y configuración → Modificar plan → Spark. En Google Cloud → Facturación, comprobá que el proyecto ya no tenga una cuenta asociada.
+13. **Borrar la clave** de la migración y las que usaba el servidor viejo (Google Cloud → IAM → Cuentas de servicio → Claves).
 
-**Si algo sale mal antes del paso 10:** en Firebase Hosting y en las reglas de Firestore se puede volver a la versión anterior desde el historial de la consola, y el servidor viejo se reactiva con el comando del paso 4 y `--ingress all`. Ojo: después de migrar, la app vieja no encuentra los códigos de invitación ni los emails; para volver del todo hace falta restaurar la copia del paso 2.
+**Si algo sale mal antes del paso 11:** en Firebase Hosting y en las reglas de Firestore se puede volver a la versión anterior desde el historial de la consola, y el servidor viejo se reactiva con el comando del paso 4 y `--ingress all`. Ojo: después de migrar, la app vieja no encuentra los códigos de invitación ni los emails; para volver del todo hace falta restaurar la copia del paso 2.
 
 ### Qué hace la migración
 
