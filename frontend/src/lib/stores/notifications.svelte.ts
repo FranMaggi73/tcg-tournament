@@ -3,8 +3,6 @@ import { friendshipApi } from '$lib/services/friends';
 import { notificationService } from '$lib/services/notifications';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '$lib/services/firebase';
-import { db } from '$lib/services/firebase';
-import { collection, getDocs, query, where } from 'firebase/firestore';
 import type { Notification } from '$lib/types/firebase';
 
 interface InvitationCount {
@@ -24,12 +22,16 @@ let unsubscribe: (() => void) | null = null;
 let lastRefreshed = 0;
 
 // FIX F2: interfaz para pasar datos ya cargados y evitar re-fetches.
-// profile/+page.svelte ya tiene notifications, pendingRequests y pedidoNotifications
-// cargados; pasarlos acá evita duplicar todas esas lecturas de Firestore.
+// profile/+page.svelte ya tiene notifications y pendingRequests cargados; pasarlos acá evita duplicar todas esas lecturas de Firestore.
 interface RefreshOptions {
 	notifications?: Notification[];
 	pendingRequestsCount?: number;
-	pedidoNotifsCount?: number;
+}
+
+/** Empieza de cero. Se llama al abrir cada sesión, para no mostrar el número de la cuenta anterior. */
+export function resetInvitationCount() {
+	invitationCountStore.count = 0;
+	lastRefreshed = 0;
 }
 
 export async function refreshInvitationCount(opts?: RefreshOptions) {
@@ -44,31 +46,26 @@ export async function refreshInvitationCount(opts?: RefreshOptions) {
 	const now = Date.now();
 	if (!opts && now - lastRefreshed < 30_000) return;
 
+	const uid = authStore.user.uid;
 	invitationCountStore.isLoading = true;
 	try {
-		const uid = authStore.user.uid;
-
-		const [notifications, pendingRequests, pedidoNotifs] = await Promise.all([
+		const [notifications, pendingRequests] = await Promise.all([
 			// FIX F2: usar datos ya cargados si se pasan, evitando el re-fetch
 			opts?.notifications !== undefined
 				? Promise.resolve(opts.notifications)
 				: notificationService.getNotifications(uid),
 			opts?.pendingRequestsCount !== undefined
 				? Promise.resolve(new Array(opts.pendingRequestsCount))
-				: friendshipApi.getPendingRequests().catch(() => []),
-			opts?.pedidoNotifsCount !== undefined
-				? Promise.resolve({ docs: new Array(opts.pedidoNotifsCount) })
-				: getDocs(query(
-						collection(db, `notificaciones_pedido/${uid}/items`),
-						where('leida', '==', false)
-					)).catch(() => ({ docs: [] }))
+				: friendshipApi.getPendingRequests().catch(() => [])
 		]);
+
+		// Cambió la cuenta mientras se leía: este número ya no es de quien está mirando.
+		if (authStore.user?.uid !== uid) return;
 
 		const unreadTournamentInvites = notifications.filter(n => !n.read).length;
 		const unreadFriendRequests = pendingRequests.length;
-		const unreadPedidoNotifs = pedidoNotifs.docs.length;
 
-		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests + unreadPedidoNotifs;
+		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests;
 
 		// Actualizar timestamp solo después de un fetch real (no con datos externos)
 		if (!opts) {

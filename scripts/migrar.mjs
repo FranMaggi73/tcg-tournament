@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Pasa los datos viejos a la forma que usa la app sin servidor. Por defecto SOLO SIMULA: no escribe nada.
+// Pasa los datos viejos de torneos y perfiles a la forma que usa la app sin servidor. Por defecto SOLO SIMULA: no escribe nada.
 //
 //   node scripts/migrar.mjs --proyecto ID                                simula y muestra qué cambiaría
 //   node scripts/migrar.mjs --proyecto ID --aplicar                      guarda los cambios
@@ -46,16 +46,16 @@ async function leerCuentas(auth) {
 	return { uids, nombres };
 }
 
-/** Documentos que todavía muestran un email donde lo puede leer otra persona. También mira restos de lo ya borrado. */
+/**
+ * Documentos que todavía muestran un email donde lo puede leer otra persona. También mira restos de lo ya borrado.
+ * Los de los pedidos viejos no cuentan: las reglas ya no dejan leerlos a nadie.
+ */
 export async function emailsPublicos(db) {
 	const visto = (...campos) => (d) => campos.some((c) => (c === 'email' ? !!d.get(c) : EMAIL.test(d.get(c) ?? '')));
-	const [perfiles, jugadores, participantes] = await Promise.all([
-		db.collection('users').get(), db.collectionGroup('players').get(), db.collectionGroup('participantes').get()
-	]);
+	const [perfiles, jugadores] = await Promise.all([db.collection('users').get(), db.collectionGroup('players').get()]);
 	return [
 		...perfiles.docs.filter(visto('email', 'displayName')),
-		...jugadores.docs.filter(visto('email', 'name')),
-		...participantes.docs.filter(visto('email', 'nombre'))
+		...jugadores.docs.filter(visto('email', 'name'))
 	].map((d) => d.ref.path);
 }
 
@@ -95,13 +95,13 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 
 	const { uids, nombres } = await leerCuentas(auth);
 
-	/** De lo que quedó de un torneo o pedido ya borrado, saca los emails sin borrar nada más. */
-	const limpiarRestos = async (coleccion, campo) =>
+	/** De lo que quedó de un torneo ya borrado, saca los emails sin borrar nada más. */
+	const limpiarRestos = async (coleccion) =>
 		guardar((await coleccion.get()).docs
-			.filter((d) => 'email' in d.data() || EMAIL.test(d.get(campo) ?? ''))
+			.filter((d) => 'email' in d.data() || EMAIL.test(d.get('name') ?? ''))
 			.map((d) => ({
-				tipo: 'editar', ref: d.ref, datos: { email: FieldValue.delete(), [campo]: nombreLimpio(d.get(campo)) },
-				que: 'restos de torneos o pedidos ya eliminados: sacar emails públicos'
+				tipo: 'editar', ref: d.ref, datos: { email: FieldValue.delete(), name: nombreLimpio(d.get('name')) },
+				que: 'restos de torneos ya eliminados: sacar emails públicos'
 			})));
 
 	// Perfiles: el email quedaba a la vista de cualquiera con sesión. De paso se completa lo que las reglas piden.
@@ -123,7 +123,7 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 		const snap = await ref.get();
 		if (!snap.exists) {
 			sumar(borrarHuerfanos ? 'torneos ya eliminados: borrar restos' : 'torneos ya eliminados con restos (se borran con --borrar-huerfanos)');
-			if (!borrarHuerfanos) await limpiarRestos(ref.collection('players'), 'name');
+			if (!borrarHuerfanos) await limpiarRestos(ref.collection('players'));
 			else if (aplicar) await db.recursiveDelete(ref);
 			return;
 		}
@@ -217,37 +217,6 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 		await guardar(cambios);
 	});
 
-	for (const ref of await db.collection('pedidos').listDocuments()) await en(ref.path, async () => {
-		const p = await ref.get();
-		if (!p.exists) {
-			sumar(borrarHuerfanos ? 'pedidos ya eliminados: borrar restos' : 'pedidos ya eliminados con restos (se borran con --borrar-huerfanos)');
-			if (!borrarHuerfanos) await limpiarRestos(ref.collection('participantes'), 'nombre');
-			else if (aplicar) await db.recursiveDelete(ref);
-			return;
-		}
-		const d = p.data();
-		const cambios = [];
-		if (!CODIGO.test(d.inviteCode ?? '')) log(`  aviso: el pedido «${d.nombre}» (${p.id}) no tiene un código válido.`);
-		else if (!(await db.doc(`pedido_codes/${d.inviteCode}`).get()).exists) {
-			cambios.push({
-				tipo: 'crear', origen: p.ref.path, ref: db.doc(`pedido_codes/${d.inviteCode}`),
-				datos: { pedidoId: p.id, organizadorId: d.organizadorId, nombre: d.nombre, vendedor: d.vendedor, estado: d.estado },
-				que: 'pedidos: crear la ficha del link'
-			});
-		}
-		for (const q of (await p.ref.collection('participantes').get()).docs) await en(q.ref.path, async () => {
-			const { email, fcmToken, nombre, totalCartas } = q.data();
-			if (email === undefined && fcmToken === undefined && nombreLimpio(nombre) === nombre && totalCartas !== undefined) return;
-			// Con esta cuenta, las reglas saben a quién puede sacar el organizador al cerrar.
-			const cartas = totalCartas ?? (await q.ref.collection('cartas').count().get()).data().count;
-			cambios.push({
-				tipo: 'editar', ref: q.ref,
-				datos: { email: FieldValue.delete(), fcmToken: FieldValue.delete(), nombre: nombreLimpio(nombre), totalCartas: cartas },
-				que: 'pedidos: sacar emails y contar las cartas de cada participante'
-			});
-		});
-		await guardar(cambios);
-	});
 	return cuenta;
 }
 
@@ -275,7 +244,7 @@ async function principal() {
 	} else if (quedan.length > 0) {
 		console.error(`\nERROR: todavía hay ${quedan.length} documentos con un email a la vista:\n  ${quedan.join('\n  ')}\nNo sigas con la publicación.`);
 		process.exitCode = 1;
-	} else console.log('\nNo quedan emails a la vista de otras personas.');
+	} else console.log('\nNo quedan emails a la vista de otras personas en torneos y perfiles.\nLos datos viejos de pedidos no se cuentan ni se tocan: quedan cerrados para todos al publicar las reglas nuevas.');
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

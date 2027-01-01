@@ -45,13 +45,13 @@
 </script>
 
 <div class="p-8 max-w-5xl mx-auto">
-	<header class="flex justify-between items-center mb-8">
+	<header class="flex max-lg:flex-wrap max-lg:gap-4 justify-between items-center mb-8">
 		<div>
 			<h1 class="text-3xl font-bold text-primary">Torneos</h1>
 			<p class="text-base-content/60">Gestiona los eventos que has creado y los que participas</p>
 		</div>
 
-		<div class="flex gap-2">
+		<div class="flex max-lg:flex-wrap gap-2">
 			<button class="btn btn-outline btn-primary" onclick={() => isJoinModalOpen = true}>
 				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
 					<path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
