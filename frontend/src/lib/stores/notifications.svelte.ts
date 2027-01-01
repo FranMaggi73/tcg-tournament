@@ -28,6 +28,12 @@ interface RefreshOptions {
 	pendingRequestsCount?: number;
 }
 
+/** Empieza de cero. Se llama al abrir cada sesión, para no mostrar el número de la cuenta anterior. */
+export function resetInvitationCount() {
+	invitationCountStore.count = 0;
+	lastRefreshed = 0;
+}
+
 export async function refreshInvitationCount(opts?: RefreshOptions) {
 	if (!authStore.user) {
 		invitationCountStore.count = 0;
@@ -40,10 +46,9 @@ export async function refreshInvitationCount(opts?: RefreshOptions) {
 	const now = Date.now();
 	if (!opts && now - lastRefreshed < 30_000) return;
 
+	const uid = authStore.user.uid;
 	invitationCountStore.isLoading = true;
 	try {
-		const uid = authStore.user.uid;
-
 		const [notifications, pendingRequests] = await Promise.all([
 			// FIX F2: usar datos ya cargados si se pasan, evitando el re-fetch
 			opts?.notifications !== undefined
@@ -53,6 +58,9 @@ export async function refreshInvitationCount(opts?: RefreshOptions) {
 				? Promise.resolve(new Array(opts.pendingRequestsCount))
 				: friendshipApi.getPendingRequests().catch(() => [])
 		]);
+
+		// Cambió la cuenta mientras se leía: este número ya no es de quien está mirando.
+		if (authStore.user?.uid !== uid) return;
 
 		const unreadTournamentInvites = notifications.filter(n => !n.read).length;
 		const unreadFriendRequests = pendingRequests.length;

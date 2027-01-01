@@ -5,7 +5,7 @@
 	import { logout } from '$lib/services/auth-utils';
 	import { onMount } from 'svelte';
 	import { getUserProfile } from '$lib/services/user';
-	import { invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
+	import { invitationCountStore, refreshInvitationCount, resetInvitationCount } from '$lib/stores/notifications.svelte';
 
 	let { collapsed = $bindable(false), mobileOpen = $bindable(false) } = $props<{
 		collapsed: boolean
@@ -17,6 +17,8 @@
 	let displayName = $derived(currentProfile?.displayName || authStore.user?.displayName || 'Duelista');
 
 	onMount(async () => {
+		// El menú se monta una vez por sesión.
+		resetInvitationCount();
 		const mq = window.matchMedia('(max-width: 639px)');
 		isMobile = mq.matches;
 		mq.addEventListener('change', e => (isMobile = e.matches));

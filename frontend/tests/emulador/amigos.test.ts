@@ -7,7 +7,7 @@ vi.mock('$lib/stores/auth.svelte', () => ({ authStore: { get user() { return ses
 const { friendshipApi } = await import('$lib/services/friends');
 const { notificationService } = await import('$lib/services/notifications');
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { invitationCountStore, refreshInvitationCount } = await import('$lib/stores/notifications.svelte');
+const { invitationCountStore, refreshInvitationCount, resetInvitationCount } = await import('$lib/stores/notifications.svelte');
 type Tournament = import('$lib/types/firebase').Tournament;
 
 beforeAll(async () => {
@@ -121,4 +121,25 @@ it('responder una solicitud de amistad baja el contador sin leer de nuevo; si fa
 	await friendshipApi.updateStatus(de('juez').id, 'declined');
 	expect(await friendshipApi.getPendingRequests()).toEqual([]);
 	expect((await friendshipApi.getFriends()).map((f) => f.user1Id)).toEqual(['mia']);
+});
+
+it('al cambiar de cuenta no queda el contador de la anterior', async () => {
+	como('ana');
+	resetInvitationCount();
+	await refreshInvitationCount();
+	expect(invitationCountStore.count).toBe(2);
+
+	como('mia');
+	resetInvitationCount();
+	expect(invitationCountStore.count).toBe(0);
+	await refreshInvitationCount();
+	expect(invitationCountStore.count).toBe(0);
+
+	// Si la cuenta cambia mientras se lee, el número de la anterior se descarta.
+	como('ana');
+	resetInvitationCount();
+	const lectura = refreshInvitationCount();
+	como('mia');
+	await lectura;
+	expect(invitationCountStore.count).toBe(0);
 });
