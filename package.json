@@ -1,0 +1,14 @@
+{
+	"name": "tcg-tournament",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"emuladores": "firebase emulators:start --project demo-tcg --only auth,firestore",
+		"test:emulador": "firebase emulators:exec --project demo-tcg --only auth,firestore \"npm --prefix frontend run test:emulador\"",
+		"migrar": "node scripts/migrar.mjs"
+	},
+	"devDependencies": {
+		"firebase-admin": "^14.7.0",
+		"firebase-tools": "^16.0.1"
+	}
+}
