@@ -1,5 +1,5 @@
 import { auth, db } from './firebase';
-import { collection, query as firestoreQuery, where, getDoc, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, query as firestoreQuery, where, getDoc, getDocs, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError, usuarioActual } from './acciones';
 import { InscripcionCerrada, tournamentApi } from './tournament_api';
 import type { Notification, Tournament } from '../types/firebase';
@@ -124,13 +124,5 @@ export const notificationService = {
 		await deleteDoc(doc(db, 'notifications', invite.id)).catch((e) => console.error('[notifications] Error deleting notification:', e));
 	},
 
-	rejectInvite: (notificationId: string) => accion(() => deleteDoc(doc(db, 'notifications', notificationId))),
-
-	/**
-	 * Marks a notification as read.
-	 */
-	async markAsRead(notificationId: string) {
-		const notificationRef = doc(db, 'notifications', notificationId);
-		return await updateDoc(notificationRef, { read: true });
-	}
+	rejectInvite: (notificationId: string) => accion(() => deleteDoc(doc(db, 'notifications', notificationId)))
 };

@@ -3,8 +3,8 @@
 ## Stack
 - SvelteKit 2 + TypeScript
 - Svelte 5 Runes (`$state`, `$derived`, `$derived.by`, `$effect`, `$props`, `$bindable`)
-- Tailwind CSS 4 + DaisyUI 5 (temas propios `mesa-dia` y `mesa-noche`, en `app.css`)
-- Heroicons
+- Tailwind CSS 4 + DaisyUI 5 (temas propios `hub-claro` y `hub-oscuro`, en `app.css`)
+- Íconos propios en `ui/Icono.svelte` y una sola letra, Familjen Grotesk, guardada en el repo
 - Firebase SDK 12 (Firestore real-time + Auth)
 - Vite 8 + Vitest 4
 
@@ -19,15 +19,19 @@
 ## Estructura
 ```
 src/
-├── app.css                   # Los dos temas, la letra y las utilidades `titulo`, `papeleta` y `pagina`
+├── app.css                   # Los dos temas, la letra y las utilidades `pagina`, `campo`, `btn-suave`, `boton-icono` y `toque`
 ├── lib/
+│   ├── assets/letra/         # La letra y su licencia (SIL OFL 1.1): van siempre juntas
+│   ├── ancho.svelte.ts       # `escritorio`: si entran las partidas y la tabla lado a lado
+│   ├── barra.svelte.ts       # `ponerEnBarra`: lo que cada página suma a la barra de arriba
+│   ├── nombres.ts            # `acortar`: nombres largos en un renglón, sin confundir a dos personas
 │   ├── avisos.svelte.ts      # avisar, avisarError, confirmar, copiar (en lugar de alert y confirm)
 │   ├── textos.ts             # Cómo se dicen estados, puestos y porcentajes; links de invitación
 │   ├── components/
-│   │   ├── Barra.svelte                    # Barra de arriba: inicio, y perfil con el contador
-│   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca
+│   │   ├── Barra.svelte                    # La única barra: la marca lleva al inicio y la foto, con los pendientes, al perfil
+│   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca, Nombre, Recorrido
 │   │   └── tournaments/
-│   │       ├── Cruce.svelte                 # «Tu partida»: el rival enfrente, vos abajo
+│   │       ├── Cruce.svelte                 # «Tu partida»: contra quién, en qué mesa y cómo salió
 │   │       ├── ListaPartidas.svelte         # Partidas de la ronda, para mirar
 │   │       ├── MatchResultEditor.svelte     # Carga de resultados en dos toques
 │   │       ├── StandingsTable.svelte        # Tabla, explicación de los desempates y CSV
@@ -39,6 +43,7 @@ src/
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
 │   ├── torneo/desempate.ts   # Explica por qué alguien quedó arriba de otro (no calcula nada)
+│   ├── torneo/recorrido.ts   # Qué rondas ganó y perdió cada uno, solo si es seguro
 │   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
@@ -48,7 +53,7 @@ src/
 │   │   ├── auth-utils.ts     # logout helper
 │   │   ├── export.ts         # CSV export (generateStandingsCSV, downloadCSV)
 │   │   ├── firebase.ts       # Firebase init (auth, db)
-│   │   ├── notifications.ts  # Firestore notifications (sendInvite, getNotifications, markAsRead...)
+│   │   ├── notifications.ts  # Firestore notifications (sendInvite, getNotifications...)
 │   │   ├── roles.ts          # judge/viewer role derivation (getTournamentRole)
 │   │   ├── tournament.ts     # Lecturas y suscripciones de torneos
 │   │   └── user.ts           # User profile resolution + cache (ensureUserProfile, resolveUserProfiles...)
@@ -131,14 +136,19 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
 
 ## Diseño
-- **Idea:** la mesa de duelo vista desde tu silla. Fondo de tapete, papeletas encima, y el azafrán (`primary`) solo para la acción principal y para «vos». Sin logos, cartas ni letras de Konami.
-- Los colores salen siempre del tema. Además de los de DaisyUI están `text-tenue` (texto secundario, contraste AA), `border-contorno` (bordes de campos y botones) y `text-marca`. Nada de `opacity-*` para apagar texto.
-- Claro y oscuro siguen el modo del celular: todo cambio se mira en los dos.
-- `btn` e `input` miden 44 px por el tema. No usar `btn-sm` ni `btn-xs`.
+- **Idea:** compacto, blanco y con un solo violeta (`primary`), que se usa para la acción principal, para lo propio y para las rondas ganadas. La jerarquía sale del tamaño, el peso y el espacio. Sin cajas de más, sin etiquetas arriba de los títulos, sin adornos. Sin logos, cartas ni letras de Konami.
+- **El recorrido** (`ui/Recorrido.svelte`) es el rasgo propio: una marca por ronda, que sube si la ganó y baja si la perdió. Sale de los datos que ya tiene cada jugador. Si no es seguro qué ronda perdió, muestra ganadas y perdidas (`2–1`): **nunca una marca que pueda estar mal**.
+- En la tabla las líneas van solo donde cambian los puntos.
+- Con 8 jugadores todo entra sin scroll en un celular de 390 × 844: antes de sumar un renglón, ver si va en uno que ya está.
+- Los colores salen siempre del tema. Además de los de DaisyUI están `text-tenue` (texto secundario, contraste AA), `border-contorno`, `text-marca` y los fondos `bg-suave` y `bg-suave-2`. Nada de `opacity-*` para apagar texto.
+- Claro y oscuro siguen el modo del dispositivo: todo cambio se mira en los dos.
+- Lo que se toca mide 44 px. Si tiene que verse más chico, `btn-sm` va con `toque`, que estira la zona táctil. En un renglón con un solo botón, el botón cubre todo el renglón.
 - Una acción que no se puede deshacer pide `confirmar()`; si se puede, se hace y se ofrece «Deshacer» en el aviso.
 - El número de mesa sale del orden en que Firestore devuelve las partidas (`enMesas`): es igual en todos los celulares y no se guarda.
 
 ## Barra (`Barra.svelte`)
+- Es la única navegación: 48 px arriba, sin menú. Cerrar sesión está en el perfil.
+- Una página suma su título o sus acciones con `ponerEnBarra({ titulo, acciones })`, así no gasta otro renglón. En un torneo van ahí volver y el nombre (`EncabezadoTorneo.svelte`).
 - Se monta una vez por cuenta: pone el contador en cero y llama a `refreshInvitationCount()`
 - Lo que se leyó para el contador lo muestran también el inicio (`invitationCountStore.invites`) y el perfil (`recentInvitations()`), sin volver a leer
 
@@ -150,7 +160,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
 ## Resultados
-- El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos.
+- El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos. Para corregir se toca el resultado o su lápiz.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 

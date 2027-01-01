@@ -8,12 +8,12 @@
 </script>
 
 <fieldset>
-	<legend class="mb-1.5 font-semibold">Partidas</legend>
+	<legend class="mb-1 font-medium">Partidas</legend>
 	<div class="grid grid-cols-2 gap-2">
 		{#each opciones as o (o.valor)}
-			<label class="flex cursor-pointer flex-col rounded-field border border-contorno p-3 has-checked:border-marca has-checked:bg-primary has-checked:text-primary-content has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-secondary">
+			<label class="flex cursor-pointer flex-col rounded-field border border-base-300 px-3 py-2 hover:bg-base-200 has-checked:border-marca has-checked:bg-suave has-checked:text-marca has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-marca">
 				<input type="radio" class="sr-only" name="formato-{id}" value={o.valor} bind:group={format} />
-				<span class="titulo text-xl">{o.texto}</span>
+				<span class="font-semibold">{o.texto}</span>
 				<span class="text-sm">{o.detalle}</span>
 			</label>
 		{/each}

@@ -20,13 +20,14 @@
 </script>
 
 <dialog bind:this={dialogo} class="modal modal-bottom sm:modal-middle" aria-labelledby="{id}-titulo" onclose={onClose}>
-	<div class="modal-box flex max-h-[90dvh] flex-col gap-4 border border-base-300 p-5">
-		<div class="flex items-start justify-between gap-3">
-			<h2 id="{id}-titulo" class="pt-2 text-2xl">{titulo}</h2>
-			<button class="btn btn-ghost btn-square -mt-1 -mr-2" aria-label="Cerrar" onclick={onClose}><Icono nombre="cerrar" /></button>
+	<div class="modal-box flex max-h-[90dvh] flex-col gap-3 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-none sm:max-w-md sm:p-5">
+		<div class="flex items-center justify-between gap-3">
+			<h2 id="{id}-titulo" class="text-xl">{titulo}</h2>
+			<button class="boton-icono -my-1 -mr-2.5" aria-label="Cerrar" onclick={onClose}><Icono nombre="cerrar" class="size-4" /></button>
 		</div>
-		<div class="min-h-0 overflow-y-auto">{@render children()}</div>
-		<div class="grid gap-2 sm:flex sm:flex-row-reverse">{@render acciones()}</div>
+		<!-- El margen deja ver entero el contorno del foco. -->
+		<div class="-mx-1 min-h-0 overflow-y-auto p-1">{@render children()}</div>
+		<div class="flex flex-row-reverse gap-2 *:flex-1 sm:*:flex-none">{@render acciones()}</div>
 	</div>
 	<button class="modal-backdrop" tabindex="-1" aria-label="Cerrar" onclick={onClose}></button>
 </dialog>

@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { ponerEnBarra } from '$lib/barra.svelte';
 	import { avisar, avisarError, mensajeDe } from '$lib/avisos.svelte';
 	import { miNombre } from '$lib/services/anotarse';
 	import { notificationService } from '$lib/services/notifications';
 	import { tournamentApi } from '$lib/services/tournament_api';
+	import type { MyTournament } from '$lib/services/tournament';
 	import { cargarMisTorneos, misTorneos, olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
 	import { descartarInvitacion, invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 	import { leerCodigo, plural } from '$lib/textos';
@@ -23,6 +25,7 @@
 	let verTodos = $state(false);
 
 	onMount(cargarMisTorneos);
+	ponerEnBarra({ acciones: crear });
 
 	// Se dibuja todo junto, así nada se corre justo cuando alguien va a tocar un botón.
 	let listo = $state(false);
@@ -86,105 +89,91 @@
 
 <svelte:head><title>Torneos · YGO Hub</title></svelte:head>
 
-{#if !listo}<Cargando texto="Buscando tus torneos…" />{/if}
-<div class="pagina grid items-start gap-8 lg:grid-cols-[1fr_20rem] lg:grid-rows-[auto_1fr] {listo ? '' : 'hidden'}">
-	<h1 class="sr-only">Tus torneos</h1>
+{#snippet crear()}<button class="btn btn-ghost btn-sm toque px-2 text-marca" onclick={() => (creando = true)}><Icono nombre="mas" class="size-4" />Crear</button>{/snippet}
 
-	<!-- Primero lo urgente: invitaciones y torneos en curso. -->
-	<div class="grid min-w-0 gap-8 empty:hidden">
-		{#if invitaciones.length > 0 || invitationCountStore.requests > 0}
-			<section class="grid gap-2" aria-labelledby="t-invitaciones">
-				<h2 id="t-invitaciones" class="text-xl text-tenue">Te invitaron</h2>
+<!-- Cada renglón dice en qué está su torneo: los títulos de grupo quedan para quien usa lector de pantalla. -->
+{#snippet grupo(titulo: string, filas: MyTournament[])}
+	<section>
+		<h2 class="sr-only">{titulo}</h2>
+		<ul>
+			{#each filas as entrada (entrada.tournament.id)}<FilaTorneo {entrada} codigo={entrada.isJudge && entrada.tournament.status === 'registration' ? misTorneos.codigos[entrada.tournament.id] : ''} />{/each}
+		</ul>
+	</section>
+{/snippet}
+
+{#snippet anotarse()}
+	<!-- El botón aparece recién cuando hay algo escrito. -->
+	<form class="relative" onsubmit={(e) => (e.preventDefault(), anotarme())}>
+		<input
+			type="text"
+			class="campo pr-24"
+			placeholder="Anotate con un código o link"
+			aria-label="Código o link para anotarte"
+			autocapitalize="none"
+			autocomplete="off"
+			spellcheck="false"
+			enterkeyhint="go"
+			bind:value={codigo}
+			aria-invalid={!!errorCodigo}
+			aria-describedby={errorCodigo ? 'codigo-error' : undefined}
+		/>
+		{#if codigo.trim()}
+			<button class="btn btn-primary btn-sm toque absolute top-1 right-1" disabled={anotando}>
+				{#if anotando}<span class="loading loading-spinner loading-xs"></span>{/if}Anotarme
+			</button>
+		{/if}
+		{#if errorCodigo}<p id="codigo-error" class="pt-1 text-sm text-error" role="alert">{errorCodigo}</p>{/if}
+	</form>
+{/snippet}
+
+{#snippet invitados()}
+	{#if invitaciones.length > 0 || invitationCountStore.requests > 0}
+		<section aria-labelledby="t-invitaciones">
+			<h2 id="t-invitaciones" class="sr-only">Te invitaron</h2>
+			<ul>
 				{#each invitaciones as n (n.id)}
-					<div class="papeleta flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
-						<p class="titulo min-w-40 flex-1 text-xl">{n.tournamentName}</p>
-						<div class="flex gap-2">
-							<button class="btn btn-ghost" disabled={!!respondiendo} onclick={() => responder(n, false)}>No voy</button>
-							<button class="btn btn-primary" disabled={!!respondiendo} onclick={() => responder(n, true)}>
-								{#if respondiendo === n.id}<span class="loading loading-spinner loading-sm"></span>{/if}
-								Anotarme
-							</button>
-						</div>
-					</div>
+					<li class="flex min-h-11 items-center gap-1">
+						<span class="min-w-0 flex-1 truncate" title={n.tournamentName}>Te invitaron a <span class="font-medium">{n.tournamentName}</span></span>
+						<button class="boton-icono" aria-label="No voy a {n.tournamentName}" title="No voy" disabled={!!respondiendo} onclick={() => responder(n, false)}><Icono nombre="cerrar" class="size-4" /></button>
+						<button class="btn btn-suave btn-sm toque" disabled={!!respondiendo} onclick={() => responder(n, true)}>
+							{#if respondiendo === n.id}<span class="loading loading-spinner loading-xs"></span>{/if}Anotarme
+						</button>
+					</li>
 				{/each}
 				{#if invitationCountStore.requests > 0}
-					<a href="/profile" class="papeleta flex min-h-12 items-center justify-between gap-3 px-4 py-2 hover:border-contorno">
-						{plural(invitationCountStore.requests, 'solicitud de amistad', 'solicitudes de amistad')} por responder
-						<Icono nombre="adelante" class="size-5 text-tenue" />
-					</a>
+					<li><a href="/profile" class="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-field px-2 hover:bg-base-200 active:bg-base-300">{plural(invitationCountStore.requests, 'solicitud de amistad', 'solicitudes de amistad')}<Icono nombre="adelante" class="size-4 text-contorno" /></a></li>
 				{/if}
-			</section>
-		{/if}
+			</ul>
+		</section>
+	{/if}
+{/snippet}
 
-		{#if enJuego.length > 0}
-			<section>
-				<h2 class="mb-2 text-xl text-tenue">En juego</h2>
-				<ul class="grid gap-2">
-					{#each enJuego as entrada (entrada.tournament.id)}<FilaTorneo {entrada} />{/each}
-				</ul>
-			</section>
-		{/if}
-	</div>
-
-	<section class="papeleta grid gap-3 p-4 lg:col-start-2 lg:row-start-1 lg:row-span-2" aria-label="Sumarme o crear un torneo">
-		<label class="titulo text-xl" for="codigo">¿Te pasaron un código?</label>
-		<div class="flex gap-2">
-			<input
-				id="codigo"
-				type="text"
-				class="input min-w-0 flex-1 border-contorno font-mono"
-				placeholder="Código o link"
-				autocapitalize="none"
-				autocomplete="off"
-				spellcheck="false"
-				enterkeyhint="go"
-				bind:value={codigo}
-				aria-invalid={!!errorCodigo}
-				aria-describedby={errorCodigo ? 'codigo-error' : undefined}
-				onkeydown={(e) => e.key === 'Enter' && anotarme()}
-			/>
-			<button class="btn btn-secondary" disabled={!codigo.trim() || anotando} onclick={anotarme}>
-				{#if anotando}<span class="loading loading-spinner loading-sm"></span>{/if}
-				Anotarme
-			</button>
-		</div>
-		{#if errorCodigo}<p id="codigo-error" class="text-sm text-error" role="alert">{errorCodigo}</p>{/if}
-		<button class="btn btn-primary" onclick={() => (creando = true)}><Icono nombre="mas" />Crear torneo</button>
-	</section>
-
-	<div class="grid min-w-0 gap-8">
-		{#if misTorneos.fallo && !misTorneos.lista}
-			<Vacio titulo="No se pudieron leer tus torneos">
-				<p>Revisá internet y probá de nuevo.</p>
-				<button class="btn btn-primary" onclick={cargarMisTorneos}>Probar de nuevo</button>
-			</Vacio>
-		{:else if misTorneos.lista?.length === 0}
-			<Vacio titulo="Todavía no jugaste ningún torneo">
-				<p>Anotate con el código que te pasaron, o creá uno y mandá el link al grupo.</p>
-			</Vacio>
-		{:else}
-			{#if abiertos.length > 0}
-				<section>
-					<h2 class="mb-2 text-xl text-tenue">Inscripción abierta</h2>
-					<ul class="grid gap-2">
-						{#each abiertos as entrada (entrada.tournament.id)}<FilaTorneo {entrada} codigo={entrada.isJudge ? misTorneos.codigos[entrada.tournament.id] : ''} />{/each}
-					</ul>
-				</section>
-			{/if}
-			{#if terminados.length > 0}
-				<section>
-					<h2 class="mb-2 text-xl text-tenue">Terminados</h2>
-					<ul class="grid gap-2">
-						{#each verTodos ? terminados : terminados.slice(0, TERMINADOS_A_LA_VISTA) as entrada (entrada.tournament.id)}
-							<FilaTorneo {entrada} />
-						{/each}
-					</ul>
+{#if !listo}<Cargando texto="Buscando tus torneos…" />{/if}
+<!-- Lo que se está jugando manda. En la computadora va a la izquierda y todo lo demás, al costado. -->
+<div class="pagina {listo ? '' : 'hidden'}">
+	<h1 class="sr-only">Torneos</h1>
+	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[1fr_22rem]' : 'max-w-2xl'}">
+		{#if enJuego.length > 0}{@render grupo('En juego', enJuego)}{/if}
+		<div class="grid gap-2">
+			{@render anotarse()}
+			{@render invitados()}
+			{#if misTorneos.fallo && !misTorneos.lista}
+				<Vacio titulo="No se pudieron leer tus torneos">
+					<p>Revisá internet y probá de nuevo.</p>
+					<button class="btn btn-primary btn-sm toque" onclick={cargarMisTorneos}>Probar de nuevo</button>
+				</Vacio>
+			{:else if misTorneos.lista?.length === 0}
+				<Vacio titulo="Todavía no jugaste ningún torneo"><p>Anotate con un código o creá uno.</p></Vacio>
+			{:else}
+				{#if abiertos.length > 0}{@render grupo('Inscripción abierta', abiertos)}{/if}
+				{#if terminados.length > 0}
+					{@render grupo('Terminados', verTodos ? terminados : terminados.slice(0, TERMINADOS_A_LA_VISTA))}
 					{#if !verTodos && terminados.length > TERMINADOS_A_LA_VISTA}
-						<button class="btn btn-ghost mt-2 w-full" onclick={() => (verTodos = true)}>Ver los {terminados.length}</button>
+						<button class="btn btn-ghost btn-sm toque -mt-2 justify-self-start font-normal text-tenue" onclick={() => (verTodos = true)}>Ver los {terminados.length} terminados</button>
 					{/if}
-				</section>
+				{/if}
 			{/if}
-		{/if}
+		</div>
 	</div>
 </div>
 

@@ -1,103 +1,128 @@
 @import 'tailwindcss';
 
-/* Sin los temas de fábrica: solo los dos de abajo, que siguen el modo claro u oscuro del celular. */
+/* Sin los temas de fábrica: solo los dos de abajo, que siguen el modo claro u oscuro del dispositivo. */
 @plugin 'daisyui' {
 	themes: false;
 }
 
 /*
- * «La mesa»: el tapete de duelo de fondo, las papeletas encima y un solo color fuerte, el azafrán, para la acción
- * principal y para «vos». Todo color sale de acá: no usar colores sueltos en los componentes.
+ * Blanco, un solo violeta y grises con una pizca de ese violeta. La jerarquía sale del tamaño, el peso y el espacio:
+ * no usar colores sueltos en los componentes. El rojo queda para errores y para lo que borra.
+ *
+ * La letra es Familjen Grotesk (libre, `lib/assets/letra`): angosta, con números de ancho fijo y un 1 con pie, que no se
+ * confunde en las mesas ni en los puntajes. Escala: 13 (detalle), 15 (texto), 16, 18 (nombres que mandan), 21, 24 y 28.
+ * Radios: rounded-field (6) para lo que se toca y rounded-box (10) para lo que agrupa.
+ *
+ * El rasgo propio es el recorrido (`ui/Recorrido.svelte`): una marca por ronda, sube si la ganó y baja si la perdió.
+ * Lo demás va callado: sin cajas, sin etiquetas arriba de los títulos y con líneas solo donde cambian los puntos.
  */
 @plugin 'daisyui/theme' {
-	name: 'mesa-dia';
+	name: 'hub-claro';
 	default: true;
 	prefersdark: false;
 	color-scheme: light;
-	--color-base-100: #e8eef0;
-	--color-base-200: #ffffff;
-	--color-base-300: #c8d5da;
-	--color-base-content: #10252f;
-	--color-primary: #f2b134;
-	--color-primary-content: #1b1503;
-	--color-secondary: #17485c;
-	--color-secondary-content: #ffffff;
-	--color-accent: #17485c;
-	--color-accent-content: #ffffff;
-	--color-neutral: #10252f;
-	--color-neutral-content: #ffffff;
-	--color-info: #17485c;
-	--color-info-content: #ffffff;
-	--color-success: #12693c;
-	--color-success-content: #ffffff;
-	--color-warning: #8a5a00;
-	--color-warning-content: #ffffff;
-	--color-error: #b3261e;
-	--color-error-content: #ffffff;
-	--tenue: #47606b;
-	--marca: #7d5200;
-	--contorno: #6f8791;
+	--color-base-100: oklch(100% 0 0);
+	--color-base-200: oklch(97.8% 0.006 292);
+	--color-base-300: oklch(92% 0.014 292);
+	--color-base-content: oklch(23% 0.045 288);
+	--color-primary: oklch(47% 0.235 285);
+	--color-primary-content: oklch(98% 0.01 277);
+	--color-secondary: oklch(30% 0.01 285);
+	--color-secondary-content: oklch(100% 0 0);
+	--color-accent: oklch(47% 0.235 285);
+	--color-accent-content: oklch(98% 0.01 277);
+	--color-neutral: oklch(23% 0.045 288);
+	--color-neutral-content: oklch(98% 0 0);
+	--color-info: oklch(47% 0.235 285);
+	--color-info-content: oklch(98% 0.01 277);
+	--color-success: oklch(45% 0.12 155);
+	--color-success-content: oklch(100% 0 0);
+	--color-warning: oklch(50% 0.11 70);
+	--color-warning-content: oklch(100% 0 0);
+	--color-error: oklch(50% 0.19 25);
+	--color-error-content: oklch(100% 0 0);
+	--tenue: oklch(48% 0.035 288);
+	--marca: oklch(47% 0.235 285);
+	--suave: oklch(95.5% 0.025 292);
+	--suave-2: oklch(90.5% 0.05 292);
+	--contorno: oklch(65% 0.035 288);
 	--radius-selector: 0.25rem;
 	--radius-field: 0.375rem;
-	--radius-box: 0.5rem;
+	--radius-box: 0.625rem;
 	--size-selector: 0.25rem;
-	--size-field: 0.275rem; /* botones y campos de 44 px */
+	--size-field: 0.275rem; /* botones y campos de 44 px; los `btn-sm` se ven de 35 y se tocan en 44 con `toque` */
 	--border: 1px;
 	--depth: 0;
 	--noise: 0;
 }
 
 @plugin 'daisyui/theme' {
-	name: 'mesa-noche';
+	name: 'hub-oscuro';
 	default: false;
 	prefersdark: true;
 	color-scheme: dark;
-	--color-base-100: #0d1f29;
-	--color-base-200: #152d3a;
-	--color-base-300: #264656;
-	--color-base-content: #eaf1f2;
-	--color-primary: #f7b93e;
-	--color-primary-content: #1b1503;
-	--color-secondary: #a9d6e8;
-	--color-secondary-content: #0d1f29;
-	--color-accent: #a9d6e8;
-	--color-accent-content: #0d1f29;
-	--color-neutral: #08151c;
-	--color-neutral-content: #eaf1f2;
-	--color-info: #a9d6e8;
-	--color-info-content: #0d1f29;
-	--color-success: #6fdca4;
-	--color-success-content: #04210f;
-	--color-warning: #f7b93e;
-	--color-warning-content: #1b1503;
-	--color-error: #ff9a90;
-	--color-error-content: #2d0605;
-	--tenue: #a5bbc4;
-	--marca: #f7b93e;
-	--contorno: #6d8b98;
+	--color-base-100: oklch(24.5% 0.04 284);
+	--color-base-200: oklch(28% 0.045 284);
+	--color-base-300: oklch(37% 0.05 284);
+	--color-base-content: oklch(95% 0.012 288);
+	--color-primary: oklch(55% 0.215 285);
+	--color-primary-content: oklch(99% 0.01 272);
+	--color-secondary: oklch(88% 0.01 256);
+	--color-secondary-content: oklch(23% 0.014 253);
+	--color-accent: oklch(55% 0.215 285);
+	--color-accent-content: oklch(99% 0.01 272);
+	--color-neutral: oklch(16% 0.02 286);
+	--color-neutral-content: oklch(95% 0.01 256);
+	--color-info: oklch(77% 0.13 288);
+	--color-info-content: oklch(20% 0.05 277);
+	--color-success: oklch(80% 0.13 160);
+	--color-success-content: oklch(22% 0.05 160);
+	--color-warning: oklch(82% 0.13 80);
+	--color-warning-content: oklch(22% 0.05 80);
+	--color-error: oklch(76% 0.13 20);
+	--color-error-content: oklch(20% 0.06 20);
+	--tenue: oklch(75% 0.03 288);
+	--marca: oklch(77% 0.13 288);
+	--suave: oklch(33% 0.075 286);
+	--suave-2: oklch(40% 0.11 286);
+	--contorno: oklch(61% 0.05 288);
 	--radius-selector: 0.25rem;
 	--radius-field: 0.375rem;
-	--radius-box: 0.5rem;
+	--radius-box: 0.625rem;
 	--size-selector: 0.25rem;
-	--size-field: 0.275rem;
+	--size-field: 0.275rem; /* botones y campos de 44 px; los `btn-sm` se ven de 35 y se tocan en 44 con `toque` */
 	--border: 1px;
 	--depth: 0;
 	--noise: 0;
 }
 
-/* Angosta a propósito: los nombres largos y los resultados entran en un celular. Ver LICENCIA junto al archivo. */
 @font-face {
-	font-family: 'Barlow Condensed';
-	src: url('$lib/assets/fuentes/barlow-condensed-latin-600-normal.woff2') format('woff2');
-	font-weight: 600;
+	font-family: 'Familjen Grotesk';
+	src: url('./lib/assets/letra/familjen-grotesk.woff2') format('woff2');
+	font-weight: 400 700;
 	font-display: swap;
 }
 
+@theme {
+	--container-pagina: 64rem;
+	--font-sans: 'Familjen Grotesk', ui-sans-serif, system-ui, sans-serif;
+	--text-xs: 0.8125rem;
+	--text-xs--line-height: 1.125rem;
+	--text-sm: 0.875rem;
+	--text-sm--line-height: 1.25rem;
+	--text-lg: 1.125rem;
+	--text-xl: 1.3125rem;
+	--text-2xl: 1.5rem;
+	--text-3xl: 1.75rem;
+}
+
 @theme inline {
-	--font-titulo: 'Barlow Condensed', 'Arial Narrow', 'Roboto Condensed', system-ui, sans-serif;
 	--color-tenue: var(--tenue);
 	--color-marca: var(--marca);
 	--color-contorno: var(--contorno);
+	/* Lo mío y lo que se toca para cargar; el segundo, al pasar o presionar. */
+	--color-suave: var(--suave);
+	--color-suave-2: var(--suave-2);
 }
 
 @layer base {
@@ -107,17 +132,23 @@
 	body {
 		background: var(--color-base-100);
 		color: var(--color-base-content);
+		font-size: 0.9375rem;
+		line-height: 1.375rem;
+	}
+	a,
+	button,
+	summary {
+		transition: color 120ms, background-color 120ms, opacity 120ms, scale 120ms;
 	}
 	h1,
 	h2,
 	h3 {
-		font-family: var(--font-titulo);
 		font-weight: 600;
-		line-height: 1.1;
+		line-height: 1.25;
 		text-wrap: balance;
 	}
 	:focus-visible {
-		outline: 3px solid var(--color-secondary);
+		outline: 2px solid var(--marca);
 		outline-offset: 2px;
 	}
 	@media (prefers-reduced-motion: reduce) {
@@ -131,28 +162,72 @@
 	}
 }
 
-/* Nombres, puestos y resultados. */
-@utility titulo {
-	font-family: var(--font-titulo);
-	font-weight: 600;
-	line-height: 1.1;
-	overflow-wrap: anywhere;
+/* Botón secundario: el violeta, pero callado. Va con `btn`. */
+@utility btn-suave {
+	--btn-color: var(--suave);
+	--btn-fg: var(--marca);
+	border-color: transparent;
+	&:hover {
+		--btn-bg: var(--suave-2);
+	}
 }
 
-/* Papeleta: la superficie de toda tarjeta. */
-@utility papeleta {
-	background: var(--color-base-200);
+/* Campo de texto. Son 16 px para que el iPhone no agrande la pantalla al tocarlo. */
+@utility campo {
+	width: 100%;
+	height: 2.75rem;
 	border: 1px solid var(--color-base-300);
-	border-radius: var(--radius-box);
+	border-radius: var(--radius-field);
+	background: var(--color-base-200);
+	padding-inline: 0.75rem;
+	font-size: 1rem;
+	&::placeholder {
+		color: var(--tenue);
+	}
+}
+
+/* DaisyUI los deja en 12 px. */
+.btn-sm {
+	--fontsize: 0.875rem;
+}
+
+/* Botón sin caja, del tamaño de un dedo. */
+@utility boton-icono {
+	display: flex;
+	width: 2.75rem;
+	height: 2.75rem;
+	flex-shrink: 0;
+	cursor: pointer;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-field);
+	color: var(--tenue);
+	&:hover {
+		background: var(--color-base-200);
+		color: var(--color-base-content);
+	}
+	&:active {
+		background: var(--color-base-300);
+	}
+}
+
+/* Se ve chico y se toca cómodo: estira la zona táctil hasta unos 44 px. */
+@utility toque {
+	position: relative;
+	&::after {
+		content: '';
+		position: absolute;
+		inset: -0.3rem 0;
+	}
 }
 
 /* Ancho y márgenes de toda página. */
 @utility pagina {
 	width: 100%;
-	max-width: 64rem;
+	max-width: var(--container-pagina);
 	margin-inline: auto;
-	padding: 1rem 1rem 3rem;
+	padding: 0.5rem 1rem 1rem;
 	@media (width >= 40rem) {
-		padding: 1.75rem 1.5rem 4rem;
+		padding: 0.75rem 1.5rem 1.25rem;
 	}
 }

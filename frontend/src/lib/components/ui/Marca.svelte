@@ -1,9 +1,8 @@
 <script lang="ts">
-	let { class: clase = 'size-8' } = $props<{ class?: string }>();
+	let { class: clase = 'size-5' } = $props<{ class?: string }>();
 </script>
 
-<!-- Dos lados de la mesa: el rival arriba, vos abajo. -->
-<svg class="shrink-0 {clase}" viewBox="4 3 24 26" aria-hidden="true">
-	<path d="M6 5h20v9L6 19z" fill="var(--color-secondary)" />
-	<path d="M26 27H6v-4.5L26 17.5z" fill="var(--color-primary)" />
+<!-- El recorrido de un torneo: ganó, perdió, ganó. De paso, una Y. -->
+<svg class="shrink-0 text-marca {clase}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+	<rect x="2" y="3" width="5.5" height="10" rx="1" /><rect x="9.25" y="11" width="5.5" height="10" rx="1" /><rect x="16.5" y="3" width="5.5" height="10" rx="1" />
 </svg>

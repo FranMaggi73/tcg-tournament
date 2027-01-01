@@ -23,7 +23,7 @@ Nada de esto toca los datos reales: los emuladores usan el proyecto inventado `d
 
 ```sh
 npm --prefix frontend run check   # tipos
-npm --prefix frontend test        # tabla suiza, emparejamientos y fotos
+npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres y fotos
 npm run test:emulador             # permisos, recorridos completos y migración, con el emulador
 ```
 
@@ -110,3 +110,7 @@ El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. E
 | Total | **~15.000** | **~500** |
 
 Cada vez que alguien recarga la página suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.
+
+## Licencia de la letra
+
+La app usa Familjen Grotesk, una letra libre (SIL Open Font License 1.1) guardada en `frontend/src/lib/assets/letra` junto con su licencia, `LICENCIA-OFL.txt`. Si se copia la letra a otro lado, la licencia va con ella.

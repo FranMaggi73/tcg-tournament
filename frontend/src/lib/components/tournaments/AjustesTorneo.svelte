@@ -57,39 +57,39 @@
 </script>
 
 {#snippet fila(titulo: string, texto: string, boton: string, hacer: () => void, peligro: boolean, espera: boolean)}
-	<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 p-4">
-		<div class="min-w-52 flex-1">
-			<h2 class="text-xl">{titulo}</h2>
+	<div class="flex items-center justify-between gap-4 py-2">
+		<div class="min-w-0 flex-1">
+			<h2 class="text-base">{titulo}</h2>
 			<p class="text-sm text-tenue">{texto}</p>
 		</div>
-		<button class="btn max-sm:w-full {peligro ? 'btn-outline btn-error' : 'border-contorno'}" disabled={ocupado || borrando} onclick={hacer}>
+		<button class="btn btn-sm toque {peligro ? 'btn-outline btn-error' : 'btn-suave'}" disabled={ocupado || borrando} onclick={hacer}>
 			{#if espera}<span class="loading loading-spinner loading-sm"></span>{/if}{boton}
 		</button>
 	</div>
 {/snippet}
 
-<div class="grid max-w-2xl gap-4">
+<div class="grid max-w-xl gap-4">
 	{#if torneo.status === 'registration'}
-		<div class="papeleta grid gap-5 p-4">
-			<label class="grid gap-1.5">
-				<span class="font-semibold">Nombre</span>
-				<input type="text" class="input w-full border-contorno" maxlength="100" bind:value={nombre} onkeydown={(e) => e.key === 'Enter' && guardar()} />
+		<div class="grid gap-4">
+			<label class="grid gap-1">
+				<span class="font-medium">Nombre</span>
+				<input type="text" class="campo" maxlength="100" bind:value={nombre} onkeydown={(e) => e.key === 'Enter' && guardar()} />
 			</label>
 			<ElegirFormato bind:format={formato} />
-			<button class="btn btn-secondary sm:justify-self-start" disabled={!cambio || guardando} onclick={guardar}>
+			{#if cambio}<button class="btn btn-primary justify-self-start" disabled={guardando} onclick={guardar}>
 				{#if guardando}<span class="loading loading-spinner loading-sm"></span>{/if}Guardar cambios
-			</button>
+			</button>{/if}
 		</div>
 	{/if}
 
-	<div class="papeleta divide-y divide-base-300">
+	<div class="divide-y divide-base-300 {torneo.status === 'registration' ? 'border-t border-base-300 pt-1' : ''}">
 		{#if torneo.status === 'playing'}
+			{@render fila('Finalizar el torneo', 'La tabla queda como está y no se puede cambiar nada más.', 'Finalizar', finalizar, false, false)}
 			{@render fila(
 				torneo.currentRound > 1 ? `Volver a la ronda ${torneo.currentRound - 1}` : 'Volver a la inscripción',
 				`Borra las partidas y los resultados de la ronda ${Math.max(1, torneo.currentRound)}.`,
 				'Volver atrás', volverAtras, true, false
 			)}
-			{@render fila('Finalizar el torneo', 'La tabla queda como está y no se puede cambiar nada más.', 'Finalizar', finalizar, false, false)}
 		{:else}
 			{@render fila('Eliminar el torneo', 'Borra el torneo con todo lo que tiene adentro. No se puede deshacer.', 'Eliminar', eliminar, true, borrando)}
 		{/if}

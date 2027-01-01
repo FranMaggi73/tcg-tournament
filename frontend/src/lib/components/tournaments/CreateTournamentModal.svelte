@@ -41,10 +41,10 @@
 </script>
 
 <Dialogo titulo="Crear torneo" {onClose}>
-	<div class="grid gap-5 p-1">
-		<label class="grid gap-1.5">
-			<span class="font-semibold">Nombre</span>
-			<input bind:this={campo} type="text" class="input w-full border-contorno" maxlength="100" bind:value={name} onkeydown={(e) => e.key === 'Enter' && handleCreate()} />
+	<div class="grid gap-4">
+		<label class="grid gap-1">
+			<span class="font-medium">Nombre</span>
+			<input bind:this={campo} type="text" class="campo" maxlength="100" bind:value={name} onkeydown={(e) => e.key === 'Enter' && handleCreate()} />
 		</label>
 		<ElegirFormato bind:format />
 		{#if errorMessage}<p class="text-error" role="alert">{errorMessage}</p>{/if}

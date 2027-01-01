@@ -24,7 +24,7 @@
 			aria-selected={elegida === o.id}
 			aria-controls="panel-{o.id}"
 			tabindex={elegida === o.id ? 0 : -1}
-			class="titulo -mb-px min-h-12 flex-1 cursor-pointer border-b-3 px-1 text-lg whitespace-nowrap sm:flex-none sm:px-6 {elegida === o.id ? 'border-marca' : 'border-transparent text-tenue hover:text-base-content'}"
+			class="-mb-px min-h-11 flex-1 cursor-pointer border-b-2 px-1 text-sm font-medium whitespace-nowrap sm:flex-none sm:px-4 {elegida === o.id ? 'border-marca text-marca' : 'border-transparent text-tenue hover:border-base-300 hover:text-base-content active:text-marca'}"
 			onclick={() => (elegida = o.id)}
 			onkeydown={(e) => mover(e, i)}
 		>

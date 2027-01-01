@@ -181,8 +181,8 @@
 <svelte:head><title>Perfil · YGO Hub</title></svelte:head>
 
 {#snippet persona(uid: string)}
-	<Avatar nombre={nombreDe(uid)} foto={fotoDe(uid)} class="size-9 text-lg" />
-	<span class="titulo min-w-0 flex-1 text-lg">{nombreDe(uid)}</span>
+	<Avatar nombre={nombreDe(uid)} foto={fotoDe(uid)} class="size-8 text-sm" />
+	<span class="min-w-0 flex-1 leading-tight font-medium wrap-anywhere">{nombreDe(uid)}</span>
 {/snippet}
 
 <div class="pagina">
@@ -191,74 +191,62 @@
 	{:else if fallo || !profile}
 		<Vacio principal titulo="No se pudo abrir tu perfil"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={cargar}>Probar de nuevo</button></Vacio>
 	{:else}
-		<div class="grid items-start gap-8 lg:grid-cols-[20rem_1fr]">
-			<section class="papeleta grid gap-4 p-4" aria-label="Tus datos">
-				<div class="flex items-center gap-4">
-					<Avatar nombre={profile.displayName} foto={fotoVisible(profile.photoURL)} class="size-16 text-4xl" />
+		<div class="grid items-start gap-x-16 gap-y-4 grid-cols-1 pt-1 md:grid-cols-[20rem_1fr] sm:pt-3">
+			<section class="grid gap-3" aria-label="Tus datos">
+				<div class="flex items-center gap-3">
+					<Avatar nombre={profile.displayName} foto={fotoVisible(profile.photoURL)} class="size-14 text-2xl" />
 					<div class="min-w-0">
-						<h1 class="text-2xl wrap-anywhere">{profile.displayName}</h1>
+						<h1 class="text-xl leading-6.5 wrap-anywhere">{profile.displayName}</h1>
 						<p class="text-sm break-all text-tenue">{authStore.user?.email}</p>
 					</div>
 				</div>
 				{#if !editando}
 					{#if profile.bio}<p class="whitespace-pre-line wrap-anywhere">{profile.bio}</p>{/if}
-					<div class="grid grid-cols-2 gap-2">
-						<a href="/profile/{profile.uid}" class="btn border-contorno">Mi historial</a>
-						<button class="btn border-contorno" onclick={editar}>Editar perfil</button>
+					<div class="grid grid-cols-3 gap-2">
+						<a href="/profile/{profile.uid}" class="btn btn-suave px-1">Historial</a>
+						<button class="btn btn-suave px-1" onclick={editar}>Editar</button>
+						<button class="btn btn-ghost px-1 font-normal text-tenue" onclick={() => logout()}>Cerrar sesión</button>
 					</div>
 				{:else}
-					<label class="grid gap-1.5">
-						<span class="font-semibold">Sobre vos</span>
-						<textarea class="textarea w-full border-contorno" rows="3" maxlength="1000" placeholder="Tu mazo favorito…" bind:value={bio}></textarea>
+					<label class="grid gap-1">
+						<span class="font-medium">Sobre vos</span>
+						<textarea class="campo h-auto py-2" rows="3" maxlength="1000" placeholder="Tu mazo favorito…" bind:value={bio}></textarea>
 					</label>
-					<div class="grid gap-1.5">
-						<label class="font-semibold" for="foto">Foto</label>
+					<div class="grid gap-1">
+						<label class="font-medium" for="foto">Foto</label>
 						<div class="flex items-center gap-2">
-							<Avatar nombre={profile.displayName} foto={fotoVisible(foto)} class="size-11 text-2xl" />
-							{#if fotoDeGoogle && foto !== fotoDeGoogle}<button class="btn flex-1 border-contorno" onclick={() => (foto = fotoDeGoogle ?? '')}>Usar la de Google</button>{/if}
-							{#if foto}<button class="btn flex-1 border-contorno" onclick={() => (foto = '')}>Usar mi inicial</button>{/if}
+							<Avatar nombre={profile.displayName} foto={fotoVisible(foto)} class="size-11 text-lg" />
+							{#if fotoDeGoogle && foto !== fotoDeGoogle}<button class="btn btn-suave flex-1" onclick={() => (foto = fotoDeGoogle ?? '')}>Usar la de Google</button>{/if}
+							{#if foto}<button class="btn btn-suave flex-1" onclick={() => (foto = '')}>Usar mi inicial</button>{/if}
 						</div>
-						<input id="foto" type="url" class="input w-full border-contorno" placeholder="O pegá el link de una foto de Google" bind:value={foto} />
+						<input id="foto" type="url" class="campo" placeholder="O pegá el link de una foto de Google" bind:value={foto} />
 					</div>
 					{#if errorPerfil}<p class="text-error" role="alert">{errorPerfil}</p>{/if}
-					<div class="grid grid-cols-2 gap-2">
-						<button class="btn btn-ghost" onclick={() => (editando = false)} disabled={isSaving}>Cancelar</button>
+					<div class="flex gap-2">
 						<button class="btn btn-primary" onclick={handleSave} disabled={isSaving}>
 							{#if isSaving}<span class="loading loading-spinner loading-sm"></span>{/if}Guardar
 						</button>
+						<button class="btn btn-ghost" onclick={() => (editando = false)} disabled={isSaving}>Cancelar</button>
 					</div>
 				{/if}
 			</section>
 
-			<div class="grid min-w-0 gap-8">
-				{#if notifications.length > 0}
-					<section aria-labelledby="t-torneos">
-						<h2 id="t-torneos" class="mb-2 text-xl text-tenue">Te invitaron a jugar</h2>
-						<ul class="papeleta divide-y divide-base-300">
+			<div class="grid min-w-0 gap-4">
+				{#if notifications.length > 0 || pendingRequests.length > 0}
+					<section aria-label="Para responder">
+						<ul>
 							{#each notifications as n (n.id)}
-								<li class="flex flex-wrap items-center justify-end gap-2 p-3">
-									<span class="titulo min-w-40 flex-1 text-xl">{n.tournamentName}</span>
-									<span class="flex gap-2">
-										<button class="btn btn-ghost" disabled={!!ocupado} onclick={() => responderInvitacion(n, false)}>No voy</button>
-										<button class="btn btn-primary" disabled={!!ocupado} onclick={() => responderInvitacion(n, true)}>Anotarme</button>
-									</span>
+								<li class="flex min-h-11 items-center gap-1">
+									<span class="min-w-0 flex-1 leading-tight wrap-anywhere">Te invitaron a <span class="font-medium">{n.tournamentName}</span></span>
+									<button class="boton-icono" aria-label="No voy a {n.tournamentName}" title="No voy" disabled={!!ocupado} onclick={() => responderInvitacion(n, false)}><Icono nombre="cerrar" class="size-4" /></button>
+									<button class="btn btn-suave btn-sm toque" disabled={!!ocupado} onclick={() => responderInvitacion(n, true)}>Anotarme</button>
 								</li>
 							{/each}
-						</ul>
-					</section>
-				{/if}
-
-				{#if pendingRequests.length > 0}
-					<section aria-labelledby="t-solicitudes">
-						<h2 id="t-solicitudes" class="mb-2 text-xl text-tenue">Quieren ser tus amigos</h2>
-						<ul class="papeleta divide-y divide-base-300">
 							{#each pendingRequests as r (r.id)}
-								<li class="flex flex-wrap items-center justify-end gap-2 p-3">
-									<span class="flex min-w-40 flex-1 items-center gap-3">{@render persona(otro(r))}</span>
-									<span class="flex gap-2">
-										<button class="btn btn-ghost" disabled={!!ocupado} onclick={() => responderSolicitud(r, 'declined')}>Rechazar</button>
-										<button class="btn btn-primary" disabled={!!ocupado} onclick={() => responderSolicitud(r, 'accepted')}>Aceptar</button>
-									</span>
+								<li class="flex min-h-11 items-center gap-1">
+									<span class="min-w-0 flex-1 leading-tight wrap-anywhere"><span class="font-medium">{nombreDe(otro(r))}</span> quiere agregarte</span>
+									<button class="boton-icono" aria-label="Rechazar a {nombreDe(otro(r))}" title="Rechazar" disabled={!!ocupado} onclick={() => responderSolicitud(r, 'declined')}><Icono nombre="cerrar" class="size-4" /></button>
+									<button class="btn btn-suave btn-sm toque" disabled={!!ocupado} onclick={() => responderSolicitud(r, 'accepted')}>Aceptar</button>
 								</li>
 							{/each}
 						</ul>
@@ -266,32 +254,31 @@
 				{/if}
 
 				<section aria-labelledby="t-amigos">
-					<h2 id="t-amigos" class="mb-2 text-xl text-tenue">Amigos</h2>
+					<h2 id="t-amigos" class="mb-1 text-lg">Amigos</h2>
 					{#if amigos.length > 0}
-						<ul class="papeleta grid sm:grid-cols-2">
+						<ul class="grid grid-cols-2 gap-x-4">
 							{#each amigos as f (f.id)}
-								<li class="border-base-300 not-first:border-t sm:nth-2:border-t-0">
-									<a href="/profile/{otro(f)}" class="flex min-h-14 items-center gap-3 px-3 py-2 hover:bg-base-300">{@render persona(otro(f))}</a>
-								</li>
+								<li><a href="/profile/{otro(f)}" class="-mx-2 flex min-h-11 items-center gap-2 rounded-field px-2 hover:bg-base-200 active:bg-base-300">{@render persona(otro(f))}</a></li>
 							{/each}
 						</ul>
 					{:else}
 						<p class="text-tenue">Todavía no sumaste a nadie. A tus amigos los podés invitar a un torneo con un toque.</p>
 					{/if}
+					{#each outgoingRequests as r (r.id)}
+						<p class="flex min-h-11 items-center gap-2">
+							<span class="min-w-0 flex-1 leading-tight text-tenue wrap-anywhere">Esperando que acepte {nombreDe(otro(r))}</span>
+							<button class="btn btn-ghost btn-sm toque -mr-2 px-2 font-normal text-tenue" disabled={!!ocupado} aria-label="Cancelar la solicitud a {nombreDe(otro(r))}" onclick={() => handleCancelRequest(r)}>Cancelar</button>
+						</p>
+					{/each}
 				</section>
 
-				<section class="papeleta grid gap-3 p-4" aria-labelledby="t-sumar">
-					<h2 id="t-sumar" class="text-xl">Sumar un amigo</h2>
-					<p class="text-sm text-tenue">Mandale tu link para que te agregue, o pegá el suyo.</p>
-					<div class="grid grid-cols-2 gap-2">
-						<button class="btn btn-secondary" onclick={() => copiar(`${location.origin}/profile/${profile?.uid}`, 'Link copiado. Mandáselo a tu amigo.')}><Icono nombre="copiar" />Copiar mi link</button>
-						<button class="btn border-contorno" onclick={() => copiar(profile?.uid ?? '', 'ID copiado.')}>Copiar mi ID</button>
-					</div>
-					<div class="flex gap-2">
+				<section class="grid gap-2" aria-labelledby="t-sumar">
+					<h2 id="t-sumar" class="text-lg">Sumar un amigo</h2>
+					<div class="relative">
 						<input
 							type="text"
-							class="input min-w-0 flex-1 border-contorno"
-							placeholder="Link o ID de tu amigo"
+							class="campo pr-24"
+							placeholder="Pegá su link o su ID"
 							aria-label="Link o ID de tu amigo"
 							autocapitalize="none"
 							autocomplete="off"
@@ -301,25 +288,18 @@
 							aria-describedby={errorAmigo ? 'amigo-error' : undefined}
 							onkeydown={(e) => e.key === 'Enter' && handleAddFriend()}
 						/>
-						<button class="btn border-contorno" onclick={handleAddFriend} disabled={isAddingFriend || !friendSearch.trim()}>
-							{#if isAddingFriend}<span class="loading loading-spinner loading-sm"></span>{/if}Agregar
-						</button>
+						{#if friendSearch.trim()}
+							<button class="btn btn-primary btn-sm toque absolute top-1 right-1" onclick={handleAddFriend} disabled={isAddingFriend}>
+								{#if isAddingFriend}<span class="loading loading-spinner loading-xs"></span>{/if}Agregar
+							</button>
+						{/if}
 					</div>
 					{#if errorAmigo}<p id="amigo-error" class="text-sm text-error" role="alert">{errorAmigo}</p>{/if}
-					{#if outgoingRequests.length > 0}
-						<h3 class="mt-2 text-lg text-tenue">Esperando respuesta</h3>
-						<ul class="divide-y divide-base-300">
-							{#each outgoingRequests as r (r.id)}
-								<li class="flex items-center gap-3 py-1">
-									{@render persona(otro(r))}
-									<button class="btn btn-ghost font-normal" disabled={!!ocupado} aria-label="Cancelar la solicitud a {nombreDe(otro(r))}" onclick={() => handleCancelRequest(r)}>Cancelar</button>
-								</li>
-							{/each}
-						</ul>
-					{/if}
+					<div class="flex flex-wrap gap-2">
+						<button class="btn btn-suave btn-sm toque" onclick={() => copiar(`${location.origin}/profile/${profile?.uid}`, 'Link copiado. Mandáselo a tu amigo.')}><Icono nombre="copiar" class="size-4" />Copiar mi link</button>
+						<button class="btn btn-ghost btn-sm toque font-normal text-tenue" onclick={() => copiar(profile?.uid ?? '', 'ID copiado.')}>Copiar mi ID</button>
+					</div>
 				</section>
-
-				<button class="btn btn-ghost justify-self-start font-normal" onclick={() => logout()}><Icono nombre="salir" />Cerrar sesión</button>
 			</div>
 		</div>
 	{/if}

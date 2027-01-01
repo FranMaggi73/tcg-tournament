@@ -55,13 +55,13 @@
 
 <Dialogo titulo="Invitar amigos" {onClose}>
 	{#if friends && friends.length > 0}
-		<ul class="grid gap-1 p-1">
+		<ul>
 			{#each friends as f (f.uid)}
 				<li>
-					<label class="flex min-h-14 cursor-pointer items-center gap-3 rounded-field px-2 hover:bg-base-300">
-						<input type="checkbox" class="checkbox checkbox-primary border-contorno" value={f.uid} bind:group={elegidos} disabled={isSending} />
-						<Avatar nombre={f.nombre} foto={f.foto} class="size-9 text-lg" />
-						<span class="titulo text-lg">{f.nombre}</span>
+					<label class="-mx-1 flex min-h-11 cursor-pointer items-center gap-3 rounded-field px-1 hover:bg-base-200">
+						<input type="checkbox" class="checkbox checkbox-primary checkbox-sm border-contorno" value={f.uid} bind:group={elegidos} disabled={isSending} />
+						<Avatar nombre={f.nombre} foto={f.foto} class="size-8 text-sm" />
+						<span class="min-w-0 wrap-anywhere">{f.nombre}</span>
 					</label>
 				</li>
 			{/each}

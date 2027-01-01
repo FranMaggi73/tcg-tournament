@@ -1,5 +1,7 @@
 import { currentRoundId, followMatches, subscribeToPlayers, subscribeToTournament } from '$lib/services/tournament';
 import { actualizarEnLista, actualizarMiPuesto } from './misTorneos.svelte';
+import { acortar } from '$lib/nombres';
+import { rondasCerradas } from '$lib/torneo/recorrido';
 import type { Match, Player, Tournament } from '$lib/types/firebase';
 
 /**
@@ -13,6 +15,12 @@ export class TorneoEnVivo {
 	partidas = $state<Match[] | null>(null);
 	estado = $state<'cargando' | 'listo' | 'no-existe' | 'error'>('cargando');
 	nombres = $derived(Object.fromEntries((this.jugadores ?? []).map((p) => [p.id, p.name])));
+
+	/** Cómo se escriben en las listas de partidas: ver `acortar`. */
+	cortos = $derived(acortar(Object.values(this.nombres)));
+
+	/** Rondas que ya cuentan en la tabla, o `null` si todavía no se sabe. */
+	cerradas = $derived(this.torneo ? rondasCerradas(this.torneo, this.jugadores ?? [], this.partidas) : null);
 
 	#cortar: (() => void)[] = [];
 	#seguir: ReturnType<typeof followMatches>;
@@ -67,6 +75,10 @@ export class TorneoEnVivo {
 			else this.#seguir.stop();
 		}
 		this.alCambiar(t, cambio);
+	}
+
+	corto(id: string): string {
+		return this.cortos[this.nombre(id)] ?? this.nombre(id);
 	}
 
 	nombre(id: string): string {

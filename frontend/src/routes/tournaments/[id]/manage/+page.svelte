@@ -4,6 +4,7 @@
 	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
 	import { findRound, followMatches } from '$lib/services/tournament';
 	import { tournamentApi } from '$lib/services/tournament_api';
+	import { escritorio } from '$lib/ancho.svelte';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
@@ -16,6 +17,7 @@
 	import MatchResultEditor from '$lib/components/tournaments/MatchResultEditor.svelte';
 	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
+	import Icono from '$lib/components/ui/Icono.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
 	import Pestanas from '$lib/components/ui/Pestanas.svelte';
 	import Vacio from '$lib/components/ui/Vacio.svelte';
@@ -60,18 +62,19 @@
 	const partidas = $derived(pastRound ? pastMatches : vivo.partidas);
 	const jugadasTodas = $derived(!!torneo && torneo.totalRounds > 0 && torneo.currentRound >= torneo.totalRounds);
 
-	// Cada etapa abre en lo que se hace en ese momento.
+	// Cada etapa abre en lo que se hace en ese momento. Si entran las dos, partidas y tabla van juntas.
 	const pestanas = $derived(
 		torneo?.status === 'registration'
 			? [{ id: 'jugadores', texto: 'Jugadores' }, { id: 'ajustes', texto: 'Ajustes' }]
 			: [
-					...(torneo?.status === 'completed' ? [{ id: 'tabla', texto: 'Tabla' }, { id: 'partidas', texto: 'Partidas' }] : [{ id: 'partidas', texto: 'Partidas' }, { id: 'tabla', texto: 'Tabla' }]),
+					...(escritorio.current ? [{ id: 'partidas', texto: 'Partidas y tabla' }] : torneo?.status === 'completed' ? [{ id: 'tabla', texto: 'Tabla' }, { id: 'partidas', texto: 'Partidas' }] : [{ id: 'partidas', texto: 'Partidas' }, { id: 'tabla', texto: 'Tabla' }]),
 					{ id: 'jugadores', texto: 'Jugadores' },
 					{ id: 'ajustes', texto: 'Ajustes' }
 				]
 	);
 	let elegida = $state('');
 	const pestana = $derived(pestanas.some((p) => p.id === elegida) ? elegida : pestanas[0].id);
+	const cargadas = $derived((partidas ?? []).filter((m) => m.status === 'completed').length);
 
 	function pedirCodigo(t: Tournament) {
 		codeRequested = true;
@@ -166,14 +169,14 @@
 {:else}
 	<div class="pagina flex-1">
 		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
-			<a href="/tournaments/{torneo.id}" class="btn btn-ghost -mr-2 px-2 font-normal">Ver como jugador</a>
+			{#snippet acciones()}<a href="/tournaments/{torneo.id}" class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue max-sm:min-w-11" aria-label="Ver como jugador"><Icono nombre="ver" class="size-4" /><span class="max-sm:hidden">Ver como jugador</span></a>{/snippet}
 		</EncabezadoTorneo>
 
 		<Pestanas nombre="Secciones del torneo" opciones={pestanas} bind:elegida={() => pestana, (v) => (elegida = v)} />
 
-		<div id="panel-{pestana}" role="tabpanel" aria-labelledby="pestana-{pestana}" class="pt-4">
+		<div id="panel-{pestana}" role="tabpanel" aria-labelledby="pestana-{pestana}" class="pt-2 sm:pt-4">
 			{#if pestana === 'jugadores'}
-				<div class="grid items-start gap-6 {torneo.status === 'registration' ? 'lg:grid-cols-[22rem_1fr]' : 'max-w-2xl'}">
+				<div class="grid items-start gap-6 {torneo.status === 'registration' ? 'lg:grid-cols-[20rem_1fr]' : 'max-w-2xl'}">
 					{#if torneo.status === 'registration'}
 						<CompartirTorneo {torneo} codigo={inviteCode} fallo={codigoFallo} reintentar={() => vivo.torneo && pedirCodigo(vivo.torneo)} />
 					{/if}
@@ -182,51 +185,58 @@
 			{:else if pestana === 'ajustes'}
 				<AjustesTorneo {torneo} {volverAtras} {finalizar} ocupado={!!trabajando} bind:borrando />
 			{:else if pestana === 'tabla'}
-				<StandingsTable tournamentId={torneo.id} players={jugadores} {yo} note={torneo.status === 'playing' ? 'Se actualiza cuando termina cada ronda.' : ''} />
+				{@render tabla()}
 			{:else if torneo.currentRound === 0}
 				<Vacio titulo="Falta armar la ronda 1"><p>La inscripción ya está cerrada. Usá el botón de abajo.</p></Vacio>
 			{:else}
-				{#if torneo.currentRound > 1}
-					<div class="mb-4 flex items-center gap-2 overflow-x-auto p-1" role="group" aria-label="Elegir ronda">
-						{#each { length: torneo.currentRound }, i}
-							<button class="btn shrink-0 px-3 font-normal {rondaVista === i + 1 ? 'btn-secondary' : 'btn-ghost'}" aria-pressed={rondaVista === i + 1} onclick={() => chooseRound(i + 1 === torneo.currentRound ? 0 : i + 1)}>Ronda {i + 1}</button>
-						{/each}
-					</div>
-				{/if}
-				{#if pastRound && torneo.status === 'playing'}
-					<p class="mb-3 text-sm text-tenue">Corregir esta ronda actualiza la tabla, pero no cambia los cruces que ya se armaron.</p>
-				{/if}
-				{#if partidas}
-					{#key pastRound}
-						<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} {yo} locked={torneo.status !== 'playing'} />
-					{/key}
-				{:else}
-					<Cargando enVivo texto="Buscando las partidas…" />
-				{/if}
+				<div class="grid items-start gap-12 lg:grid-cols-[5fr_6fr]">
+					<section aria-label="Partidas">
+						<div class="flex h-11 items-center justify-between gap-2 lg:h-8">
+							{#if torneo.currentRound > 1}
+								<label class="relative flex items-center font-semibold"><span class="sr-only">Elegir ronda</span>
+									<select class="h-11 cursor-pointer appearance-none rounded-field bg-transparent pr-6 text-base" value={rondaVista} onchange={(e) => { const r = +e.currentTarget.value; chooseRound(r === torneo?.currentRound ? 0 : r); }}>
+										{#each { length: torneo.currentRound }, i}<option value={i + 1}>Ronda {i + 1}</option>{/each}
+									</select><Icono nombre="abajo" class="pointer-events-none absolute right-1 size-3.5 text-tenue" />
+								</label>
+							{:else}<h2 class="text-base">Ronda {torneo.currentRound}</h2>{/if}
+							{#if partidas && torneo.status === 'playing'}<span class="flex items-center gap-1 text-sm text-tenue">{#if cargadas < partidas.length}Tocá quién ganó; <Icono nombre="nadie" class="size-3.5" /><span class="sr-only">el círculo tachado</span> es doble derrota{:else}Están todos los resultados{/if}</span>{/if}
+						</div>
+						{#if pastRound && torneo.status === 'playing'}<p class="mb-1.5 text-sm text-tenue">Corregir esta ronda actualiza la tabla, pero no cambia los cruces ya armados.</p>{/if}
+						{#if partidas}
+							{#key pastRound}
+								<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} corto={(id: string) => vivo.corto(id)} {yo} locked={torneo.status !== 'playing'} />
+							{/key}
+						{:else}
+							<Cargando enVivo texto="Buscando las partidas…" />
+						{/if}
+					</section>
+					{#if escritorio.current}<section><h2 class="sr-only">Tabla</h2>{@render tabla()}</section>{/if}
+				</div>
 			{/if}
 		</div>
 	</div>
 
 	<!-- El paso que sigue, siempre a mano. -->
 	{#if torneo.status !== 'completed' && !torneo.deleting}
-		<div class="sticky bottom-0 z-20 border-t border-base-300 bg-base-200 pb-[env(safe-area-inset-bottom)]">
-			<div class="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:justify-end sm:px-6">
+		<div class="sticky bottom-0 z-20 border-t border-base-300 bg-base-100 pb-[env(safe-area-inset-bottom)]">
+			<div class="mx-auto flex max-w-pagina flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 sm:justify-end sm:px-6">
 				{#if torneo.status === 'registration'}
-					<p class="text-sm text-tenue max-sm:w-full">{activos < 2 ? 'Hacen falta al menos 2 jugadores.' : `Con ${activos} jugadores son ${plural(calculateTotalRounds(activos), 'ronda', 'rondas')}.`}</p>
-					<button class="btn btn-primary max-sm:w-full" disabled={activos < 2 || !!trabajando} onclick={avanzar}>
+					<p class="text-sm text-tenue">{activos < 2 ? 'Hacen falta al menos 2 jugadores.' : `Con ${activos} jugadores son ${plural(calculateTotalRounds(activos), 'ronda', 'rondas')}.`}</p>
+					<button class="btn btn-primary btn-sm toque max-sm:flex-1" disabled={activos < 2 || !!trabajando} onclick={avanzar}>
 						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Empezar el torneo
 					</button>
 				{:else if torneo.currentRound > 0 && !vivo.partidas}
-					<button class="btn max-sm:w-full" disabled>Cargando la ronda…</button>
+					<button class="btn btn-sm toque max-sm:flex-1" disabled>Cargando la ronda…</button>
 				{:else if faltan.length > 0}
-					<button class="btn btn-outline border-contorno max-sm:w-full" onclick={verProxima}>{faltan.length === 1 ? 'Falta 1 resultado' : `Faltan ${faltan.length} resultados`}: ir a la mesa {faltan[0].mesa}</button>
+					<p class="max-sm:flex-1">{faltan.length === 1 ? 'Falta 1 resultado' : `Faltan ${faltan.length} resultados`}</p>
+					<button class="btn btn-ghost btn-sm toque -mr-2 text-marca" onclick={verProxima}>Ir a la mesa {faltan[0].mesa}</button>
 				{:else if jugadasTodas}
-					<button class="btn btn-ghost flex-1 font-normal sm:flex-none" disabled={!!trabajando} onclick={avanzar}>Jugar otra ronda</button>
-					<button class="btn btn-primary flex-1 sm:flex-none" disabled={!!trabajando} onclick={finalizar}>
+					<button class="btn btn-ghost btn-sm toque flex-1 font-normal sm:flex-none" disabled={!!trabajando} onclick={avanzar}>Jugar otra ronda</button>
+					<button class="btn btn-primary btn-sm toque flex-1 sm:flex-none" disabled={!!trabajando} onclick={finalizar}>
 						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Finalizar torneo
 					</button>
 				{:else}
-					<button class="btn btn-primary max-sm:w-full" disabled={!!trabajando} onclick={avanzar}>
+					<button class="btn btn-primary btn-sm toque max-sm:flex-1" disabled={!!trabajando} onclick={avanzar}>
 						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Armar la ronda {torneo.currentRound + 1}
 					</button>
 				{/if}
@@ -234,3 +244,7 @@
 		</div>
 	{/if}
 {/if}
+
+{#snippet tabla()}
+	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} note={torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
+{/snippet}

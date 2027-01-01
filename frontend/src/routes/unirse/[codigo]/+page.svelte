@@ -52,17 +52,16 @@
 
 <svelte:head><title>Anotarme · YGO Hub</title></svelte:head>
 
-<div class="pagina flex max-w-lg flex-1 flex-col justify-center">
+<div class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 pb-16">
 	{#if encontrado?.open}
-		<div class="papeleta p-6 text-center">
-			<p class="text-tenue">Te invitaron a</p>
-			<h1 class="mt-1 text-4xl wrap-anywhere">{encontrado.name}</h1>
-			<button class="btn btn-primary btn-lg mt-8 w-full" onclick={anotarme} disabled={anotando}>
+		<div class="grid gap-4">
+			<h1 class="text-2xl text-balance wrap-anywhere">Te invitaron a {encontrado.name}</h1>
+			<button class="btn btn-primary btn-lg w-full text-base" onclick={anotarme} disabled={anotando}>
 				{#if anotando}<span class="loading loading-spinner"></span>{/if}
 				Anotarme
 			</button>
-			<p class="mt-3 text-sm text-tenue">Vas a figurar como <strong class="text-base-content">{nombre}</strong>.</p>
-			{#if error}<p class="mt-3 text-error" role="alert">{error}</p>{/if}
+			<p class="text-tenue">Vas a figurar como <strong class="font-semibold text-base-content">{nombre}</strong>.</p>
+			{#if error}<p class="text-error" role="alert">{error}</p>{/if}
 		</div>
 	{:else if encontrado}
 		<Vacio principal titulo="La inscripción ya cerró">
@@ -72,8 +71,7 @@
 	{:else if error}
 		<Vacio principal titulo="No se pudo abrir la invitación">
 			<p role="alert">{error}</p>
-			<button class="btn btn-primary" onclick={buscar}>Probar de nuevo</button>
-			<a class="btn btn-ghost" href="/">Ir a mis torneos</a>
+			<div class="flex gap-2"><button class="btn btn-primary" onclick={buscar}>Probar de nuevo</button><a class="btn btn-ghost" href="/">Ir a mis torneos</a></div>
 		</Vacio>
 	{:else}
 		<Cargando texto="Buscando el torneo…" />

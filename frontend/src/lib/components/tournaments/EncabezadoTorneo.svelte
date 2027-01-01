@@ -1,29 +1,22 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { ponerEnBarra } from '$lib/barra.svelte';
 	import type { Tournament } from '$lib/types/firebase';
 	import { estado, formato, plural } from '$lib/textos';
 	import Icono from '$lib/components/ui/Icono.svelte';
 
-	let { torneo, jugadores, children } = $props<{ torneo: Tournament; jugadores: number | null; children?: Snippet }>();
-	const total = $derived(Math.max(torneo.totalRounds, torneo.currentRound));
+	let { torneo, jugadores, acciones } = $props<{ torneo: Tournament; jugadores: number; acciones?: Snippet }>();
+	const como = $derived(formato(torneo.format));
+
+	ponerEnBarra({ titulo, acciones: botones });
 </script>
 
-<header class="mb-4 sm:mb-6">
-	<div class="flex items-center justify-between gap-2">
-		<a href="/" class="-ml-2 inline-flex min-h-11 items-center gap-1 rounded-field px-2 text-sm text-tenue hover:text-base-content"><Icono nombre="atras" class="size-4" />Torneos</a>
-		{@render children?.()}
+{#snippet botones()}{@render acciones?.()}{/snippet}
+
+{#snippet titulo()}
+	<a href="/" class="boton-icono -ml-3.5" aria-label="Volver a los torneos"><Icono nombre="atras" class="size-4" /></a>
+	<div class="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-3">
+		<h1 class="truncate text-base leading-5.5 sm:text-lg" title={torneo.name}>{torneo.name}</h1>
+		<p class="truncate text-xs leading-4 text-tenue sm:shrink-0 sm:text-sm">{estado(torneo)}, {plural(jugadores, 'jugador', 'jugadores')}, {como.charAt(0).toLowerCase() + como.slice(1)}</p>
 	</div>
-	<h1 class="text-3xl wrap-anywhere sm:text-4xl">{torneo.name}</h1>
-	<p class="mt-2 flex flex-wrap gap-x-3 text-sm text-tenue">
-		<strong class="text-base-content">{estado(torneo)}</strong>
-		{#if jugadores !== null}<span>{plural(jugadores, 'jugador', 'jugadores')}</span>{/if}
-		<span>{formato(torneo.format)}</span>
-	</p>
-	{#if torneo.status === 'playing' && total > 0}
-		<div class="mt-3 flex gap-1" aria-hidden="true">
-			{#each { length: total }, i}
-				<span class="h-1.5 flex-1 rounded-selector {i < torneo.currentRound ? 'bg-primary' : 'bg-base-300'}"></span>
-			{/each}
-		</div>
-	{/if}
-</header>
+{/snippet}

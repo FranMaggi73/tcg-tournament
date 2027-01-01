@@ -8,7 +8,6 @@
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
 	import { plural } from '$lib/textos';
 	import type { Tournament, Player } from '$lib/types/firebase';
-	import Avatar from '$lib/components/ui/Avatar.svelte';
 	import Icono from '$lib/components/ui/Icono.svelte';
 
 	let { tournament, players } = $props<{ tournament: Tournament; players: Player[] }>();
@@ -83,10 +82,10 @@
 </script>
 
 <section aria-labelledby="t-jugadores">
-	<div class="mb-2 flex min-h-11 items-center justify-between gap-2">
-		<h2 id="t-jugadores" class="text-2xl">{plural(players.length, 'jugador', 'jugadores')}{#if retirados > 0}<span class="text-lg text-tenue"> ({plural(retirados, 'retirado', 'retirados')})</span>{/if}</h2>
+	<div class="flex min-h-11 items-center justify-between gap-2">
+		<h2 id="t-jugadores" class="text-lg">{plural(players.length, 'jugador', 'jugadores')}{#if retirados > 0}<span class="text-base font-normal text-tenue">, {plural(retirados, 'retirado', 'retirados')}</span>{/if}</h2>
 		{#if abierta && !yaJuego}
-			<button class="btn border-contorno" disabled={isJoining} onclick={jugarYo}>
+			<button class="btn btn-suave btn-sm toque" disabled={isJoining} onclick={jugarYo}>
 				{#if isJoining}<span class="loading loading-spinner loading-xs"></span>{/if}
 				Yo también juego
 			</button>
@@ -94,47 +93,46 @@
 	</div>
 
 	{#if abierta}
-		<div class="mb-3 flex gap-2">
+		<div class="relative mb-1">
 			<input
 				type="text"
 				bind:value={guestName}
 				maxlength="60"
-				placeholder="Nombre de alguien sin cuenta"
+				placeholder="Sumar a alguien sin cuenta"
 				aria-label="Nombre de alguien sin cuenta"
 				enterkeyhint="done"
-				class="input min-w-0 flex-1 border-contorno"
+				class="campo pr-24"
 				onkeydown={(e) => e.key === 'Enter' && handleAddGuest()}
 			/>
-			<button class="btn btn-secondary" disabled={!guestName.trim()} onclick={handleAddGuest}>Agregar</button>
+			{#if guestName.trim()}<button class="btn btn-primary btn-sm toque absolute top-1 right-1" onclick={handleAddGuest}>Agregar</button>{/if}
 		</div>
 	{/if}
 
 	{#if players.length > 0}
-		<ul class="papeleta divide-y divide-base-300">
+		<ul class="gap-x-8 {abierta ? 'sm:columns-2' : 'lg:columns-2'}">
 			{#each ordenados as p (p.id)}
-				<li class="flex min-h-14 items-center gap-3 py-1 pr-1 pl-3">
-					<Avatar nombre={p.name} class="size-9 text-lg {p.status === 'dropped' ? 'opacity-50' : ''}" />
-					<div class="min-w-0 flex-1 leading-tight">
-						<p class="titulo text-lg {p.status === 'dropped' ? 'text-tenue line-through' : ''}">{p.name}</p>
-						{#if emails?.[p.id]}<p class="text-sm break-all text-tenue">{emails[p.id]}</p>{:else if p.uid === ''}<p class="text-sm text-tenue">Sin cuenta</p>{/if}
+				<li class="flex min-h-11 break-inside-avoid items-center gap-2">
+					<div class="min-w-0 flex-1 py-1 leading-tight wrap-anywhere">
+						<span class={p.status === 'dropped' ? 'text-tenue line-through' : 'font-medium'}>{p.name}</span>{#if p.uid === ''}<span class="text-sm text-tenue">, sin cuenta</span>{/if}
+						{#if emails?.[p.id]}<span class="block text-sm break-all text-tenue">{emails[p.id]}</span>{/if}
 					</div>
 					{#if abierta && p.status === 'active'}
-						<button class="btn btn-ghost btn-square" disabled={ocupado[p.id]} aria-label="Sacar a {p.name}" onclick={() => sacar(p)}><Icono nombre="cerrar" /></button>
+						<button class="boton-icono sm:-mr-3" disabled={ocupado[p.id]} aria-label="Sacar a {p.name}" onclick={() => sacar(p)}><Icono nombre="cerrar" class="size-4" /></button>
 					{:else if p.status === 'dropped' && tournament.status !== 'completed'}
-						<button class="btn btn-ghost font-normal" disabled={ocupado[p.id]} aria-label="Volver a sumar a {p.name}" onclick={() => volver(p)}>Volver a sumar</button>
+						<button class="btn btn-ghost btn-sm toque px-2 text-marca" disabled={ocupado[p.id]} aria-label="Volver a sumar a {p.name}" onclick={() => volver(p)}>Volver a sumar</button>
 					{:else if tournament.status === 'playing'}
-						<button class="btn btn-ghost font-normal" disabled={ocupado[p.id]} aria-label="Retirar a {p.name}" onclick={() => retirar(p)}>Retirar</button>
+						<button class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue" disabled={ocupado[p.id]} aria-label="Retirar a {p.name}" onclick={() => retirar(p)}>Retirar</button>
 					{/if}
 				</li>
 			{/each}
 		</ul>
-		{#if !emails && players.some((p: Player) => p.uid && p.uid !== tournament.createdBy)}
-			<button class="btn btn-ghost mt-2 font-normal" onclick={verEmails}>Ver los emails</button>
-		{/if}
 		{#if tournament.status === 'playing'}
-			<p class="mt-3 text-sm text-tenue">Quien se retira (drop) no entra en las rondas que siguen, y sus resultados quedan.</p>
+			<p class="mt-2 text-sm text-tenue">Quien se retira (drop) no entra en las rondas que siguen, y sus resultados quedan.</p>
+		{/if}
+		{#if !emails && players.some((p: Player) => p.uid && p.uid !== tournament.createdBy)}
+			<button class="btn btn-ghost btn-sm toque -ml-2 px-2 font-normal text-tenue" onclick={verEmails}>Ver los emails</button>
 		{/if}
 	{:else}
-		<p class="rounded-box border-2 border-dashed border-contorno/60 px-4 py-8 text-center text-tenue">Todavía no se anotó nadie.</p>
+		<p class="py-2 text-tenue">Todavía no se anotó nadie.</p>
 	{/if}
 </section>

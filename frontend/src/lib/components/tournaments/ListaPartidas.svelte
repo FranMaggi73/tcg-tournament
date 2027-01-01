@@ -1,30 +1,29 @@
 <script lang="ts">
 	import { enMesas } from '$lib/stores/torneoEnVivo.svelte';
 	import { outcomeOf } from '$lib/torneo/suizo';
+	import Nombre from '$lib/components/ui/Nombre.svelte';
 	import type { Match } from '$lib/types/firebase';
 
-	let { partidas, nombre, yo = '' } = $props<{ partidas: Match[]; nombre: (id: string) => string; /** Mi id, para marcar mi partida. */ yo?: string }>();
+	let { partidas, nombre, corto, yo = '' } = $props<{ partidas: Match[]; nombre: (id: string) => string; /** Para que entre en un renglón. */ corto: (id: string) => string; /** Mi id, para marcar mi partida. */ yo?: string }>();
 	const filas = $derived(enMesas(partidas).map(({ partida, mesa }) => ({ m: partida, mesa, r: outcomeOf(partida) })));
 	const listas = $derived(partidas.filter((m: Match) => m.status === 'completed').length);
 </script>
 
-<p class="mb-3 text-sm text-tenue">{listas === partidas.length ? 'Están todos los resultados.' : `${listas} de ${partidas.length} partidas con resultado.`}</p>
-<ul class="papeleta divide-y divide-base-300">
+{#snippet quien(id: string, gano: boolean, final: boolean)}
+	<span class="min-w-0 wrap-anywhere {gano ? 'font-semibold' : final ? 'text-tenue' : ''}"><Nombre completo={nombre(id)} corto={corto(id)} />{#if gano}<span class="sr-only"> ganó</span>{/if}</span>
+{/snippet}
+
+<!-- Las dos personas enfrentadas contra el resultado: la misma forma que usa el juez para cargarlo. -->
+<ul class="-mx-2 leading-tight" aria-label="{listas} de {partidas.length} partidas con resultado">
 	{#each filas as { m, mesa, r } (m.id)}
-		<li class="grid min-h-14 grid-cols-[2rem_1fr_auto_1fr] items-center gap-x-2 px-3 py-2 {yo && (m.player1Id === yo || m.player2Id === yo) ? 'border-l-6 border-l-primary' : ''}">
+		<li class="grid min-h-10 lg:min-h-11 grid-cols-[1rem_1fr_2.25rem_1fr] items-center gap-x-1.5 rounded-field px-2 py-1 {yo && (m.player1Id === yo || m.player2Id === yo) ? 'bg-suave' : ''}">
 			{#if mesa}
-				<span class="text-sm text-tenue"><span class="sr-only">Mesa </span>{mesa}</span>
-				<span class="titulo text-right text-lg {r && r !== 'player1' ? 'text-tenue' : ''}">{nombre(m.player1Id)}{#if r === 'player1'}<span class="sr-only"> ganó</span>{/if}</span>
-				<span class="min-w-12 text-center">
-					{#if r}
-						<span class="titulo text-xl whitespace-nowrap"><span class={r === 'player1' ? 'text-success' : ''}>{m.player1Score}</span>–<span class={r === 'player2' ? 'text-success' : ''}>{m.player2Score}</span></span>
-					{:else}<span class="text-sm text-tenue">contra</span>{/if}
-				</span>
-				<span class="titulo text-lg {r && r !== 'player2' ? 'text-tenue' : ''}">{nombre(m.player2Id)}{#if r === 'player2'}<span class="sr-only"> ganó</span>{/if}</span>
-				{#if r === 'double_loss'}<span class="col-span-3 col-start-2 text-center text-sm text-error">Doble derrota</span>{/if}
+				<span class="text-sm text-tenue tabular-nums"><span class="sr-only">Mesa </span>{mesa}</span>
+				<span class="text-right">{@render quien(m.player1Id, r === 'player1', !!r)}</span>
+				<span class="text-center whitespace-nowrap tabular-nums {r ? 'font-semibold' : 'text-sm text-tenue'}">{#if r}{m.player1Score}–{m.player2Score}{#if r === 'double_loss'}<span class="sr-only">, doble derrota</span>{/if}{:else}vs{/if}</span>
+				{@render quien(m.player2Id, r === 'player2', !!r)}
 			{:else}
-				<span></span>
-				<span class="col-span-3"><span class="titulo text-lg">{nombre(m.player1Id)}</span> <span class="text-sm text-tenue">ronda libre (BYE), suma 3 puntos</span></span>
+				<span class="col-span-3 col-start-2"><Nombre completo={nombre(m.player1Id)} corto={corto(m.player1Id)} /> <span class="text-sm text-tenue">ronda libre (BYE)</span></span>
 			{/if}
 		</li>
 	{/each}
