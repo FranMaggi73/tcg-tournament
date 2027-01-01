@@ -200,7 +200,7 @@
 		const si = await confirmar({
 			titulo: '¿Finalizar el torneo?',
 			lista: quedan?.lista,
-			texto: quedan ? `La tabla queda como está y no se puede cambiar nada más. ${quedan.texto}` : `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
+			texto: quedan ? `Se suma la última ronda, así que la tabla puede cambiar. Después no se puede corregir nada más. ${quedan.texto}` : `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
 			boton: 'Finalizar',
 			peligro: true
 		});

@@ -59,9 +59,9 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 
 ## Reloj de la ronda (`frontend/src/lib/torneo/reloj.ts`)
 - Es opcional. Sugiere 50 minutos, lo que dice el reglamento (KDE-US Tournament Policy 2.5, «Time Limits»). A un duelo no es oficial: sugiere 15.
-- **Al llegar a cero, las partidas de la ronda sin resultado son doble derrota**, en los dos formatos. Al mejor de 3 es lo que dice el reglamento («End of Match Procedures»); a un duelo lo decidió el dueño. Se deduce del reloj, sin escribir nada: todos lo ven y dejan de figurar como pendientes. El juez las cambia con los toques de siempre. Si suma tiempo o reinicia, vuelven a pendientes.
+- **Al llegar a cero, las partidas de la ronda sin resultado son doble derrota**, en los dos formatos. Al mejor de 3 es lo que dice el reglamento («End of Match Procedures»); a un duelo lo decidió el dueño. Se deduce del reloj, sin escribir nada (una lectura por persona, para confirmarlo): todos lo ven y dejan de figurar como pendientes. El juez las cambia con los toques de siempre. Si suma tiempo o reinicia, vuelven a pendientes.
 - Se guardan (0–0, sin ganador) recién al armar la ronda siguiente o finalizar, en el mismo envío y después de que el juez confirme cuáles son. Lo que otro dispositivo cargó en el medio queda. Guardadas, se corrigen como cualquiera.
-- Sin reloj, en pausa, sin señal o sin la hora del servidor, no se da el tiempo por cumplido ni se guarda nada.
+- Sin reloj, en pausa, sin señal o sin la hora del servidor, no se da el tiempo por cumplido ni se guarda nada. Al llegar a cero, y cada vez que el celular despierta con el reloj en cero, primero se confirman con el servidor la hora y el reloj.
 - Se escribe solo al tocar un botón, nunca por segundo. Al armar otra ronda, volver atrás o finalizar se borra en el mismo paso.
 
 ## Sistema suizo (`frontend/src/lib/torneo/suizo.ts`)

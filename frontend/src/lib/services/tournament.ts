@@ -9,12 +9,14 @@ import {
 	getDocs,
 	onSnapshot,
 	query,
+	runTransaction,
 	where,
 	type CollectionReference,
 	type QueryDocumentSnapshot,
 	type QuerySnapshot
 } from 'firebase/firestore';
-import type { Tournament, Match, Round, Player } from '$lib/types/firebase';
+import { relojDe } from '$lib/torneo/reloj';
+import type { Clock, Tournament, Match, Round, Player } from '$lib/types/firebase';
 
 const TOURNAMENTS_COLLECTION = 'tournaments';
 
@@ -108,6 +110,28 @@ export function subscribeToTournament(id: string, callback: (tournament: Tournam
 			callback(null, true);
 		}
 	}, onError);
+}
+
+/**
+ * El reloj como está ahora en el servidor. Cuesta una lectura. Va por una transacción, que no guarda nada, porque es un
+ * pedido aparte: `getDocFromServer` comparte la conexión en vivo y, si se cortó sin que se note, da lo que ya había.
+ */
+export async function leerReloj(id: string): Promise<Clock | null> {
+	const listo = new Error('leído');
+	let t: Tournament | null = null;
+	try {
+		await runTransaction(
+			db,
+			async (tx) => {
+				t = ((await tx.get(doc(db, TOURNAMENTS_COLLECTION, id))).data() as Tournament | undefined) ?? null;
+				throw listo;
+			},
+			{ maxAttempts: 1 }
+		);
+	} catch (e) {
+		if (e !== listo) throw e;
+	}
+	return relojDe(t);
 }
 
 /**

@@ -2,9 +2,21 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { collection, collectionGroup, disableNetwork, doc, enableNetwork, getDoc, getDocs, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
 import { abrirEntorno, base, cerrarEntorno, como, comoNuevo, email, sesion, sinReglas } from './entorno';
 
+/** Algo que pasa justo antes de la próxima lectura de una lista, para probar dos dispositivos a la vez sin depender de la suerte. */
+let enElMedio: (() => Promise<unknown>) | null = null;
+vi.mock('firebase/firestore', async (original) => {
+	const real = await original<typeof import('firebase/firestore')>();
+	const getDocsFromServer = async (q: Parameters<typeof real.getDocsFromServer>[0]) => {
+		const hacer = enElMedio;
+		enElMedio = null;
+		await hacer?.();
+		return real.getDocsFromServer(q);
+	};
+	return { ...real, getDocsFromServer };
+});
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { findRound, followMatches, getMyTournaments, getPlayers, subscribeToEmails, subscribeToPlayers, subscribeToTournament } = await import('$lib/services/tournament');
+const { findRound, followMatches, getMyTournaments, getPlayers, leerReloj, subscribeToEmails, subscribeToPlayers, subscribeToTournament } = await import('$lib/services/tournament');
 const { computeStandings } = await import('$lib/torneo/suizo');
 const { relojDe, restante } = await import('$lib/torneo/reloj');
 type Match = import('$lib/types/firebase').Match;
@@ -522,6 +534,48 @@ describe('tiempo cumplido: doble derrota', () => {
 		await igual();
 		await expect(tournamentApi.completeTournament(id, { ...c, ahora: Date.now() + 60 * MIN })).rejects.toThrow('No se guardó');
 		await igual();
+	});
+
+	it('al confirmar justo en el cero, dice que se está cumpliendo y no que algo cambió', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		await cumplir(id);
+		const c = await cierre(id);
+		const cero = Date.now() - MIN;
+		for (const guardar of [() => tournamentApi.advanceRound(id, 1, { ...c, ahora: cero - 900 }), () => tournamentApi.completeTournament(id, { ...c, ahora: cero - 900 })]) {
+			await expect(guardar()).rejects.toThrow('justo ahora');
+		}
+		expect(await pendientes(id)).toHaveLength(2);
+		// Con minutos de más, sí cambió.
+		await expect(tournamentApi.advanceRound(id, 1, { ...c, ahora: cero - 2 * MIN })).rejects.toThrow('mientras confirmabas');
+		await tournamentApi.advanceRound(id, 1, c);
+		expect(await leerTorneo(id)).toMatchObject({ currentRound: 2 });
+	});
+
+	it.each([false, true])('dos dispositivos arman la ronda a la vez: el segundo lee que ya había avanzado (por tiempo: %s)', async (porTiempo) => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		if (porTiempo) await cumplir(id);
+		else await jugarRonda(id);
+		const c = porTiempo ? await cierre(id) : undefined;
+		// El otro termina entre que este lee el torneo y lee las rondas.
+		enElMedio = () => tournamentApi.advanceRound(id, 1, c);
+		await expect(tournamentApi.advanceRound(id, 1, c)).rejects.toThrow('ya había avanzado');
+		expect(enElMedio).toBeNull();
+		expect(await leerRondas(id)).toHaveLength(2);
+		await verificarTabla(id);
+	});
+
+	it('un jugador lee el reloj del servidor sin guardar nada', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		como('j1');
+		expect(await leerReloj(id)).toBeNull();
+		como('juez');
+		await cumplir(id);
+		como('j1');
+		expect(await leerReloj(id)).toEqual((await leerTorneo(id)).clock);
+		expect(await leerReloj('no-existe')).toBeNull();
 	});
 
 	it('volver atrás con el tiempo cumplido no guarda dobles derrotas', async () => {
