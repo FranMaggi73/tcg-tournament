@@ -85,7 +85,7 @@
 
 	<div class="divide-y divide-base-300 {torneo.status === 'registration' ? 'border-t border-base-300 pt-1' : ''}">
 		{#if torneo.status === 'playing'}
-			{@render fila('Finalizar el torneo', 'La tabla queda como está y no se puede cambiar nada más.', 'Finalizar', finalizar, false, false)}
+			{@render fila('Finalizar el torneo', 'Cierra el torneo. Después no se puede cambiar nada más.', 'Finalizar', finalizar, false, false)}
 			{@render fila(
 				torneo.currentRound > 1 ? `Volver a la ronda ${torneo.currentRound - 1}` : 'Volver a la inscripción',
 				`Borra las partidas y los resultados de la ronda ${Math.max(1, torneo.currentRound)}.`,

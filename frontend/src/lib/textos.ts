@@ -1,5 +1,5 @@
 /** Cómo se dicen las cosas del torneo en toda la app. */
-import type { Tournament } from '$lib/types/firebase';
+import type { Match, Tournament } from '$lib/types/firebase';
 
 export const puesto = (n: number) => `${n}.º`;
 export const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
@@ -13,6 +13,23 @@ export function estado(t: Pick<Tournament, 'status' | 'currentRound' | 'totalRou
 	// Recién empezado, mientras se arma la primera ronda.
 	if (t.currentRound === 0) return 'Por empezar';
 	return t.totalRounds ? `Ronda ${t.currentRound} de ${Math.max(t.totalRounds, t.currentRound)}` : `Ronda ${t.currentRound}`;
+}
+
+/**
+ * Qué pasa con la tabla al finalizar sin el tiempo cumplido. La ronda en curso se suma recién cuando están todos sus
+ * resultados: si falta alguno, al finalizar entran los que ya se cargaron y el BYE. `null` es que todavía no se leyó.
+ */
+export function textoFinalizar(partidas: Pick<Match, 'status' | 'player2Id'>[] | null): string {
+	if (!partidas) return 'Después no se puede cambiar nada más.';
+	const faltan = partidas.filter((m) => m.status !== 'completed').length;
+	const igual = 'La tabla queda como está y no se puede cambiar nada más.';
+	if (faltan === 0) return igual;
+	const aviso = faltan === 1 ? 'Hay 1 partida sin resultado, que no suma.' : `Hay ${faltan} partidas sin resultado, que no suman.`;
+	const bye = partidas.some((m) => m.player2Id === 'BYE');
+	const cargados = partidas.length - faltan - (bye ? 1 : 0);
+	if (cargados === 0 && !bye) return `${aviso} ${igual}`;
+	const suman = [cargados === 1 ? 'el resultado ya cargado' : cargados > 1 ? 'los resultados ya cargados' : '', bye ? 'el BYE' : ''].filter(Boolean);
+	return `${aviso} Sí ${cargados > 1 || suman.length > 1 ? 'suman' : 'suma'} ${suman.join(' y ')}, así que la tabla puede cambiar. Después no se puede corregir nada más.`;
 }
 
 /** Link para anotarse con un toque. */

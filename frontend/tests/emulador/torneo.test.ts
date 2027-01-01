@@ -383,6 +383,36 @@ describe('reloj de la ronda', () => {
 	});
 });
 
+describe('finalizar sin el tiempo cumplido: lo que dice la pregunta', () => {
+	// La pregunta está en `textoFinalizar`: si esto cambia, hay que cambiar el texto.
+	it.each([
+		[6, 'ninguno', false],
+		[7, 'ninguno', true],
+		[6, 'algunos', true],
+		[7, 'algunos', true],
+		[6, 'todos', false],
+		[7, 'todos', false]
+	] as const)('%i jugadores con %s de los resultados: la tabla cambia = %s', async (n, cuantos, cambia) => {
+		const { id } = await crear(n);
+		await tournamentApi.advanceRound(id, 0);
+		await jugarRonda(id);
+		await tournamentApi.advanceRound(id, 1);
+		const ronda = (await leerRondas(id))[1];
+		const jugar = ronda.partidas.filter((m) => m.status === 'scheduled').slice(0, { ninguno: 0, algunos: 1, todos: 3 }[cuantos]);
+		for (const m of jugar) await tournamentApi.submitMatchResult(id, ronda.id, m.id, 'player1', 2, 0);
+		const antes = await leerJugadores(id);
+		const partidas = await leerRondas(id);
+		await tournamentApi.completeTournament(id);
+		const despues = await leerJugadores(id);
+		if (cambia) expect(despues).not.toEqual(antes);
+		else expect(despues).toEqual(antes);
+		// Suman las cargadas y el BYE; las que faltan quedan sin resultado.
+		const ganadas = partidas.flatMap((r) => r.partidas).filter((m) => m.status === 'completed').map((m) => m.winnerId);
+		for (const j of despues) expect(j.totalScore, j.name).toBe(3 * ganadas.filter((g) => g === j.id).length);
+		expect(await leerRondas(id)).toEqual(partidas);
+	});
+});
+
 describe('tiempo cumplido: doble derrota', () => {
 	const MIN = 60_000;
 	/** Arranca el reloj de la ronda en curso y lo deja en cero hace un minuto, sin esperar. */

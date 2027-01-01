@@ -10,7 +10,7 @@
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
 	import { RelojRonda } from '$lib/stores/relojRonda.svelte';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
-	import { plural, textoRonda } from '$lib/textos';
+	import { plural, textoFinalizar, textoRonda } from '$lib/textos';
 	import { calculateTotalRounds } from '$lib/torneo/suizo';
 	import type { Match, Tournament } from '$lib/types/firebase';
 	import AjustesTorneo from '$lib/components/tournaments/AjustesTorneo.svelte';
@@ -200,7 +200,7 @@
 		const si = await confirmar({
 			titulo: '¿Finalizar el torneo?',
 			lista: quedan?.lista,
-			texto: quedan ? `Se suma la última ronda, así que la tabla puede cambiar. Después no se puede corregir nada más. ${quedan.texto}` : `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
+			texto: quedan ? `Se suma la última ronda, así que la tabla puede cambiar. Después no se puede corregir nada más. ${quedan.texto}` : textoFinalizar(t.currentRound > 0 ? vivo.partidas : []),
 			boton: 'Finalizar',
 			peligro: true
 		});
