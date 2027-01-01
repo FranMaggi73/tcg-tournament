@@ -87,7 +87,7 @@
 
     if (primeraVez && nuevo.organizadorId === authStore.user?.uid) {
       // Quedó trabado si la página se cerró en medio de un cierre.
-      if (nuevo.congelado) pedidosApi.descongelar(id).catch(() => {})
+      if (nuevo.congelado && !nuevo.borrando) pedidosApi.descongelar(id).catch(() => {})
       if (nuevo.estado === 'abierto') pedidosApi.asegurarCodigo(nuevo).catch(() => {})
     }
   }

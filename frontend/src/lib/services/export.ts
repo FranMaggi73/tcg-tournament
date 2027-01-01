@@ -10,13 +10,11 @@ function csvText(text: string): string {
  * Generates a CSV string from the tournament standings.
  */
 export function generateStandingsCSV(standings: (Omit<Player, 'id' | 'status' | 'hadBye'> & { rank: number })[]): string {
-	const header = 'Rank,Player Name,Points,Wins,Losses,OMW%,GW%,OGW%\n';
+	const header = 'Puesto,Jugador,Puntos,Ganadas,Perdidas,% de victorias de los rivales,% de victorias de los rivales de los rivales,Suma de cuadrados de rondas perdidas\n';
 	const rows = standings.map(s => {
 		const name = csvText(s.name || 'Unknown');
-		const omwPct = ((s.omw || 0) * 100).toFixed(1);
-		const gwPct = ((s.gw || 0) * 100).toFixed(1);
-		const ogwPct = ((s.ogw || 0) * 100).toFixed(1);
-		return `${s.rank},${name},${s.totalScore},${s.wins || 0},${s.losses || 0},${omwPct}%,${gwPct}%,${ogwPct}%`;
+		const pct = (v?: number) => `${(v ?? 0).toFixed(1)}%`;
+		return `${s.rank},${name},${s.totalScore},${s.wins || 0},${s.losses || 0},${pct(s.opponentWinPct)},${pct(s.opponentOpponentWinPct)},${s.lostRoundsSquared ?? 0}`;
 	}).join('\n');
 
 	return `${header}${rows}`;

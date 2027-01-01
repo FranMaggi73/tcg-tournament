@@ -105,7 +105,7 @@ Están en `src/lib/types/firebase.ts` y `src/lib/types/pedidos.ts`. El modelo de
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
 | `advanceRound(id, fromRound)` | Crea la ronda siguiente a la que se ve en pantalla |
-| `submitMatchResult(id, roundId, matchId, s1, s2)` | Carga o corrige un resultado |
+| `submitMatchResult(id, roundId, matchId, outcome, s1, s2)` | Carga o corrige un resultado |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
 | `completeTournament(id)` / `deleteTournament(id)` | Finalizar / borrar con todo lo de adentro |
 
@@ -128,10 +128,10 @@ Están en `src/lib/types/firebase.ts` y `src/lib/types/pedidos.ts`. El modelo de
 - Al aceptar/rechazar, se marcan como leídas y se eliminan de Firestore con un delay de 500ms
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
-## BO3 — Empates
-- El frontend permite seleccionar `1-1` como resultado válido en BO3
-- `isValidScore()` en `MatchResultEditor` acepta: victorias (2-0, 2-1, 0-2, 1-2) y empate (1-1)
-- `winnerId` sale de los scores y queda en `""` si hay empate; las reglas lo comprueban
+## Resultados
+- El juez elige `player1`, `player2` o `double_loss` en `MatchResultEditor`, y después los duelos de cada uno. Solo se ofrecen marcadores válidos.
+- No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
+- `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 
 ## Notas de implementación importantes
 - La app es **CSR-only** (`ssr = false` en `+layout.ts`) — todo depende de Firebase Auth cliente

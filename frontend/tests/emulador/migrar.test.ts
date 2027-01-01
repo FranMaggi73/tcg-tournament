@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { collection, collectionGroup, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { abrirEntorno, cerrarEntorno, email, sinReglas } from './entorno';
-import { migrar } from '../../../scripts/migrar.mjs';
+import { emailsPublicos, migrar } from '../../../scripts/migrar.mjs';
 
 beforeAll(() => abrirEntorno('migrar'));
 afterAll(cerrarEntorno);
@@ -21,28 +21,45 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 		await poner('tournaments/ins', { id: 'ins', name: 'Inscripción', createdBy: 'juez', status: 'registration', currentRound: 0, totalRounds: 0, format: 'BO3', inviteCode: 'a1b2c3d4' });
 		await poner('tournaments/ins/players/uuid-1', jugador('uuid-1', 'ana'));
 		await poner('tournaments/ins/players/uuid-2', jugador('uuid-2', 'desconocida'));
-		await poner('tournaments/fin', { id: 'fin', name: 'Terminado', createdBy: 'juez', status: 'completed', currentRound: 1, totalRounds: 0, format: 'BO3', inviteCode: 'b1b2c3d4' });
+		await poner('tournaments/fin', { id: 'fin', name: 'Terminado', createdBy: 'juez', status: 'completed', currentRound: 2, totalRounds: 0, format: 'BO3', inviteCode: 'b1b2c3d4' });
 		await poner('tournaments/fin/players/uuid-3', jugador('uuid-3', 'ana', { totalScore: 6, wins: 2 }));
 		await poner('tournaments/fin/players/uuid-4', jugador('uuid-4', 'leo'));
 		await poner('tournaments/fin/rounds/r1', { id: 'r1', tournamentId: 'fin', roundNumber: 1, status: 'playing' });
 		await poner('tournaments/fin/rounds/r1/matches/m1', { id: 'm1', roundId: 'r1', player1Id: 'uuid-3', player2Id: 'uuid-4', player1Score: 2, player2Score: 0, winnerId: 'uuid-3', status: 'completed' });
-		await poner('tournaments/borrado/players/uuid-5', jugador('uuid-5', 'leo'));
+		// Empate viejo: pasa a doble derrota.
+		await poner('tournaments/fin/rounds/r2', { id: 'r2', tournamentId: 'fin', roundNumber: 2, status: 'playing' });
+		await poner('tournaments/fin/rounds/r2/matches/m2', { id: 'm2', roundId: 'r2', player1Id: 'uuid-3', player2Id: 'uuid-4', player1Score: 1, player2Score: 1, winnerId: '', status: 'completed' });
+		await poner('tournaments/borrado/players/uuid-5', jugador('uuid-5', 'leo', { name: 'leo@example.com' }));
+		// Jugador viejo sin nombre: antes cortaba la migración.
+		const { name: _, ...sinNombre } = jugador('uuid-6', 'leo');
+		await poner('tournaments/ins/players/uuid-6', sinNombre);
+		await poner('users/leo', { uid: 'leo', displayName: 'leo@example.com', photoURL: `https://x/${'a'.repeat(3000)}` });
+		await poner('users/mia', { uid: 'mia', photoURL: 'https://x/y.jpg' });
+		await poner('pedidos/borrado/participantes/leo', { uid: 'leo', nombre: 'Leo', email: email('leo') });
 		await poner('pedidos/p', { id: 'p', nombre: 'P', vendedor: 'V', organizadorId: 'org', estado: 'cerrado', inviteCode: 'c1b2c3d4' });
 		await poner('pedidos/p/participantes/ana', { uid: 'ana', nombre: 'ana@example.com', email: '', fcmToken: null, abono: 10, listo: true });
 	});
 	const { initializeApp } = await import('firebase-admin/app' as string);
 	const { getFirestore } = await import('firebase-admin/firestore' as string);
 	const db = getFirestore(initializeApp({ projectId: 'demo-migrar' }));
-	const auth = { listUsers: async () => ({ users: ['ana', 'leo'].map((uid) => ({ uid, email: email(uid) })) }) };
+	const auth = { listUsers: async () => ({ users: ['ana', 'leo', 'mia'].map((uid) => ({ uid, email: email(uid), displayName: uid === 'mia' ? 'Mia de Google' : undefined })) }) };
 	const correr = (opciones = {}) => migrar({ db, auth, log: () => {}, ...opciones });
 
 	const antes = await foto();
 	expect(Object.keys(await correr({ borrarHuerfanos: true })).length).toBeGreaterThan(5);
 	expect(await foto()).toEqual(antes);
+	expect((await emailsPublicos(db)).length).toBeGreaterThan(5);
 
 	await correr({ aplicar: true });
 	const despues = await foto();
-	expect(despues['tournaments/borrado/players/uuid-5']).toBeDefined();
+	// Sin --borrar-huerfanos los restos siguen, pero sin emails.
+	expect(despues['tournaments/borrado/players/uuid-5']).toMatchObject({ id: 'uuid-5', name: 'leo' });
+	expect(despues['pedidos/borrado/participantes/leo']).toEqual({ uid: 'leo', nombre: 'Leo' });
+	expect(await emailsPublicos(db)).toEqual([]);
+	expect(Object.entries(despues).filter(([ruta, d]) => !ruta.includes('/registrations/') && JSON.stringify(d).includes('@example.com'))).toEqual([]);
+	expect(despues['tournaments/ins/players/leo']).toMatchObject({ uid: 'leo', name: 'Jugador' });
+	expect(despues['users/leo']).toEqual({ uid: 'leo', displayName: 'leo', photoURL: null });
+	expect(despues['users/mia']).toEqual({ uid: 'mia', displayName: 'Mia de Google', photoURL: 'https://x/y.jpg' });
 	expect(despues['users/ana']).not.toHaveProperty('email');
 	expect(despues['tournament_codes/a1b2c3d4']).toEqual({ tournamentId: 'ins', createdBy: 'juez' });
 	expect(despues['tournaments/ins']).not.toHaveProperty('inviteCode');
@@ -50,15 +67,18 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 	expect(despues['tournaments/ins/players/ana']).toMatchObject({ id: 'ana', uid: 'ana' });
 	expect(despues['tournaments/ins/players/uuid-2']).toMatchObject({ uid: '' });
 	expect(despues['tournaments/ins/registrations/ana']).toMatchObject({ email: email('ana'), code: 'a1b2c3d4' });
-	expect(despues['tournaments/fin']).toMatchObject({ currentRoundId: 'r1', totalRounds: 1 });
+	expect(despues['tournaments/fin']).toMatchObject({ currentRoundId: 'r2', totalRounds: 2 });
 	expect(despues['tournaments/fin/rounds/r1']).toMatchObject({ pending: 0, status: 'completed' });
-	expect(despues['tournaments/fin/players/uuid-3']).toMatchObject({ uid: 'ana', totalScore: 3, wins: 1 });
+	expect(despues['tournaments/fin/players/uuid-3']).toMatchObject({ uid: 'ana', totalScore: 3, wins: 1, losses: 1, lostRoundsSquared: 4, rank: 1 });
+	expect(despues['tournaments/fin/players/uuid-4']).toMatchObject({ totalScore: 0, wins: 0, losses: 2, lostRoundsSquared: 5, rank: 2 });
+	for (const campo of ['draws', 'omw', 'gw', 'ogw']) expect(despues['tournaments/fin/players/uuid-3']).not.toHaveProperty(campo);
 	expect(despues['pedido_codes/c1b2c3d4']).toMatchObject({ pedidoId: 'p', estado: 'cerrado' });
 	expect(despues['pedidos/p/participantes/ana']).toEqual({ uid: 'ana', nombre: 'ana', abono: 10, listo: true });
 
 	await correr({ aplicar: true, borrarHuerfanos: true });
 	const final = await foto();
 	expect(final['tournaments/borrado/players/uuid-5']).toBeUndefined();
+	expect(final['pedidos/borrado/participantes/leo']).toBeUndefined();
 	const publicos = Object.entries(final).filter(([ruta]) => !ruta.includes('/registrations/'));
 	expect(JSON.stringify(publicos)).not.toContain('@example.com');
 	expect(await correr({ aplicar: true })).toEqual({});

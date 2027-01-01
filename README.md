@@ -1,6 +1,6 @@
 # TCG Tournament
 
-App para organizar torneos suizos de cartas y pedidos grupales de Yu-Gi-Oh. Es una página estática (SvelteKit) que usa Firebase para entrar con Google y guardar los datos. **No tiene servidor** y funciona en el plan gratuito de Firebase (Spark).
+App para organizar torneos suizos y pedidos grupales de Yu-Gi-Oh. Es una página estática (SvelteKit) que usa Firebase para entrar con Google y guardar los datos. **No tiene servidor** y funciona en el plan gratuito de Firebase (Spark).
 
 ## Probar en la PC
 
@@ -50,13 +50,14 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
    export GOOGLE_APPLICATION_CREDENTIALS="/ruta/a/la/clave.json"
    npm run migrar -- --proyecto tcg-tournament-51eba
    ```
-   No escribe nada: muestra qué cambiaría y qué puntajes se corrigen.
-6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Con `--aplicar --borrar-huerfanos` además borra lo que quedó de torneos ya eliminados. Se puede repetir sin problema.
-7. **Publicar las reglas** y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados:
+   No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. Si avisa que un pedido «no tiene un código válido», ese link deja de funcionar: conviene revisarlo antes de seguir.
+6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Se puede repetir sin problema.
+   Lo que quedó de torneos y pedidos ya eliminados se conserva sin emails; con `--aplicar --borrar-huerfanos` se borra.
+7. **Publicar las reglas, nunca antes de migrar** (sin la migración, alguien podría ocupar el código de un pedido viejo), y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados:
    `npx firebase deploy --project tcg-tournament-51eba --only firestore:rules`
 8. **Publicar la app:** `npm --prefix frontend run build` y después
    `npx firebase deploy --project tcg-tournament-51eba --only hosting`
-9. **Probar** con dos cuentas: crear un torneo, anotarse con el código, jugar una ronda y borrarlo; crear un pedido, sumarse con el link, cerrarlo.
+9. **Comprobar** en la consola de Firebase → Authentication que Google sea el único ingreso habilitado, y **probar** con dos cuentas: crear un torneo, anotarse con el código, jugar una ronda y borrarlo; crear un pedido, sumarse con el link, cerrarlo.
 10. **Borrar lo pago,** cuando todo ande bien. Mirá antes qué hay en cada lugar:
     - Cloud Run: `gcloud run services delete tcg-backend --region southamerica-east1 --project tcg-tournament-51eba`
     - Las imágenes `gcr.io/tcg-tournament-51eba/tcg-backend`, en Artifact Registry o Container Registry.
@@ -69,10 +70,11 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
 
 ### Qué hace la migración
 
-- Saca los emails de los perfiles, jugadores y participantes. En los torneos, los pasa a un lugar que solo ven el juez y esa persona.
+- Saca los emails de los perfiles, jugadores y participantes, también de los restos de torneos y pedidos ya eliminados. En los torneos que existen, los pasa a un lugar que solo ven el juez y esa persona.
 - Guarda el UID en cada jugador para que «Mis torneos» funcione sin el email. En los torneos en inscripción, también une a quien se anotó dos veces.
 - Pasa los códigos de torneos a una colección privada y crea la ficha pública de cada link de pedido.
-- Rehace la tabla de cada torneo desde las partidas. **Algunos puntajes viejos pueden cambiar**, porque se sumaban dos veces o quedaban en cero.
+- Rehace la tabla de cada torneo desde las partidas. **Algunos puntajes viejos pueden cambiar**, porque se sumaban dos veces o quedaban en cero, y porque los **empates viejos pasan a ser doble derrota**: cada uno pierde el punto que tenía.
+- Completa los perfiles sin nombre y vacía las fotos que no son un link `https`.
 
 La app tolera datos sin migrar, pero hasta migrar los emails viejos siguen visibles para cualquiera que entre a la app.
 

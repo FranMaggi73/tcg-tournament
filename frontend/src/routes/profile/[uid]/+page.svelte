@@ -17,7 +17,6 @@
     totalPlayers: number
     wins: number
     losses: number
-    draws: number
     totalScore: number
   }
 
@@ -30,9 +29,8 @@
 
   let totalWins = $derived(tournaments.reduce((s, t) => s + t.wins, 0))
   let totalLosses = $derived(tournaments.reduce((s, t) => s + t.losses, 0))
-  let totalDraws = $derived(tournaments.reduce((s, t) => s + t.draws, 0))
   let winrate = $derived.by(() => {
-    const total = totalWins + totalLosses + totalDraws
+    const total = totalWins + totalLosses
     if (total === 0) return null
     return ((totalWins / total) * 100).toFixed(1)
   })
@@ -52,7 +50,8 @@
         return
       }
       profile = { ...userDoc.data(), uid } as UserProfile
-      await loadTournaments()
+      // El historial es privado: cada persona ve solo el suyo.
+      if (isOwnProfile) await loadTournaments()
     } catch {
       notFound = true
     } finally {
@@ -79,7 +78,7 @@
             )
         )
 
-        // Construir entradas base usando win/loss/draw/totalScore del documento
+        // Construir entradas base usando win/loss/totalScore del documento
         // del jugador directamente — sin llamar a standings todavía
         const baseEntries: TournamentEntry[] = []
         for (let i = 0; i < playerEntries.length; i++) {
@@ -100,7 +99,6 @@
             totalPlayers: 0,
             wins: playerData.wins,
             losses: playerData.losses,
-            draws: playerData.draws,
             totalScore: playerData.totalScore
             })
         }
@@ -129,7 +127,7 @@
             entry.totalPlayers = standings.length
             const sorted = [...standings].sort(compareStandings)
             const idx = sorted.findIndex(p => p.uid === uid)
-            if (idx !== -1) entry.position = idx + 1
+            if (idx !== -1) entry.position = sorted[idx].rank || idx + 1
             }
         }
 
@@ -178,9 +176,10 @@
           <div class="skeleton h-4 w-72"></div>
         </div>
       </div>
+      {#if isOwnProfile}
       <!-- Skeleton stats -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        {#each [1,2,3,4] as _}
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        {#each [1,2,3] as _}
           <div class="skeleton h-20 rounded-xl"></div>
         {/each}
       </div>
@@ -190,6 +189,7 @@
           <div class="skeleton h-16 rounded-xl"></div>
         {/each}
       </div>
+      {/if}
     </div>
 
   {:else if notFound}
@@ -224,9 +224,11 @@
           {#if profile.bio}
             <p class="text-sm text-base-content/60 italic mb-2">"{profile.bio}"</p>
           {/if}
-          <p class="text-xs text-base-content/40">
-            {tournaments.length} torneo{tournaments.length !== 1 ? 's' : ''} jugado{tournaments.length !== 1 ? 's' : ''}
-          </p>
+          {#if isOwnProfile}
+            <p class="text-xs text-base-content/40">
+              {tournaments.length} torneo{tournaments.length !== 1 ? 's' : ''} jugado{tournaments.length !== 1 ? 's' : ''}
+            </p>
+          {/if}
         </div>
 
         {#if isOwnProfile}
@@ -236,7 +238,7 @@
 
       <!-- ── Stats globales ─────────────────────────────────── -->
       {#if tournaments.length > 0}
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-8">
           <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
             <p class="text-2xl font-black text-primary">{totalWins}</p>
             <p class="text-xs text-base-content/50 mt-0.5">Victorias</p>
@@ -244,10 +246,6 @@
           <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
             <p class="text-2xl font-black text-error/80">{totalLosses}</p>
             <p class="text-xs text-base-content/50 mt-0.5">Derrotas</p>
-          </div>
-          <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
-            <p class="text-2xl font-black text-base-content/60">{totalDraws}</p>
-            <p class="text-xs text-base-content/50 mt-0.5">Empates</p>
           </div>
           <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
             {#if winrate !== null}
@@ -261,6 +259,7 @@
       {/if}
 
       <!-- ── Historial de torneos ────────────────────────────── -->
+      {#if isOwnProfile}
       <section>
         <h2 class="text-lg font-bold text-primary mb-4">Historial de Torneos</h2>
 
@@ -268,7 +267,7 @@
           <div class="flex flex-col items-center justify-center py-16 bg-base-200 rounded-xl border border-base-300 text-center">
             <p class="text-4xl mb-3">🃏</p>
             <p class="text-sm text-base-content/50">
-              {isOwnProfile ? 'Todavía no jugaste ningún torneo.' : 'Este jugador todavía no tiene torneos.'}
+              Todavía no jugaste ningún torneo.
             </p>
           </div>
         {:else}
@@ -305,9 +304,6 @@
                   <div class="flex items-center gap-3 mt-1 text-xs text-base-content/50">
                     <span class="text-success">{t.wins}V</span>
                     <span class="text-error/70">{t.losses}D</span>
-                    {#if t.draws > 0}
-                      <span>{t.draws}E</span>
-                    {/if}
                     <span class="text-primary font-medium">{t.totalScore} pts</span>
                   </div>
                 </div>
@@ -317,6 +313,7 @@
           </div>
         {/if}
       </section>
+      {/if}
 
     </div>
   {/if}

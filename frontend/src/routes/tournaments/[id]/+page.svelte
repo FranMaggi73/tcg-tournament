@@ -5,6 +5,7 @@
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getTournamentRole } from '$lib/services/roles';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
+	import { outcomeOf } from '$lib/torneo/suizo';
 	import type { Tournament, Match, Player } from '$lib/types/firebase';
 
 	const tournamentId = $page.params.id as string;
@@ -99,7 +100,9 @@
 				<div class="p-4 flex flex-col gap-4">
 					<div class="flex justify-between items-center opacity-50 text-xs font-mono">
 						<span>Match {match.id.substring(0, 5)}</span>
-						{#if match.status === 'completed'}
+						{#if outcomeOf(match) === 'double_loss'}
+							<span class="text-error font-bold uppercase">Doble derrota</span>
+						{:else if match.status === 'completed'}
 							<span class="text-success font-bold uppercase">Finalizado</span>
 						{:else}
 							<span class="text-warning font-bold uppercase">En Curso</span>

@@ -6,7 +6,7 @@
 		{
 			icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
 			title: 'Sistema Suizo',
-			desc: 'Pairings automáticos con tiebreakers OMW, GW y OGW.'
+			desc: 'Pairings automáticos y desempates del reglamento oficial.'
 		},
 		{
 			icon: 'M13 10V3L4 14h7v7l9-11h-7z',

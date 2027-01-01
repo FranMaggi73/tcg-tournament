@@ -10,10 +10,11 @@
 		note?: string;
 	}>();
 
-	let sortedPlayers = $derived([...players].sort(compareStandings));
+	// Sin puesto guardado (torneos sin migrar o sin resultados) vale el lugar en la lista.
+	let sortedPlayers = $derived([...players].sort(compareStandings).map((p: Player, i: number) => ({ ...p, rank: p.rank || i + 1 })));
 
 	function handleExport() {
-		const csv = generateStandingsCSV(sortedPlayers.map((p, i) => ({ ...p, rank: i + 1 })));
+		const csv = generateStandingsCSV(sortedPlayers);
 		downloadCSV(csv, `standings_${tournamentId}.csv`);
 	}
 </script>
@@ -39,26 +40,25 @@
 					<th>#</th>
 					<th>Jugador</th>
 					<th class="text-center">Pts</th>
-					<th class="text-center">W</th>
-					<th class="text-center">L</th>
-					<th class="text-center">D</th>
-					<th class="text-center">OMW%</th>
-					<th class="text-center">GW%</th>
-					<th class="text-center">OGW%</th>
+					<th class="text-center">Ganadas</th>
+					<th class="text-center">Perdidas</th>
+					<th class="text-center" title="Porcentaje de partidas que ganaron sus rivales">Rivales %</th>
+					<th class="text-center" title="Porcentaje de partidas que ganaron los rivales de sus rivales">Rivales de rivales %</th>
+					<th class="text-center" title="Suma de los cuadrados de las rondas que perdió">Rondas perdidas²</th>
 				</tr>
 			</thead>
 			<tbody>
-				{#each sortedPlayers as p, index (p.id)}
+				{#each sortedPlayers as p (p.id)}
 					<tr class="hover transition-colors {p.status === 'dropped' ? 'opacity-50' : ''}">
 						<td class="font-bold text-center">
-							{#if index === 0}
+							{#if p.rank === 1}
 								<div class="badge badge-primary gap-2">1</div>
-							{:else if index === 1}
+							{:else if p.rank === 2}
 								<div class="badge badge-secondary gap-2">2</div>
-							{:else if index === 2}
+							{:else if p.rank === 3}
 								<div class="badge badge-accent gap-2">3</div>
 							{:else}
-								{index + 1}
+								{p.rank}
 							{/if}
 						</td>
 						<td>
@@ -75,13 +75,16 @@
 						<td class="text-center font-bold">{p.totalScore}</td>
 						<td class="text-center">{p.wins}</td>
 						<td class="text-center">{p.losses}</td>
-						<td class="text-center">{p.draws}</td>
-						<td class="text-center">{(p.omw * 100).toFixed(1)}%</td>
-						<td class="text-center">{(p.gw * 100).toFixed(1)}%</td>
-						<td class="text-center">{(p.ogw * 100).toFixed(1)}%</td>
+						<td class="text-center">{(p.opponentWinPct ?? 0).toFixed(1)}%</td>
+						<td class="text-center">{(p.opponentOpponentWinPct ?? 0).toFixed(1)}%</td>
+						<td class="text-center">{p.lostRoundsSquared ?? 0}</td>
 					</tr>
 				{/each}
 			</tbody>
 		</table>
 	</div>
+	<p class="text-xs text-base-content/50">
+		A igual puntaje decide, en orden: cuánto ganaron sus rivales, cuánto ganaron los rivales de sus rivales, la suma de los cuadrados
+		de las rondas perdidas (perder más tarde favorece) y el partido entre ellos.
+	</p>
 </div>

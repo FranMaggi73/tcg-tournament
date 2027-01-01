@@ -364,6 +364,7 @@
                 Guardar Cambios
               {/if}
             </button>
+            <a href="/profile/{profile.uid}" class="btn btn-ghost btn-sm w-full">Ver mi historial de torneos</a>
           </div>
         </div>
       </aside>
@@ -592,7 +593,7 @@
                       <div class="p-4 bg-base-300 rounded-lg">
                         <div class="flex justify-between items-start mb-3">
                           <div>
-                            <p class="text-sm font-semibold">💰 Cobro pendiente</p>
+                            <p class="text-sm font-semibold">{noti.restante === 0 ? '✅ Nada que pagar' : '💰 Cobro pendiente'}</p>
                             <a href="/pedidos/{noti.pedidoId}" class="text-sm text-primary hover:underline">{noti.pedidoNombre}</a>
                           </div>
                           <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>

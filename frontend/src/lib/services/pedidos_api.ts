@@ -91,12 +91,14 @@ async function cambiarEstado(id: string, desde: Pedido['estado'][], estado: Pedi
 	});
 }
 
-/** Manda avisos de a grupos. Devuelve cuántos no salieron. */
-async function avisar(avisos: { uid: string; datos: Record<string, unknown> }[]): Promise<number> {
+/** Manda avisos de a grupos, uno por persona, pedido y tipo. Devuelve cuántos no salieron. */
+async function avisar(avisos: { uid: string; datos: ReturnType<typeof avisoBase> }[]): Promise<number> {
 	let fallaron = 0;
 	for (const grupo of enGrupos(avisos, AVISOS_POR_ENVIO)) {
 		const batch = writeBatch(db);
-		for (const { uid, datos } of grupo) batch.set(doc(collection(db, 'notificaciones_pedido', uid, 'items')), datos);
+		for (const { uid, datos } of grupo) {
+			batch.set(doc(db, 'notificaciones_pedido', uid, 'items', `${datos.tipo}_${datos.pedidoId}`), datos);
+		}
 		await batch.commit().catch((e) => {
 			console.error('No se pudieron mandar avisos:', e);
 			fallaron += grupo.length;
@@ -230,18 +232,20 @@ export const pedidosApi = {
 						throw new AvisoError(`${q.nombre} tiene una carta con cantidad o precio inválido. Tiene que corregirla antes de cerrar.`);
 					}
 				}
-				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && q.uid !== p.organizadorId);
+				// Quien no cargó cartas sale del pedido, salvo que tenga un abono: no se pierde el registro del pago.
+				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && !q.abono && q.uid !== p.organizadorId);
 				const quedan = participantes.filter((q) => !sinCartas.includes(q));
 				if (!quedan.some((q) => cartas[q.uid].length > 0)) throw new AvisoError('Ningún participante tiene cartas cargadas.');
 
 				const batch = writeBatch(db);
-				batch.update(pedidoRef(id), { estado: 'cerrado', costoEnvio, congelado: false });
+				batch.update(pedidoRef(id), { estado: 'cerrado', costoEnvio, congelado: false, cerradoEn: serverTimestamp() });
 				batch.set(codigoRef(p.inviteCode), datosDelCodigo(p, 'cerrado'));
 				for (const q of sinCartas) batch.delete(doc(participantesRef(id), q.uid));
 				await batch.commit();
 
+				// Si ya se había cerrado antes, también se le avisa a quien quedó en cero: reemplaza el cobro viejo.
 				const cobros = resumir({ estado: 'cerrado', costoEnvio }, quedan, cartas)
-					.filter((r) => r.uid !== p.organizadorId && r.restante > 0)
+					.filter((r) => r.uid !== p.organizadorId && (r.restante > 0 || !!p.cerradoEn))
 					.map(({ uid, subtotalCartas, costoEnvioPropio, total, abono, restante }) => ({
 						uid,
 						datos: { ...avisoBase(p, 'cobro'), subtotalCartas, costoEnvioPropio, total, abono, restante }
@@ -284,7 +288,7 @@ export const pedidosApi = {
 		accion(async () => {
 			const p = await leerMio(id);
 			if (p.estado !== 'abierto') throw new AvisoError('Solo se pueden eliminar pedidos abiertos.');
-			await updateDoc(pedidoRef(id), { congelado: true });
+			if (!p.borrando) await updateDoc(pedidoRef(id), { congelado: true, borrando: true });
 			const { participantes, cartas } = await leerParticipantesYCartas(id);
 			for (const q of participantes) {
 				await borrarTodo([doc(participantesRef(id), q.uid), ...cartas[q.uid].map((c) => doc(cartasRef(id, q.uid), c.id))]);
@@ -296,6 +300,8 @@ export const pedidosApi = {
 	salirDePedido: (id: string) =>
 		accion(async () => {
 			const { uid } = usuarioActual();
+			const abono = (await getDoc(doc(participantesRef(id), uid))).data()?.abono ?? 0;
+			if (abono > 0) throw new AvisoError('Tenés un abono cargado. Arreglalo con el organizador: cuando lo deje en 0 vas a poder salir.');
 			const cartas = await getDocsFromServer(cartasRef(id, uid));
 			// Las cartas van primero en la lista: si hubiera más de un envío, la ficha se borra al final.
 			await borrarTodo([...cartas.docs.map((d) => d.ref), doc(participantesRef(id), uid)]);

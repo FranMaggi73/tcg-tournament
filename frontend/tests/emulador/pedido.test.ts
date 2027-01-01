@@ -87,11 +87,25 @@ describe('recorrido completo de un pedido', () => {
 		expect((await avisos('leo'))[0]).toMatchObject({ tipo: 'cobro', subtotalCartas: 20, costoEnvioPropio: 50, total: 70, abono: 5, restante: 65 });
 		como('leo');
 		await expect(pedidosApi.agregarCarta(id, carta(1, 1))).rejects.toThrow('permiso');
-		await expect(pedidosApi.salirDePedido(id)).rejects.toThrow('permiso');
+		await expect(pedidosApi.salirDePedido(id)).rejects.toThrow('abono cargado');
 		expect((await pedidosApi.obtenerPorInviteCode(inviteCode)).estado).toBe('cerrado');
 
 		como('org');
 		await pedidosApi.reabrirPedido(id);
+		// Volver a cerrar reemplaza el cobro, no lo repite.
+		await pedidosApi.cerrarPedido(id, 40);
+		expect(await avisos('leo')).toHaveLength(1);
+		expect((await avisos('leo'))[0]).toMatchObject({ total: 40, abono: 5, restante: 35 });
+		await pedidosApi.reabrirPedido(id);
+		await pedidosApi.actualizarAbono(id, 'leo', 20);
+		await pedidosApi.cerrarPedido(id, 0);
+		expect((await avisos('leo'))[0]).toMatchObject({ total: 20, abono: 20, restante: 0 });
+		await pedidosApi.reabrirPedido(id);
+		como('leo');
+		// Con plata adelantada no se puede salir: se perdería el registro.
+		await expect(pedidosApi.salirDePedido(id)).rejects.toThrow('abono cargado');
+		como('org');
+		await pedidosApi.actualizarAbono(id, 'leo', 0);
 		como('leo');
 		await pedidosApi.salirDePedido(id);
 		expect(await pedidosApi.listarPedidos()).toEqual([]);
@@ -116,10 +130,39 @@ describe('recorrido completo de un pedido', () => {
 		}
 		como('org');
 		expect(await pedidosApi.cerrarPedido(id, 30)).toEqual({ avisosFallidos: 0 });
+		await pedidosApi.reabrirPedido(id);
+		expect(await pedidosApi.cerrarPedido(id, 60)).toEqual({ avisosFallidos: 0 });
 		expect(await pedidosApi.marcarEntregado(id)).toEqual({ avisosFallidos: 0 });
 		expect((await avisos('u29')).map((a) => a.tipo).sort()).toEqual(['cobro', 'llegada']);
 		expect(await avisos('u35')).toEqual([]);
 	}, 60_000);
+
+	it('al cerrar no se saca a quien tiene un abono, aunque no tenga cartas', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Con abono', 'X');
+		await pedidosApi.agregarCarta(id, carta(1, 10));
+		como('mia');
+		await pedidosApi.unirseAPedido(id, inviteCode);
+		como('org');
+		await pedidosApi.actualizarAbono(id, 'mia', 7);
+		await pedidosApi.cerrarPedido(id, 30);
+		expect((await getDoc(doc(base('org'), 'pedidos', id, 'participantes', 'mia'))).data()).toMatchObject({ abono: 7 });
+		expect((await avisos('mia')).filter((a) => a.pedidoId === id)).toEqual([]);
+	});
+
+	it('un rechazo de amistad se respeta', async () => {
+		como('leo');
+		await friendshipApi.addFriend('mia');
+		como('mia');
+		const [solicitud] = await friendshipApi.getPendingRequests();
+		await friendshipApi.updateStatus(solicitud.id, 'declined');
+		como('leo');
+		await expect(friendshipApi.addFriend('mia')).rejects.toThrow('rechazó');
+		como('mia');
+		await friendshipApi.addFriend('leo');
+		como('leo');
+		expect(await friendshipApi.getPendingRequests()).toHaveLength(1);
+	});
 
 	it('eliminar un pedido borra todo lo de adentro', async () => {
 		como('org');

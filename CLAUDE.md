@@ -24,10 +24,10 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 
 ### Torneos
 - `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format` y `deleting` mientras se borra. **No** lleva el código de invitación.
-- `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, draws, omw, gw, ogw, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión.
+- `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión que abra el torneo. Buscar en todos los torneos a la vez solo devuelve los propios.
 - `tournaments/{id}/registrations/{uid}`: `uid, email, code, createdAt`. Solo lo ven el juez y esa persona.
 - `tournaments/{id}/rounds/{roundId}`: `id, tournamentId, roundNumber, status, createdAt, pending, version`. `pending` son los resultados que faltan; `version` sube con cada resultado, para que dos pestañas no se pisen.
-- `tournaments/{id}/rounds/{roundId}/matches/{matchId}`: `id, roundId, player1Id, player2Id, player1Score, player2Score, winnerId, status`. `player2Id = "BYE"` para el BYE; `winnerId = ""` es empate.
+- `tournaments/{id}/rounds/{roundId}/matches/{matchId}`: `id, roundId, player1Id, player2Id, player1Score, player2Score, winnerId, status`. `player2Id = "BYE"` para el BYE; `winnerId = ""` en una partida completa es doble derrota.
 - `tournament_codes/{code}`: `tournamentId, createdBy`. Se abre solo sabiendo el código.
 
 ### Personas
@@ -36,18 +36,19 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - `notifications/{tournamentId_recipientId}`: invitaciones a torneos. Vencen a los 7 días.
 
 ### Pedidos
-- `pedidos/{id}`: `id, nombre, vendedor, organizadorId, estado, costoEnvio, tracking, courier, inviteCode, creadoEn` y `congelado` mientras se cierra o se borra. Solo lo ven quienes participan.
+- `pedidos/{id}`: `id, nombre, vendedor, organizadorId, estado, costoEnvio, tracking, courier, inviteCode, creadoEn` `cerradoEn` (último cierre), `congelado` mientras se cierra y `borrando` mientras se borra. Solo lo ven quienes participan.
 - `pedidos/{id}/participantes/{uid}`: `uid, nombre, abono, listo, codigo`. Sin email.
 - `pedidos/{id}/participantes/{uid}/cartas/{cartaId}`: `id, nombre, imagen, cardId, cantidad, precioUnitario, subtotal, rareza`.
 - `pedido_codes/{code}`: lo que muestra el link antes de entrar. Se abre de a uno y sin sesión.
-- `notificaciones_pedido/{uid}/items/{id}`: `tipo` es `invitacion_pedido`, `cobro` o `llegada`.
+- `notificaciones_pedido/{uid}/items/{id}`: `tipo` es `invitacion_pedido`, `cobro` o `llegada`. El id es fijo por pedido y tipo (`inv_`, `cobro_` o `llegada_` más el id del pedido): volver a cerrar reemplaza el cobro.
 
 ## Quién puede qué
 - **Juez** (`createdBy`): todo lo del torneo. Agrega jugadores solo en la inscripción.
 - **Jugador**: se anota una vez, con el código y sin puntos. Después solo mira.
-- **Organizador** (`organizadorId`): cambia el estado del pedido y carga abonos. No toca cartas ajenas.
-- **Participante**: sus cartas y su `listo`, solo con el pedido abierto.
-- Una amistad la acepta solo quien la recibe. Las invitaciones van solo a amigos y a nombre propio.
+- **Organizador** (`organizadorId`): cambia el estado del pedido y carga abonos. No toca cartas ajenas. Saca gente solo al cerrar (quien no cargó cartas ni tiene abono) o al borrar el pedido.
+- **Participante**: sus cartas y su `listo`, solo con el pedido abierto. Sale solo si no tiene un abono cargado.
+- El historial de torneos lo ve solo su dueño.
+- Una amistad la acepta solo quien la recibe, y un rechazo solo lo borra quien rechazó. Las invitaciones van solo a amigos y a nombre propio.
 
 Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/tests/emulador/reglas.test.ts`.
 
@@ -60,11 +61,14 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 - Borrar elimina también jugadores, inscripciones, rondas, partidas y código.
 
 ## Sistema suizo (`frontend/src/lib/torneo/suizo.ts`)
-- Rondas = ceil(log2(jugadores activos)). Se pueden jugar más, con confirmación.
-- Puntos: 3 por victoria o BYE, 1 por empate, 0 por derrota. Desempate: OMW → GW → OGW. El criterio exacto está arriba de ese archivo.
+Sigue el reglamento oficial de Yu-Gi-Oh (KDE-US Tournament Policy 2.5). Qué sale del reglamento y qué decidimos nosotros está arriba de ese archivo.
+- Rondas según los inscriptos al empezar: 4 a 8 son 3, 9 a 16 son 4, 17 a 32 son 5, y así. Un drop no las cambia. Se pueden jugar más, con confirmación.
+- Puntos: 3 por victoria o BYE, 0 por derrota. **No hay empates**: si una partida no termina es doble derrota y pierden los dos.
+- Desempate, en orden: % de victorias de los rivales, % de los rivales de los rivales, suma de los cuadrados de las rondas perdidas y partido entre ellos. Si nada los separa, comparten el puesto.
+- No hay top cut: gana el primero de la tabla al terminar las rondas.
 - La tabla se calcula **siempre** desde las partidas. Lo que se guarda en cada jugador es una copia que se rehace al terminar cada ronda.
 - Emparejar: nadie queda sin partida; un solo BYE y solo si son impares; no repetir rival; no repetir BYE; puntajes parecidos. En ese orden.
-- BO1: 1-0 o 0-1. BO3: 2-0, 2-1, 1-2, 0-2 o 1-1.
+- El juez elige quién ganó o doble derrota; no se deduce del marcador. BO3: gana quien llega a 2 duelos, y la doble derrota acepta 0-0, 1-0, 0-1 o 1-1. BO1 (casual, no oficial): 1-0, 0-1, o doble derrota 0-0.
 
 ## Ciclo de vida del pedido
 - `abierto` → `cerrado` → `en_camino` → `entregado`. De `cerrado` se puede volver a `abierto`.

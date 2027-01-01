@@ -24,18 +24,23 @@ service cloud.firestore {
     }
 
     // ── Perfiles ────────────────────────────────────────────────────────────
-    function perfilValido(d) {
-      return texto(d.displayName, 1, 100) &&
-        (d.get('photoURL', null) == null || texto(d.photoURL, 0, 2000)) &&
-        (d.get('bio', null) == null || texto(d.bio, 0, 1000));
+    function nombreValido(d) { return texto(d.displayName, 1, 100); }
+    // Solo https: una foto no puede ser texto cualquiera. Igual la aloja quien la elige, y puede ver quién la abre.
+    function fotoValida(d) {
+      return d.get('photoURL', null) == null || d.photoURL == '' ||
+        (texto(d.photoURL, 1, 2000) && d.photoURL.matches('^https://.*'));
     }
+    function bioValida(d) { return d.get('bio', null) == null || texto(d.bio, 0, 1000); }
     match /users/{uid} {
       // Se abre de a uno: nadie puede bajarse la lista de usuarios.
       allow get: if conSesion();
-      allow create: if soy(uid) && nuevo().uid == uid && perfilValido(nuevo()) &&
-        nuevo().keys().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'updatedAt']);
+      allow create: if soy(uid) && nuevo().uid == uid && nombreValido(nuevo()) && fotoValida(nuevo()) && bioValida(nuevo()) &&
+        nuevo().updatedAt is timestamp && nuevo().keys().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'updatedAt']);
       // `email` solo se puede borrar: los perfiles viejos lo tenían a la vista de todos.
-      allow update: if soy(uid) && nuevo().uid == uid && perfilValido(nuevo()) &&
+      // Se revisa solo lo que cambia: un perfil viejo con algo mal no queda trabado.
+      allow update: if soy(uid) && nuevo().uid == uid &&
+        (!('displayName' in cambiados()) || nombreValido(nuevo())) && (!('photoURL' in cambiados()) || fotoValida(nuevo())) &&
+        (!('bio' in cambiados()) || bioValida(nuevo())) && (!('updatedAt' in cambiados()) || nuevo().updatedAt is timestamp) &&
         cambiados().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'updatedAt', 'email']) &&
         (!('email' in cambiados()) || !('email' in nuevo()));
     }
@@ -110,19 +115,23 @@ service cloud.firestore {
       allow delete: if soy(resource.data.createdBy) && borrando(resource.data);
 
       function jugadorNuevo(d, playerId) {
-        return d.keys().hasOnly(['id', 'uid', 'name', 'totalScore', 'wins', 'losses', 'draws', 'omw', 'gw', 'ogw', 'status', 'hadBye']) &&
+        return d.keys().hasOnly(['id', 'uid', 'name', 'totalScore', 'wins', 'losses', 'opponentWinPct', 'opponentOpponentWinPct', 'lostRoundsSquared', 'rank', 'status', 'hadBye']) &&
           d.id == playerId && texto(d.name, 1, 60) && d.status == 'active' && d.hadBye == false &&
-          d.totalScore == 0 && d.wins == 0 && d.losses == 0 && d.draws == 0 && d.omw == 0 && d.gw == 0 && d.ogw == 0;
+          d.totalScore == 0 && d.wins == 0 && d.losses == 0 && d.opponentWinPct == 0 && d.opponentOpponentWinPct == 0 &&
+          d.lostRoundsSquared == 0 && d.rank == 0;
       }
-      function porcentaje(v) { return v is number && v >= 0 && v <= 1; }
+      function porcentaje(v) { return v is number && v >= 0 && v <= 100; }
       function cuenta(v) { return v is int && v >= 0 && v <= 100; }
       function puntosValidos(d) {
-        return cuenta(d.wins) && cuenta(d.losses) && cuenta(d.draws) && d.totalScore == d.wins * 3 + d.draws &&
-          porcentaje(d.omw) && porcentaje(d.gw) && porcentaje(d.ogw) && d.hadBye is bool;
+        return cuenta(d.wins) && cuenta(d.losses) && d.totalScore == d.wins * 3 &&
+          porcentaje(d.opponentWinPct) && porcentaje(d.opponentOpponentWinPct) &&
+          d.lostRoundsSquared is int && d.lostRoundsSquared >= 0 && d.lostRoundsSquared <= 1000000 &&
+          d.rank is int && d.rank >= 0 && d.rank <= 1000 && d.hadBye is bool;
       }
 
       match /players/{playerId} {
-        // La lectura la cubre la regla de grupo, más abajo.
+        // Sin emails: los nombres y la tabla los ve cualquiera con sesión que abra el torneo.
+        allow read: if conSesion();
         // Uno mismo, con el código y una sola vez (el id es el UID); o el juez: a sí mismo o a alguien sin cuenta.
         allow create: if conSesion() && inscripcionAbierta(torneo(tournamentId)) && jugadorNuevo(nuevo(), playerId) && (
           (playerId == request.auth.uid && nuevo().uid == playerId &&
@@ -131,7 +140,7 @@ service cloud.firestore {
         allow update: if esJuez(tournamentId) && (
           (torneo(tournamentId).status != 'completed' && cambiados().hasOnly(['status']) && nuevo().status in ['active', 'dropped']) ||
           (torneo(tournamentId).status == 'playing' && puntosValidos(nuevo()) &&
-            cambiados().hasOnly(['totalScore', 'wins', 'losses', 'draws', 'omw', 'gw', 'ogw', 'hadBye'])));
+            cambiados().hasOnly(['totalScore', 'wins', 'losses', 'opponentWinPct', 'opponentOpponentWinPct', 'lostRoundsSquared', 'rank', 'hadBye'])));
         allow delete: if esJuez(tournamentId) &&
           (inscripcionAbierta(torneo(tournamentId)) || borrando(torneo(tournamentId)));
       }
@@ -168,10 +177,15 @@ service cloud.firestore {
         allow delete: if esJuez(tournamentId) && (borrando(torneo(tournamentId)) ||
           (volviendo(tournamentId) && resource.data.roundNumber > torneoDespues(tournamentId).currentRound));
 
-        function resultadoValido(formato, a, b) {
-          return a is int && b is int && (formato == 'BO1'
-            ? ((a == 1 && b == 0) || (a == 0 && b == 1))
-            : ((a == 2 && b in [0, 1]) || (b == 2 && a in [0, 1]) || (a == 1 && b == 1)));
+        // Gana quien llega a los duelos necesarios. Sin ganador es doble derrota, y solo vale si ninguno llegó.
+        function resultadoValido(formato, d) {
+          let hacenFalta = formato == 'BO1' ? 1 : 2;
+          let a = d.player1Score;
+          let b = d.player2Score;
+          return a is int && b is int && a >= 0 && b >= 0 && a <= hacenFalta && b <= hacenFalta && (
+            (d.winnerId == d.player1Id && a == hacenFalta && b < hacenFalta) ||
+            (d.winnerId == d.player2Id && b == hacenFalta && a < hacenFalta) ||
+            (d.winnerId == '' && a < hacenFalta && b < hacenFalta));
         }
         function rondaAntes() { return get(rondaPath(tournamentId, roundId)).data; }
         function rondaDespues() { return getAfter(rondaPath(tournamentId, roundId)).data; }
@@ -192,9 +206,7 @@ service cloud.firestore {
             resource.data.player2Id != 'BYE' &&
             cambiados().hasOnly(['player1Score', 'player2Score', 'winnerId', 'status']) &&
             nuevo().status == 'completed' &&
-            resultadoValido(torneo(tournamentId).format, nuevo().player1Score, nuevo().player2Score) &&
-            nuevo().winnerId == (nuevo().player1Score > nuevo().player2Score ? resource.data.player1Id :
-              (nuevo().player2Score > nuevo().player1Score ? resource.data.player2Id : '')) &&
+            resultadoValido(torneo(tournamentId).format, nuevo()) &&
             rondaDespues().version == rondaAntes().get('version', 0) + 1 &&
             (!('pending' in rondaAntes()) ||
               rondaDespues().pending == rondaAntes().pending - (resource.data.status == 'completed' ? 0 : 1));
@@ -204,9 +216,9 @@ service cloud.firestore {
       }
     }
 
-    // Jugadores de un torneo, e historial de una persona (consulta por `uid`). No llevan email.
+    // Torneos en los que participo (consulta por mi `uid`). Nadie puede juntar jugadores de todos los torneos.
     match /{path=**}/players/{playerId} {
-      allow read: if conSesion();
+      allow list: if soy(resource.data.uid);
     }
 
     // Códigos de invitación a torneos: el id es el código. Hay que saberlo; no se pueden listar los ajenos.
@@ -220,7 +232,9 @@ service cloud.firestore {
 
     // ── Amistades ───────────────────────────────────────────────────────────
     match /friendships/{friendshipId} {
-      allow read, delete: if soy(resource.data.user1Id) || soy(resource.data.user2Id);
+      allow read: if soy(resource.data.user1Id) || soy(resource.data.user2Id);
+      // Un rechazo solo lo borra quien lo hizo: así no se puede insistir.
+      allow delete: if soy(resource.data.user2Id) || (soy(resource.data.user1Id) && resource.data.status != 'declined');
       allow create: if soy(nuevo().user1Id) && nuevo().user2Id is string && nuevo().user2Id != request.auth.uid &&
         nuevo().keys().hasOnly(['id', 'user1Id', 'user2Id', 'status', 'createdAt', 'expiresAt']) &&
         // Un solo documento por pareja, sin importar quién la pida.
@@ -261,6 +275,8 @@ service cloud.firestore {
     function participo(id) { return conSesion() && exists(participantePath(id, request.auth.uid)); }
     // `congelado` se enciende un instante mientras se cierra o se borra, para que nadie cambie cartas a mitad de la cuenta.
     function congelado(p) { return p.get('congelado', false); }
+    // Borrar no tiene vuelta atrás: una vez marcado, el pedido solo se puede terminar de borrar.
+    function borrandoPedido(p) { return p.get('borrando', false); }
     function editable(p) { return p.estado == 'abierto' && !congelado(p); }
 
     function pedidoNuevo(id, d) {
@@ -272,13 +288,15 @@ service cloud.firestore {
     function pasoDePedido() {
       let antes = resource.data;
       let d = nuevo();
-      return (antes.estado == 'abierto' && cambiados().hasOnly(['congelado']) && d.congelado is bool) ||
+      return !borrandoPedido(antes) && (
+        (antes.estado == 'abierto' && cambiados().hasOnly(['congelado']) && d.congelado is bool) ||
+        (antes.estado == 'abierto' && d.congelado == true && d.borrando == true && cambiados().hasOnly(['congelado', 'borrando'])) ||
         (antes.estado == 'abierto' && congelado(antes) && d.estado == 'cerrado' && d.congelado == false && monto(d.costoEnvio) &&
-          cambiados().hasOnly(['estado', 'costoEnvio', 'congelado'])) ||
+          d.cerradoEn == request.time && cambiados().hasOnly(['estado', 'costoEnvio', 'congelado', 'cerradoEn'])) ||
         (antes.estado == 'cerrado' && d.estado == 'abierto' && d.costoEnvio == 0 && cambiados().hasOnly(['estado', 'costoEnvio'])) ||
         (antes.estado in ['cerrado', 'en_camino'] && d.estado == 'en_camino' && texto(d.tracking, 1, 100) &&
           d.courier in ['Andreani', 'Correo Argentino', 'OCA', 'Otro'] && cambiados().hasOnly(['estado', 'tracking', 'courier'])) ||
-        (antes.estado in ['cerrado', 'en_camino'] && d.estado == 'entregado' && cambiados().hasOnly(['estado']));
+        (antes.estado in ['cerrado', 'en_camino'] && d.estado == 'entregado' && cambiados().hasOnly(['estado'])));
     }
 
     match /pedidos/{pedidoId} {
@@ -286,7 +304,7 @@ service cloud.firestore {
       allow list: if soy(resource.data.organizadorId);
       allow create: if conSesion() && pedidoNuevo(pedidoId, nuevo());
       allow update: if soy(resource.data.organizadorId) && pasoDePedido();
-      allow delete: if soy(resource.data.organizadorId) && resource.data.estado == 'abierto' && congelado(resource.data);
+      allow delete: if soy(resource.data.organizadorId) && borrandoPedido(resource.data);
 
       match /participantes/{uid} {
         allow read: if participo(pedidoId) || organizo(pedidoId);
@@ -296,15 +314,21 @@ service cloud.firestore {
           editable(pedidoDespues(pedidoId)) && nuevo().codigo == pedidoDespues(pedidoId).inviteCode;
         allow update: if (organizo(pedidoId) && cambiados().hasOnly(['abono']) && monto(nuevo().abono)) ||
           (soy(uid) && editable(pedido(pedidoId)) && cambiados() == ['listo'].toSet() && nuevo().listo is bool);
-        // Salir, mientras está abierto. El organizador saca a quien no cargó cartas al cerrar, o a todos al borrar.
-        allow delete: if (soy(uid) && !organizo(pedidoId) && editable(pedido(pedidoId))) ||
-          (organizo(pedidoId) && pedido(pedidoId).estado == 'abierto' && congelado(pedido(pedidoId)));
+        // Salir, mientras está abierto y sin abono cargado: si no, se perdería el registro del pago.
+        // El organizador borra fichas solo al borrar el pedido entero, o en el mismo envío que lo cierra y sin abono.
+        // Esto último es para quien no cargó cartas; las reglas no pueden contar cartas, así que eso lo cuida la app.
+        allow delete: if (soy(uid) && !organizo(pedidoId) && editable(pedido(pedidoId)) && resource.data.get('abono', 0) == 0) ||
+          (organizo(pedidoId) && (borrandoPedido(pedido(pedidoId)) ||
+            (uid != request.auth.uid && resource.data.get('abono', 0) == 0 &&
+              pedido(pedidoId).estado == 'abierto' && pedidoDespues(pedidoId).estado == 'cerrado')));
 
         match /cartas/{cartaId} {
           function cartaValida(d) {
             return d.keys().hasOnly(['id', 'nombre', 'imagen', 'cardId', 'cantidad', 'precioUnitario', 'subtotal', 'rareza']) &&
               d.id == cartaId && texto(d.nombre, 1, 200) && texto(d.rareza, 1, 60) && d.cardId is int &&
-              (d.imagen == '' || (texto(d.imagen, 1, 500) && d.imagen.matches('^https://.*'))) &&
+              // Solo imágenes de YGOPRODeck. Las cartas viejas pueden conservar la que tenían.
+              (d.imagen == '' || (texto(d.imagen, 1, 500) && d.imagen.matches('^https://images[.]ygoprodeck[.]com/.*')) ||
+                (resource != null && d.imagen == resource.data.imagen)) &&
               d.cantidad is int && d.cantidad >= 1 && d.cantidad <= 999 &&
               d.precioUnitario is number && d.precioUnitario >= 0 && d.precioUnitario <= 100000000 &&
               d.subtotal == d.cantidad * d.precioUnitario;
@@ -312,9 +336,8 @@ service cloud.firestore {
           allow read: if participo(pedidoId) || organizo(pedidoId);
           allow create, update: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo());
           allow delete: if (soy(uid) && editable(pedido(pedidoId))) ||
-            // El organizador no toca cartas ajenas: solo limpia las de quien sale en el mismo envío.
-            (organizo(pedidoId) && pedido(pedidoId).estado == 'abierto' && congelado(pedido(pedidoId)) &&
-              !existsAfter(participantePath(pedidoId, uid)));
+            // El organizador no toca cartas ajenas: solo las limpia al borrar el pedido, junto con la ficha.
+            (organizo(pedidoId) && borrandoPedido(pedido(pedidoId)) && !existsAfter(participantePath(pedidoId, uid)));
         }
       }
     }
@@ -349,16 +372,31 @@ service cloud.firestore {
           p.organizadorId == request.auth.uid && editable(p) && d.pedidoNombre == p.nombre && d.inviteCode == p.inviteCode &&
           texto(d.organizadorNombre, 1, 100) && somosAmigos(d.friendshipId, uid);
       }
+      // Las cuentas cierran, con tolerancia de centavos. Lo único que no se puede comprobar es la suma de las cartas.
+      // Leer la ficha también comprueba que participe. Un `exists` aparte gastaría el límite de documentos por envío.
+      function cobroCoherente(d, p) {
+        let falta = d.total - d.abono;
+        return monto(d.subtotalCartas) && monto(d.costoEnvioPropio) && monto(d.total) && monto(d.restante) &&
+          d.abono == get(participantePath(d.pedidoId, uid)).data.get('abono', 0) &&
+          d.costoEnvioPropio <= p.costoEnvio + 0.02 &&
+          math.abs(d.total - d.subtotalCartas - d.costoEnvioPropio) <= 0.02 &&
+          math.abs(d.restante - (falta > 0 ? falta : 0)) <= 0.02;
+      }
       function avisoDeEstado(d) {
         let p = pedidoDespues(d.pedidoId);
-        return p.organizadorId == request.auth.uid && d.pedidoNombre == p.nombre && exists(participantePath(d.pedidoId, uid)) &&
-          ((d.tipo == 'llegada' && p.estado == 'entregado' && aviso(d, [])) ||
+        // El id es fijo por pedido y tipo: no se pueden acumular avisos repetidos.
+        return notifId == d.tipo + '_' + d.pedidoId &&
+          p.organizadorId == request.auth.uid && d.pedidoNombre == p.nombre &&
+          ((d.tipo == 'llegada' && exists(participantePath(d.pedidoId, uid)) && p.estado == 'entregado' && aviso(d, [])) ||
            (d.tipo == 'cobro' && p.estado == 'cerrado' && aviso(d, ['subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante']) &&
-            monto(d.subtotalCartas) && monto(d.costoEnvioPropio) && monto(d.total) && monto(d.abono) && monto(d.restante)));
+            cobroCoherente(d, p)));
       }
       allow read, delete: if soy(uid);
       allow create: if conSesion() && (nuevo().tipo == 'invitacion_pedido' ? invitacionPedido(nuevo()) : avisoDeEstado(nuevo()));
-      allow update: if soy(uid) && cambiados().hasOnly(['leida']) && nuevo().leida == true;
+      // El cobro se reemplaza una sola vez por cada cierre: el pedido tiene que haberse cerrado después del aviso anterior.
+      allow update: if (soy(uid) && cambiados().hasOnly(['leida']) && nuevo().leida == true) ||
+        (conSesion() && nuevo().tipo == 'cobro' && resource.data.tipo == 'cobro' && avisoDeEstado(nuevo()) &&
+          resource.data.creadaEn < pedido(nuevo().pedidoId).get('cerradoEn', resource.data.creadaEn));
     }
   }
 }

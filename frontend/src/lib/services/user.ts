@@ -115,6 +115,10 @@ export async function updateUserProfile(uid: string, updates: Partial<UserProfil
     const user = auth.currentUser;
     if (!user) throw new Error('No authenticated user found');
 
+    if (updates.photoURL && !updates.photoURL.startsWith('https://')) {
+        throw new Error('La foto tiene que ser un link que empiece con https://');
+    }
+
     // Filtrar undefined antes de guardar
     const cleanUpdates = Object.fromEntries(
         Object.entries(updates).filter(([_, v]) => v !== undefined)

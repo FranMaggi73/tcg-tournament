@@ -1,96 +1,170 @@
 /**
- * Sistema suizo: tabla y emparejamientos. Son funciones puras, sin Firestore.
+ * Sistema suizo según el reglamento oficial de Yu-Gi-Oh (KDE-US Tournament Policy 2.5: «Number of Duels»,
+ * «End of Match Procedures» y «Tie-Breakers»). Son funciones puras, sin Firestore.
  *
- * Criterio de la tabla (se calcula siempre desde las partidas, nunca sumando de a poco):
- * - Victoria 3 puntos, empate 1, derrota 0. Igual en BO1 y BO3.
- * - BYE: 3 puntos y una victoria. No cuenta como rival ni como juego: no entra en OMW, GW ni OGW,
- *   y tampoco infla el OMW de los rivales de quien lo recibió.
- * - OMW: partidas ganadas por todos mis rivales / partidas jugadas por todos mis rivales (sin BYE).
- * - GW: juegos ganados / juegos jugados.
- * - OGW: promedio del GW de mis rivales, una vez por cada partida contra ellos.
- * - Quien se dropea conserva sus resultados y sigue contando como rival con lo que jugó.
+ * Del reglamento:
+ * - Victoria 3 puntos, derrota 0. No hay empates: una partida que no termina es doble derrota, y pierden los dos.
+ * - Desempates, en orden y siempre mejor el mayor: puntos; porcentaje de partidas ganadas de los rivales; el de los
+ *   rivales de los rivales; suma de los cuadrados de las rondas perdidas (perder más tarde favorece).
+ * - Los porcentajes se comparan con un decimal.
+ * - Si dos siguen iguales, decide el partido entre ellos.
+ *
+ * Decisiones nuestras, porque el reglamento no lo aclara:
+ * - El BYE da los 3 puntos y cuenta como victoria propia, pero no entra en ningún porcentaje: no hubo rival.
+ * - El porcentaje de los rivales es el promedio de lo que ganó cada uno, y pesa igual por cada partida contra ellos.
+ *   El de los rivales de los rivales es el promedio de ese número entre mis rivales.
+ * - Quien se dropea sigue contando con las partidas que jugó. No hay un porcentaje mínimo.
+ * - Si son tres o más los que siguen iguales, va primero quien tenga mejor diferencia de ganados y perdidos entre ellos.
+ * - Si tampoco así se separan, comparten el puesto. Si hace falta uno solo, lo define el juez.
  * - Las partidas sin resultado no cuentan.
+ *
+ * La tabla se calcula siempre desde las partidas, nunca sumando de a poco.
  */
 import type { Match, Player } from '../types/firebase.ts';
 
 export const BYE = 'BYE';
 
-export type PlayerStats = Pick<Player, 'totalScore' | 'wins' | 'losses' | 'draws' | 'omw' | 'gw' | 'ogw' | 'hadBye'>;
-export type PlayedMatch = Pick<Match, 'player1Id' | 'player2Id' | 'player1Score' | 'player2Score' | 'status'>;
+export type PlayerStats = Required<Pick<Player, 'totalScore' | 'wins' | 'losses' | 'opponentWinPct' | 'opponentOpponentWinPct' | 'lostRoundsSquared' | 'rank' | 'hadBye'>>;
+export type PlayedMatch = Pick<Match, 'player1Id' | 'player2Id' | 'winnerId' | 'status'>;
+export interface PlayedRound {
+	roundNumber: number;
+	matches: PlayedMatch[];
+}
+/** Lo que elige el juez. La doble derrota se guarda como partida completa sin ganador. */
+export type Outcome = 'player1' | 'player2' | 'double_loss';
 export interface Pairing {
 	player1Id: string;
 	player2Id: string;
 }
 
+/** Rondas según los inscriptos al empezar. De 4 a 8 son 3; con menos de 4 no hay regla oficial. */
 export function calculateTotalRounds(players: number): number {
-	return players <= 1 ? 0 : Math.ceil(Math.log2(players));
+	if (players <= 1) return 0;
+	return players === 4 ? 3 : Math.ceil(Math.log2(players));
 }
 
-export function isValidScore(format: 'BO1' | 'BO3', s1: number, s2: number): boolean {
-	if (format === 'BO1') return (s1 === 1 && s2 === 0) || (s1 === 0 && s2 === 1);
-	return (s1 === 2 && (s2 === 0 || s2 === 1)) || (s2 === 2 && (s1 === 0 || s1 === 1)) || (s1 === 1 && s2 === 1);
+/** Duelos que hacen falta para ganar la partida. */
+export const winsNeeded = (format: 'BO1' | 'BO3') => (format === 'BO1' ? 1 : 2);
+
+/** Gana quien llega a los duelos necesarios. Es doble derrota solo si ninguno llegó. */
+export function isValidResult(format: 'BO1' | 'BO3', outcome: Outcome, s1: number, s2: number): boolean {
+	const need = winsNeeded(format);
+	const short = (s: number) => Number.isInteger(s) && s >= 0 && s < need;
+	if (outcome === 'player1') return s1 === need && short(s2);
+	if (outcome === 'player2') return s2 === need && short(s1);
+	return outcome === 'double_loss' && short(s1) && short(s2);
 }
 
-const ratio = (part: number, total: number) => (total > 0 ? part / total : 0);
+/** Resultado de una partida, o null si falta. Las viejas empatadas no tienen ganador: se leen como doble derrota. */
+export function outcomeOf(m: PlayedMatch): Outcome | null {
+	if (m.status !== 'completed') return null;
+	if (m.winnerId === m.player1Id) return 'player1';
+	return m.winnerId === m.player2Id ? 'player2' : 'double_loss';
+}
 
-/** Tabla completa a partir de las partidas. Devuelve los números de cada jugador por id. */
-export function computeStandings(playerIds: string[], matches: PlayedMatch[]): Record<string, PlayerStats> {
+const average = (values: number[]) => (values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : 0);
+/** De fracción a porcentaje con un decimal. El ajuste evita que el orden de la suma cambie el redondeo. */
+const percent = (fraction: number) => Math.round(fraction * 1000 + 1e-9) / 10;
+
+/** Tabla completa a partir de las rondas. Devuelve los números y el puesto de cada jugador por id. */
+export function computeStandings(playerIds: string[], rounds: PlayedRound[]): Record<string, PlayerStats> {
 	const rows = new Map(
-		playerIds.map((id) => [
-			id,
-			{ wins: 0, losses: 0, draws: 0, byes: 0, gamesWon: 0, games: 0, opponents: [] as string[] }
-		])
+		playerIds.map((id) => [id, { wins: 0, losses: 0, byes: 0, lostRoundsSquared: 0, opponents: [] as string[], beat: [] as string[] }])
 	);
 
-	for (const m of matches) {
-		if (m.status !== 'completed') continue;
-		const p1 = rows.get(m.player1Id);
-		if (m.player2Id === BYE) {
-			if (p1) p1.byes++;
-			continue;
-		}
-		const sides = [
-			[p1, m.player1Score, m.player2Score, m.player2Id],
-			[rows.get(m.player2Id), m.player2Score, m.player1Score, m.player1Id]
-		] as const;
-		for (const [row, own, other, opponent] of sides) {
-			if (!row) continue;
-			if (own > other) row.wins++;
-			else if (own < other) row.losses++;
-			else row.draws++;
-			row.gamesWon += own;
-			row.games += own + other;
-			row.opponents.push(opponent);
+	for (const { roundNumber, matches } of rounds) {
+		for (const m of matches) {
+			const outcome = outcomeOf(m);
+			if (!outcome) continue;
+			const p1 = rows.get(m.player1Id);
+			if (m.player2Id === BYE) {
+				if (p1) p1.byes++;
+				continue;
+			}
+			const sides = [
+				[p1, outcome === 'player1', m.player2Id],
+				[rows.get(m.player2Id), outcome === 'player2', m.player1Id]
+			] as const;
+			for (const [row, won, opponent] of sides) {
+				if (!row) continue;
+				row.opponents.push(opponent);
+				if (won) {
+					row.wins++;
+					row.beat.push(opponent);
+				} else {
+					row.losses++;
+					row.lostRoundsSquared += roundNumber ** 2;
+				}
+			}
 		}
 	}
 
+	// Un rival siempre tiene al menos una partida: la que jugó contra mí.
+	const winRate = (id: string) => rows.get(id)!.wins / rows.get(id)!.opponents.length;
+	const known = (id: string) => rows.get(id)!.opponents.filter((o) => rows.has(o));
+	const opponentRate = new Map(playerIds.map((id) => [id, average(known(id).map(winRate))]));
+
 	const result: Record<string, PlayerStats> = {};
 	for (const [id, row] of rows) {
-		const opponents = row.opponents.flatMap((o) => rows.get(o) ?? []);
 		result[id] = {
-			totalScore: (row.wins + row.byes) * 3 + row.draws,
+			totalScore: (row.wins + row.byes) * 3,
 			wins: row.wins + row.byes,
 			losses: row.losses,
-			draws: row.draws,
-			omw: ratio(
-				opponents.reduce((sum, o) => sum + o.wins, 0),
-				opponents.reduce((sum, o) => sum + o.wins + o.losses + o.draws, 0)
-			),
-			gw: ratio(row.gamesWon, row.games),
-			// El promedio de fracciones puede dar 1.0000000000000002.
-			ogw: Math.min(1, ratio(opponents.reduce((sum, o) => sum + ratio(o.gamesWon, o.games), 0), opponents.length)),
+			opponentWinPct: percent(opponentRate.get(id)!),
+			opponentOpponentWinPct: percent(average(known(id).map((o) => opponentRate.get(o)!))),
+			lostRoundsSquared: row.lostRoundsSquared,
+			rank: 0,
 			hadBye: row.byes > 0
 		};
+	}
+
+	// Antes del primer resultado no hay puestos.
+	if ([...rows.values()].every((r) => r.wins + r.losses + r.byes === 0)) return result;
+
+	/** Separa a quienes están iguales según lo que pasó entre ellos. */
+	function headToHead(tied: string[]): string[][] {
+		if (tied.length === 1) return [tied];
+		const wins = (a: string, b: string) => rows.get(a)!.beat.filter((x) => x === b).length;
+		const net = (id: string) => tied.reduce((sum, o) => sum + wins(id, o) - wins(o, id), 0);
+		const groups = groupBy(tied, (a, b) => net(b) - net(a));
+		return groups.length === 1 ? groups : groups.flatMap(headToHead);
+	}
+	let rank = 1;
+	for (const tied of groupBy(playerIds, (a, b) => compareNumbers(result[a], result[b])).flatMap(headToHead)) {
+		for (const id of tied) result[id].rank = rank;
+		rank += tied.length;
 	}
 	return result;
 }
 
-/** Orden de la tabla: puntos, OMW, GW, OGW y, si siguen iguales, el nombre. */
-export function compareStandings(
-	a: Pick<Player, 'name' | 'totalScore' | 'omw' | 'gw' | 'ogw'>,
-	b: Pick<Player, 'name' | 'totalScore' | 'omw' | 'gw' | 'ogw'>
-): number {
-	return b.totalScore - a.totalScore || b.omw - a.omw || b.gw - a.gw || b.ogw - a.ogw || a.name.localeCompare(b.name);
+/** Ordena y junta a los que quedan iguales. */
+function groupBy(ids: string[], compare: (a: string, b: string) => number): string[][] {
+	const groups: string[][] = [];
+	for (const id of [...ids].sort(compare)) {
+		const last = groups.at(-1);
+		if (last && compare(last[0], id) === 0) last.push(id);
+		else groups.push([id]);
+	}
+	return groups;
+}
+
+type Numbers = Pick<PlayerStats, 'totalScore'> & Partial<Pick<PlayerStats, 'opponentWinPct' | 'opponentOpponentWinPct' | 'lostRoundsSquared'>>;
+/** El número oficial AABBBCCCDDD, comparado parte por parte. */
+function compareNumbers(a: Numbers, b: Numbers): number {
+	return (
+		b.totalScore - a.totalScore ||
+		(b.opponentWinPct ?? 0) - (a.opponentWinPct ?? 0) ||
+		(b.opponentOpponentWinPct ?? 0) - (a.opponentOpponentWinPct ?? 0) ||
+		(b.lostRoundsSquared ?? 0) - (a.lostRoundsSquared ?? 0)
+	);
+}
+
+/**
+ * Orden para mostrar. El puesto guardado ya incluye el partido entre ellos; quienes lo comparten van por nombre.
+ * Los torneos sin migrar no tienen puesto: se ordenan por sus números.
+ */
+export function compareStandings(a: Numbers & { name: string; rank?: number }, b: Numbers & { name: string; rank?: number }): number {
+	return (a.rank && b.rank ? a.rank - b.rank : compareNumbers(a, b)) || a.name.localeCompare(b.name);
 }
 
 /** Máxima cantidad de parejas posibles en un grafo cualquiera (algoritmo de Edmonds). */
@@ -181,7 +255,7 @@ function maxPairs(n: number, linked: (a: number, b: number) => boolean): number 
  * 2. La menor cantidad posible de rivales repetidos (cero si existe alguna forma).
  * 3. No repetir el BYE; entre quienes pueden recibirlo, le toca a quien va más abajo.
  * 4. Rivales con puntaje parecido, empezando por los primeros de la tabla.
- * Los empates en puntos se sortean.
+ * Entre quienes tienen los mismos puntos se sortea.
  */
 export function generatePairings(
 	players: { id: string; points: number }[],

@@ -30,10 +30,15 @@ export interface Player {
 	totalScore: number;
 	wins: number;
 	losses: number;
-	draws: number;
-	omw: number; // Opponent Match Win %
-	gw: number;  // Game Win %
-	ogw: number; // Opponent Game Win %
+	// Desempates oficiales, en orden. Faltan en torneos sin migrar.
+	/** Partidas ganadas por los rivales, de 0 a 100 con un decimal. */
+	opponentWinPct?: number;
+	/** Lo mismo, de los rivales de los rivales. */
+	opponentOpponentWinPct?: number;
+	/** Suma de los cuadrados de las rondas perdidas. */
+	lostRoundsSquared?: number;
+	/** Puesto en la tabla. Se repite si no hay forma de separarlos; 0 si todavía no hay resultados. */
+	rank?: number;
 	status: 'active' | 'dropped';
 	hadBye: boolean;
 }
@@ -57,7 +62,7 @@ export interface Match {
 	player2Id: string; // UID, "BYE" for byes
 	player1Score: number;
 	player2Score: number;
-	winnerId: string | null; // UID of the winner, empty string for draw
+	winnerId: string | null; // Ganador; vacío en una partida completa es doble derrota
 	status: 'scheduled' | 'completed';
 }
 

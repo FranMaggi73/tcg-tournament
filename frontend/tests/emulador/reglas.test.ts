@@ -15,13 +15,13 @@ const leo = () => base('leo');
 const nadie = () => base(null);
 
 const DIA = 86_400_000;
-const CEROS = { totalScore: 0, wins: 0, losses: 0, draws: 0, omw: 0, gw: 0, ogw: 0, status: 'active', hadBye: false };
+const CEROS = { totalScore: 0, wins: 0, losses: 0, opponentWinPct: 0, opponentOpponentWinPct: 0, lostRoundsSquared: 0, rank: 0, status: 'active', hadBye: false };
 const jugador = (id: string, extra = {}) => ({ id, uid: id, name: id, ...CEROS, ...extra });
 const partida = (id: string, p1: string, p2: string, extra = {}) => ({ id, roundId: 'r1', player1Id: p1, player2Id: p2, player1Score: 0, player2Score: 0, winnerId: '', status: 'scheduled', ...extra });
 const torneo = (extra = {}) => ({ id: 't', name: 'T', createdBy: 'juez', date: new Date(), status: 'registration', currentRound: 0, currentRoundId: '', totalRounds: 0, format: 'BO3', ...extra });
 const pedido = (extra = {}) => ({ id: 'p', nombre: 'P', vendedor: 'V', organizadorId: 'org', estado: 'abierto', costoEnvio: 0, tracking: '', courier: '', inviteCode: 'pedido22', creadoEn: new Date(), ...extra });
 const miembro = (uid: string, extra = {}) => ({ uid, nombre: uid, abono: 0, listo: false, codigo: 'pedido22', ...extra });
-const carta = (extra = {}) => ({ id: 'c', nombre: 'Kuriboh', imagen: 'https://x/y.jpg', cardId: 1, cantidad: 3, precioUnitario: 0.1, subtotal: 3 * 0.1, rareza: 'Common', ...extra });
+const carta = (extra = {}) => ({ id: 'c', nombre: 'Kuriboh', imagen: 'https://images.ygoprodeck.com/images/cards_small/1.jpg', cardId: 1, cantidad: 3, precioUnitario: 0.1, subtotal: 3 * 0.1, rareza: 'Common', ...extra });
 
 beforeAll(async () => { env = await abrirEntorno('reglas'); });
 afterAll(cerrarEntorno);
@@ -67,6 +67,20 @@ describe('perfiles', () => {
 		await no(setDoc(doc(base('nuevo'), 'users/nuevo'), { uid: 'nuevo', displayName: 'N', photoURL: null, email: 'x@x', updatedAt: new Date() }));
 		await si(setDoc(doc(base('nuevo'), 'users/nuevo'), { uid: 'nuevo', displayName: 'N', photoURL: null, updatedAt: new Date() }));
 	});
+	it('la foto es un link https y la fecha es una fecha', async () => {
+		const ref = doc(ana(), 'users/ana');
+		for (const photoURL of ['http://x/y.jpg', 'javascript:alert(1)', 'data:image/png;base64,AA', `https://x/${'a'.repeat(2000)}`, 5]) await no(updateDoc(ref, { photoURL }));
+		for (const photoURL of ['https://lh3.googleusercontent.com/a/x=s96-c', '', null]) await si(updateDoc(ref, { photoURL }));
+		for (const updatedAt of ['x'.repeat(1000), { a: 1 }, 5, null]) await no(updateDoc(ref, { updatedAt }));
+		await si(updateDoc(ref, { updatedAt: new Date() }));
+		await no(setDoc(doc(base('nuevo'), 'users/nuevo'), { uid: 'nuevo', displayName: 'N', photoURL: null, updatedAt: 'hoy' }));
+	});
+	it('un perfil viejo sin nombre y con una foto larguísima no queda trabado', async () => {
+		await sinReglas((db) => setDoc(doc(db, 'users/ana'), { uid: 'ana', email: email('ana'), photoURL: `http://x/${'a'.repeat(3000)}`, updatedAt: 'ayer' }));
+		await si(updateDoc(doc(ana(), 'users/ana'), { email: deleteField() }));
+		await si(updateDoc(doc(ana(), 'users/ana'), { bio: 'hola', updatedAt: new Date() }));
+		await si(updateDoc(doc(ana(), 'users/ana'), { displayName: 'Ana' }));
+	});
 	it('un perfil viejo con email se puede editar y limpiar', async () => {
 		await poner('users/ana', { email: email('ana') });
 		await si(updateDoc(doc(ana(), 'users/ana'), { bio: 'x' }));
@@ -92,6 +106,16 @@ describe('torneos', () => {
 		await no(getDocs(collection(leo(), 'tournaments')));
 		await si(getDocs(query(collection(juez(), 'tournaments'), where('createdBy', '==', 'juez'))));
 		await no(getDocs(query(collection(leo(), 'tournaments'), where('createdBy', '==', 'juez'))));
+	});
+	it('cada uno busca solo sus torneos; adentro de un torneo se ven los jugadores', async () => {
+		await enJuego();
+		await no(getDocs(collectionGroup(leo(), 'players')));
+		await no(getDocs(query(collectionGroup(leo(), 'players'), where('uid', '==', 'ana'))));
+		await no(getDocs(query(collectionGroup(leo(), 'players'), where('name', '==', 'leo'))));
+		await no(getDocs(query(collectionGroup(juez(), 'players'), where('uid', '==', ''))));
+		expect((await si(getDocs(query(collectionGroup(leo(), 'players'), where('uid', '==', 'leo'))))).size).toBe(1);
+		expect((await si(getDocs(collection(leo(), 'tournaments/t/players')))).size).toBe(3);
+		await si(getDoc(doc(leo(), 'tournaments/t/players/ana')));
 	});
 	it('solo el juez lo cambia, y solo con pasos válidos', async () => {
 		await no(updateDoc(doc(leo(), 'tournaments/t'), { name: 'Hackeado' }));
@@ -146,7 +170,7 @@ describe('inscripción', () => {
 		await no(anotar(nadie(), 'ana'));
 	});
 	it('no se entra con puntos, dropeado, con email público ni a nombre de otro', async () => {
-		for (const malo of [{ totalScore: 9 }, { wins: 1 }, { omw: 1 }, { hadBye: true }, { status: 'dropped' }, { email: email('ana') }, { uid: 'leo' }, { name: '' }, { name: 'x'.repeat(61) }]) {
+		for (const malo of [{ totalScore: 9 }, { wins: 1 }, { opponentWinPct: 1 }, { rank: 1 }, { lostRoundsSquared: 1 }, { draws: 0 }, { hadBye: true }, { status: 'dropped' }, { email: email('ana') }, { uid: 'leo' }, { name: '' }, { name: 'x'.repeat(61) }]) {
 			await no(anotar(ana(), 'ana', malo));
 		}
 		await no(anotar(ana(), 'leo'));
@@ -189,7 +213,8 @@ describe('inscripción', () => {
 		await no(getDoc(doc(leo(), 'tournaments/t/registrations/ana')));
 		await no(getDocs(collection(leo(), 'tournaments/t/registrations')));
 		await no(getDocs(collectionGroup(leo(), 'registrations')));
-		const publico = await getDocs(query(collectionGroup(leo(), 'players'), where('uid', '==', 'ana')));
+		const publico = await getDocs(collection(leo(), 'tournaments/t/players'));
+		expect(publico.size).toBe(1);
 		expect(publico.docs.map((d) => Object.keys(d.data())).flat()).not.toContain('email');
 	});
 });
@@ -213,15 +238,23 @@ describe('rondas y resultados', () => {
 	it('solo el juez carga resultados, y solo los que valen para el formato', async () => {
 		await enJuego();
 		await no(resultado(ana(), 2, 0));
-		for (const [a, b] of [[3, 0], [2, 2], [1, 0], [0, 0], [-1, 2], [1.5, 1]]) await no(resultado(juez(), a, b));
+		for (const [a, b] of [[3, 0], [2, 2], [-1, 2], [1.5, 1]]) await no(resultado(juez(), a, b));
 		await no(resultado(juez(), 2, 0, { winnerId: 'leo' }));
 		await no(resultado(juez(), 2, 0, { player1Id: 'mia' }));
 		await no(resultado(juez(), 2, 0, {}, null));
 		await no(resultado(juez(), 2, 0, {}, { pending: 1 }));
 		await si(resultado(juez(), 2, 0));
-		await si(resultado(juez(), 1, 1));
+		// Doble derrota: sin ganador, con cualquier marcador en el que nadie llegó a dos duelos.
+		for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) await si(resultado(juez(), a, b, { winnerId: '' }));
+		for (const [a, b] of [[2, 0], [2, 1], [1, 2], [0, 2], [2, 2]]) await no(resultado(juez(), a, b, { winnerId: '' }));
+		// Nadie gana con un solo duelo.
+		await no(resultado(juez(), 1, 0));
+		await no(resultado(juez(), 0, 1));
 		await poner('tournaments/t', { format: 'BO1' });
-		await no(resultado(juez(), 1, 1));
+		await no(resultado(juez(), 1, 1, { winnerId: '' }));
+		await no(resultado(juez(), 1, 0, { winnerId: '' }));
+		await no(resultado(juez(), 2, 0));
+		await si(resultado(juez(), 0, 0, { winnerId: '' }));
 		await si(resultado(juez(), 0, 1));
 		await poner('tournaments/t', { status: 'completed' });
 		await no(resultado(juez(), 1, 0));
@@ -270,17 +303,20 @@ describe('rondas y resultados', () => {
 	});
 	it('los puntos solo los guarda el juez, en curso y con números que cierran', async () => {
 		await enJuego();
-		const fila = { totalScore: 4, wins: 1, losses: 0, draws: 1, omw: 0.5, gw: 0.5, ogw: 0.5, hadBye: false };
+		const fila = { totalScore: 3, wins: 1, losses: 1, opponentWinPct: 66.7, opponentOpponentWinPct: 50, lostRoundsSquared: 4, rank: 2, hadBye: false };
 		const ref = (db: Firestore) => doc(db, 'tournaments/t/players/ana');
 		await no(updateDoc(ref(ana()), fila));
 		await no(updateDoc(ref(juez()), { ...fila, totalScore: 30 }));
-		await no(updateDoc(ref(juez()), { ...fila, omw: 2 }));
+		// Ya no hay punto por empate.
+		await no(updateDoc(ref(juez()), { ...fila, totalScore: 4 }));
+		await no(updateDoc(ref(juez()), { ...fila, draws: 1 }));
+		await no(updateDoc(ref(juez()), { ...fila, opponentWinPct: 100.1 }));
 		await si(updateDoc(ref(juez()), fila));
 		await no(updateDoc(ref(ana()), { status: 'dropped' }));
 		await no(updateDoc(ref(juez()), { status: 'campeon' }));
 		await si(updateDoc(ref(juez()), { status: 'dropped' }));
 		await poner('tournaments/t', { status: 'completed' });
-		await no(updateDoc(ref(juez()), { ...fila, draws: 2, totalScore: 5 }));
+		await no(updateDoc(ref(juez()), { ...fila, wins: 2, totalScore: 6 }));
 		await no(updateDoc(ref(juez()), { status: 'active' }));
 	});
 });
@@ -309,6 +345,14 @@ describe('amistades', () => {
 		await no(getDoc(ref(juez())));
 		await no(deleteDoc(ref(juez())));
 		await si(deleteDoc(ref(ana())));
+	});
+	it('quien fue rechazado no puede borrar el rechazo para insistir', async () => {
+		await pedir(ana());
+		await updateDoc(doc(leo(), 'friendships/ana_leo'), { status: 'declined' });
+		await no(deleteDoc(doc(ana(), 'friendships/ana_leo')));
+		await no(pedir(ana()));
+		await si(deleteDoc(doc(leo(), 'friendships/ana_leo')));
+		await si(pedir(ana()));
 	});
 	it('nadie lista amistades ajenas', async () => {
 		await no(getDocs(collection(leo(), 'friendships')));
@@ -397,14 +441,16 @@ describe('pedidos', () => {
 	it('solo el organizador cambia el estado, y en orden', async () => {
 		const pasar = (datos: object, db = org()) => updateDoc(P(db), datos);
 		await no(pasar({ congelado: true }, ana()));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false }));
+		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }));
 		await no(pasar({ estado: 'entregado' }));
 		await no(pasar({ estado: 'en_camino', tracking: 'A', courier: 'OCA' }));
 		await no(pasar({ organizadorId: 'ana' }));
 		await si(pasar({ congelado: true }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: -1, congelado: false }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false }, ana()));
-		await si(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false }));
+		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false }));
+		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: new Date(0) }));
+		await no(pasar({ estado: 'cerrado', costoEnvio: -1, congelado: false, cerradoEn: serverTimestamp() }));
+		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }, ana()));
+		await si(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }));
 		await no(pasar({ costoEnvio: 99 }));
 		await no(pasar({ estado: 'abierto', costoEnvio: 0 }, ana()));
 		await si(pasar({ estado: 'abierto', costoEnvio: 0 }));
@@ -433,12 +479,60 @@ describe('pedidos', () => {
 		await no(deleteDoc(ref(ana())));
 		await si(updateDoc(ref(org()), { abono: 60 }));
 	});
+	it('con un abono cargado no se sale, ni se vuelve a entrar en cero', async () => {
+		const ficha = doc(ana(), 'pedidos/p/participantes/ana');
+		await poner('pedidos/p/participantes/ana', { abono: 5000 });
+		await no(deleteDoc(ficha));
+		await no(setDoc(ficha, miembro('ana')));
+		await poner('pedidos/p/participantes/ana', { abono: 0 });
+		await si(deleteDoc(ficha));
+		await si(setDoc(ficha, miembro('ana')));
+	});
+	it('el organizador saca gente solo al cerrar, sin abono, o al borrar todo el pedido', async () => {
+		const ana1 = (db: Firestore) => doc(db, 'pedidos/p/participantes/ana');
+		const cerrarSinAna = (db = org()) => {
+			const b = writeBatch(db);
+			b.update(P(db), { estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() });
+			b.delete(ana1(db));
+			return b.commit();
+		};
+		await no(deleteDoc(ana1(org())));
+		await si(updateDoc(P(org()), { congelado: true }));
+		await no(deleteDoc(ana1(org())));
+		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/ana/cartas/c')));
+		await no(deleteDoc(P(org())));
+		await poner('pedidos/p/participantes/ana', { abono: 5 });
+		await no(cerrarSinAna());
+		await poner('pedidos/p/participantes/ana', { abono: 0 });
+		await no(cerrarSinAna(leo()));
+		await si(cerrarSinAna());
+		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/org')));
+	});
+	it('borrar un pedido no tiene vuelta atrás', async () => {
+		await no(updateDoc(P(ana()), { congelado: true, borrando: true }));
+		await si(updateDoc(P(org()), { congelado: true, borrando: true }));
+		await no(updateDoc(P(org()), { congelado: false }));
+		await no(updateDoc(P(org()), { congelado: false, borrando: false }));
+		await no(updateDoc(P(org()), { estado: 'cerrado', costoEnvio: 1, congelado: false, cerradoEn: serverTimestamp() }));
+		// Las cartas solo se van junto con la ficha.
+		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/ana/cartas/c')));
+		const b = writeBatch(org());
+		b.delete(doc(org(), 'pedidos/p/participantes/ana'));
+		b.delete(doc(org(), 'pedidos/p/participantes/ana/cartas/c'));
+		await si(b.commit());
+		await si(deleteDoc(P(org())));
+	});
 	it('cada uno toca solo sus cartas, válidas y con el pedido abierto', async () => {
 		const C = 'pedidos/p/participantes/ana/cartas/c';
-		for (const malo of [{ cantidad: -3, subtotal: -0.3 }, { cantidad: 0, subtotal: 0 }, { cantidad: 1.5, subtotal: 1.5 * 0.1 }, { precioUnitario: -1, subtotal: -3 }, { subtotal: 0 }, { cantidad: 1000, subtotal: 1000 * 0.1 }, { imagen: 'javascript:alert(1)' }, { extra: 1 }]) {
+		for (const malo of [{ cantidad: -3, subtotal: -0.3 }, { cantidad: 0, subtotal: 0 }, { cantidad: 1.5, subtotal: 1.5 * 0.1 }, { precioUnitario: -1, subtotal: -3 }, { subtotal: 0 }, { cantidad: 1000, subtotal: 1000 * 0.1 }, { imagen: 'javascript:alert(1)' }, { imagen: 'https://otro.com/x.jpg' }, { imagen: 'https://images.ygoprodeck.com.otro.com/x.jpg' }, { extra: 1 }]) {
 			await no(setDoc(doc(ana(), C), carta(malo)));
 		}
 		await si(setDoc(doc(ana(), C), carta({ cantidad: 7, precioUnitario: 1234.56, subtotal: 7 * 1234.56 })));
+		await si(setDoc(doc(ana(), C), carta({ imagen: '' })));
+		// Una carta vieja con otra imagen se puede seguir editando, pero no cambiar a una ajena.
+		await poner(C, { imagen: 'https://vieja.com/x.jpg' });
+		await si(setDoc(doc(ana(), C), carta({ imagen: 'https://vieja.com/x.jpg', cantidad: 1, subtotal: 0.1 })));
+		await no(setDoc(doc(ana(), C), carta({ imagen: 'https://otra.com/x.jpg' })));
 		for (const db of [org(), leo()]) {
 			await no(setDoc(doc(db, C), carta()));
 			await no(deleteDoc(doc(db, C)));
@@ -468,19 +562,38 @@ describe('avisos de pedidos', () => {
 		await si(mandar(org(), invitacion()));
 		await no(mandar(org(), invitacion()));
 	});
-	it('el cobro y la llegada van solo a participantes y en el estado que corresponde', async () => {
-		const mandar = (db: Firestore, datos: object, uid = 'ana') => setDoc(doc(collection(db, 'notificaciones_pedido', uid, 'items')), datos);
+	it('el cobro y la llegada van solo a participantes, en su momento y una vez', async () => {
+		const mandar = (db: Firestore, datos: { tipo: string; pedidoId: string }, uid = 'ana', id = `${datos.tipo}_${datos.pedidoId}`) => setDoc(doc(db, 'notificaciones_pedido', uid, 'items', id), datos);
 		const llegada = { pedidoId: 'p', pedidoNombre: 'P', remitenteId: 'org', tipo: 'llegada', leida: false, creadaEn: serverTimestamp() };
 		await no(mandar(org(), cobro()));
-		await poner('pedidos/p', { estado: 'cerrado' });
+		await poner('pedidos/p', { estado: 'cerrado', costoEnvio: 10, cerradoEn: new Date() });
 		await no(mandar(ana(), cobro(), 'org'));
 		await no(mandar(org(), cobro(), 'leo'));
-		await no(mandar(org(), cobro({ total: -2 })));
 		await no(mandar(org(), cobro({ tipo: 'premio' })));
 		await no(mandar(org(), llegada));
+		await no(mandar(org(), cobro(), 'ana', 'otro_id'));
 		await si(mandar(org(), cobro()));
+		// Repetirlo no: recién después de reabrir y volver a cerrar.
+		await no(mandar(org(), cobro()));
+		await sinReglas((db) => updateDoc(doc(db, 'pedidos/p'), { cerradoEn: serverTimestamp() }));
+		await no(mandar(ana(), cobro()));
+		await si(mandar(org(), cobro({ subtotalCartas: 5, total: 6, restante: 6 })));
+		await no(mandar(org(), cobro()));
 		await poner('pedidos/p', { estado: 'entregado' });
 		await si(mandar(org(), llegada));
+		await no(mandar(org(), llegada));
+	});
+	it('las cuentas del cobro cierran, con tolerancia de centavos', async () => {
+		await poner('pedidos/p', { estado: 'cerrado', costoEnvio: 10, cerradoEn: new Date() });
+		await poner('pedidos/p/participantes/ana', { abono: 4 });
+		const bien = { subtotalCartas: 20, costoEnvioPropio: 3.333333, total: 23.333333, abono: 4, restante: 19.33 };
+		const mandar = (extra: object) => setDoc(doc(org(), 'notificaciones_pedido/ana/items/cobro_p'), cobro({ ...bien, ...extra }));
+		for (const malo of [{ abono: 0, restante: 23.33 }, { total: 1_000_000_000 }, { total: 23.4, restante: 19.4 }, { restante: 25 }, { restante: 0 }, { restante: -1 }, { total: -2 }, { total: NaN, restante: NaN }, { costoEnvioPropio: 11, total: 31, restante: 27 }]) await no(mandar(malo));
+		await si(mandar({}));
+		// Si ya pagó de más, no debe nada.
+		await poner('pedidos/p/participantes/ana', { abono: 50 });
+		await sinReglas((db) => updateDoc(doc(db, 'pedidos/p'), { cerradoEn: serverTimestamp() }));
+		await si(mandar({ abono: 50, restante: 0 }));
 	});
 	it('solo los lee su dueño', async () => {
 		await sinReglas((db) => setDoc(doc(db, 'notificaciones_pedido/ana/items/x'), cobro()));

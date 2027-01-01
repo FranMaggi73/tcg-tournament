@@ -11,6 +11,10 @@ export interface Pedido {
   creadoEn: Date
   /** Encendido un instante mientras se cierra o se borra. */
   congelado?: boolean
+  /** Encendido mientras se borra. No tiene vuelta atrás. */
+  borrando?: boolean
+  /** Último cierre. Sigue puesto si se reabre. */
+  cerradoEn?: unknown
 }
 
 export interface Participante {

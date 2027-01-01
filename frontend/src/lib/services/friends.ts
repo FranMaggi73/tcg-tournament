@@ -46,7 +46,10 @@ export const friendshipApi = {
 			if (received.some((f) => f.status === 'pending' && !isExpired(f))) {
 				throw new AvisoError('Esta persona ya te mandó una solicitud: aceptala desde Invitaciones.');
 			}
-			// Solo quedan rechazadas o vencidas: se reemplazan.
+			if (sent.some((f) => f.status === 'declined')) {
+				throw new AvisoError('Esta persona rechazó tu solicitud. Si quiere, te puede agregar con tu ID.');
+			}
+			// Solo quedan las que rechacé yo o las vencidas: se reemplazan.
 			await Promise.all([...sent, ...received].map((f) => deleteDoc(doc(friendships(), f.id))));
 			const id = [uid, friendId].sort().join('_');
 			await setDoc(doc(friendships(), id), {

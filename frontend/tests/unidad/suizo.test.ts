@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BYE, calculateTotalRounds, compareStandings, computeStandings, generatePairings, isValidScore, type Pairing, type PlayedMatch } from '$lib/torneo/suizo';
+import { BYE, calculateTotalRounds, compareStandings, computeStandings, generatePairings, isValidResult, outcomeOf, type Outcome, type Pairing, type PlayedMatch, type PlayedRound } from '$lib/torneo/suizo';
 
 /** Azar repetible, para que una falla se pueda volver a ver. */
 function seeded(seed: number) {
@@ -11,7 +11,17 @@ function seeded(seed: number) {
 	};
 }
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `j${i + 1}`);
-const match = (player1Id: string, player2Id: string, player1Score = 0, player2Score = 0): PlayedMatch => ({ player1Id, player2Id, player1Score, player2Score, status: 'completed' });
+/** Partida completa. Sin decir quién ganó es doble derrota; contra BYE gana siempre. */
+const match = (player1Id: string, player2Id: string, winnerId = ''): PlayedMatch => ({ player1Id, player2Id, winnerId: player2Id === BYE ? player1Id : winnerId, status: 'completed' });
+/** «a>b» ganó a, «a=b» doble derrota, «a>BYE» BYE. Cada lista es una ronda, desde la 1. */
+const rounds = (...lists: string[]): PlayedRound[] =>
+	lists.map((list, i) => ({
+		roundNumber: i + 1,
+		matches: list.split(' ').filter(Boolean).map((m) => {
+			const [a, b] = m.split(/[>=]/);
+			return match(a, b, m.includes('>') ? a : '');
+		})
+	}));
 const pairKey = (p: Pairing) => [p.player1Id, p.player2Id].sort().join('|');
 const level = (names: string[]) => names.map((id) => ({ id, points: 0 }));
 
@@ -31,55 +41,148 @@ function expectComplete(pairings: Pairing[], names: string[]) {
 
 describe('rondas y resultados válidos', () => {
 	it('calcula la cantidad de rondas', () => {
-		expect([0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33].map(calculateTotalRounds)).toEqual([0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6]);
+		expect([0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33].map(calculateTotalRounds)).toEqual([0, 0, 1, 2, 3, 3, 3, 4, 4, 5, 5, 6]);
 	});
 	it('acepta solo los resultados de cada formato', () => {
-		const valid = (format: 'BO1' | 'BO3') => [0, 1, 2, 3].flatMap((a) => [0, 1, 2, 3].filter((b) => isValidScore(format, a, b)).map((b) => `${a}-${b}`));
-		expect(valid('BO1')).toEqual(['0-1', '1-0']);
-		expect(valid('BO3')).toEqual(['0-2', '1-1', '1-2', '2-0', '2-1']);
+		const valid = (format: 'BO1' | 'BO3', outcome: Outcome) => [-1, 0, 0.5, 1, 2, 3].flatMap((a) => [-1, 0, 0.5, 1, 2, 3].filter((b) => isValidResult(format, outcome, a, b)).map((b) => `${a}-${b}`));
+		expect(valid('BO3', 'player1')).toEqual(['2-0', '2-1']);
+		expect(valid('BO3', 'player2')).toEqual(['0-2', '1-2']);
+		expect(valid('BO3', 'double_loss')).toEqual(['0-0', '0-1', '1-0', '1-1']);
+		expect(valid('BO1', 'player1')).toEqual(['1-0']);
+		expect(valid('BO1', 'player2')).toEqual(['0-1']);
+		expect(valid('BO1', 'double_loss')).toEqual(['0-0']);
+	});
+	it('lee los empates viejos como doble derrota', () => {
+		expect(['a', 'b', '', null].map((winnerId) => outcomeOf({ player1Id: 'a', player2Id: 'b', winnerId, status: 'completed' }))).toEqual(['player1', 'player2', 'double_loss', 'double_loss']);
+		expect(outcomeOf({ player1Id: 'a', player2Id: 'b', winnerId: '', status: 'scheduled' })).toBeNull();
 	});
 });
 
 describe('tabla', () => {
-	it('da 3 por victoria, 1 por empate y 3 por BYE', () => {
-		const t = computeStandings(['a', 'b', 'c', 'd', 'e'], [match('a', 'b', 2, 1), match('c', 'd', 1, 1), match('e', BYE)]);
-		expect(Object.values(t).map((r) => r.totalScore)).toEqual([3, 0, 1, 1, 3]);
-		expect(t.e).toMatchObject({ wins: 1, hadBye: true, omw: 0, gw: 0, ogw: 0 });
-		expect(t.a).toMatchObject({ wins: 1, losses: 0, draws: 0, gw: 2 / 3, hadBye: false });
+	it('da 3 por victoria o BYE, y 0 a los dos en una doble derrota', () => {
+		const t = computeStandings(['a', 'b', 'c', 'd', 'e'], rounds('a>b c=d e>BYE'));
+		expect(Object.values(t).map((r) => r.totalScore)).toEqual([3, 0, 0, 0, 3]);
+		for (const id of ['b', 'c', 'd']) expect(t[id]).toMatchObject({ wins: 0, losses: 1, lostRoundsSquared: 1 });
+		expect(t.e).toMatchObject({ wins: 1, losses: 0, hadBye: true, opponentWinPct: 0, lostRoundsSquared: 0 });
+	});
+	it('ejemplo oficial: 6 victorias y derrotas en las rondas 2 y 7 dan 18 puntos y 53', () => {
+		const t = computeStandings(['yo', ...ids(8)], rounds('yo>j1', 'j2>yo', 'yo>j3', 'yo>j4', 'yo>j5', 'yo>j6', 'j7>yo', 'yo>j8'));
+		expect(t.yo).toMatchObject({ totalScore: 18, wins: 6, losses: 2, lostRoundsSquared: 53 });
+	});
+	it('una doble derrota suma el cuadrado de su ronda a los dos', () => {
+		const t = computeStandings(['a', 'b'], rounds('a>b', 'a=b', 'b=a'));
+		expect([t.a.lostRoundsSquared, t.b.lostRoundsSquared]).toEqual([4 + 9, 1 + 4 + 9]);
 	});
 	it('corregir un resultado reemplaza al anterior, no suma', () => {
-		const wrong = computeStandings(['a', 'b'], [match('a', 'b', 2, 0)]);
-		const fixed = computeStandings(['a', 'b'], [match('a', 'b', 0, 2)]);
-		expect(wrong.a).toMatchObject({ totalScore: 3, wins: 1, losses: 0 });
-		expect(fixed.a).toMatchObject({ totalScore: 0, wins: 0, losses: 1 });
-		expect(fixed.b).toMatchObject({ totalScore: 3, wins: 1, losses: 0 });
+		const names = ['a', 'b', 'c', 'd'];
+		expect(computeStandings(names, rounds('a>b c>d')).a).toMatchObject({ totalScore: 3, wins: 1, losses: 0, lostRoundsSquared: 0 });
+		expect(computeStandings(names, rounds('a=b c>d')).a).toMatchObject({ totalScore: 0, wins: 0, losses: 1, lostRoundsSquared: 1 });
+		expect(computeStandings(names, rounds('b>a c>d')).b).toMatchObject({ totalScore: 3, wins: 1, losses: 0 });
 	});
-	it('ignora partidas sin resultado', () => {
-		expect(computeStandings(['a', 'b'], [{ ...match('a', 'b'), status: 'scheduled' }]).a).toMatchObject({ totalScore: 0, draws: 0, omw: 0 });
+	it('ignora partidas sin resultado, y antes de empezar no hay puestos', () => {
+		const t = computeStandings(['a', 'b'], [{ roundNumber: 1, matches: [{ ...match('a', 'b'), status: 'scheduled' }] }]);
+		expect(t.a).toEqual({ totalScore: 0, wins: 0, losses: 0, opponentWinPct: 0, opponentOpponentWinPct: 0, lostRoundsSquared: 0, rank: 0, hadBye: false });
 	});
-	it('el BYE no infla los desempates de los rivales', () => {
+	it('calcula los porcentajes de los rivales con un decimal', () => {
+		// a ganó 3 de 3, b 1 de 3, c 1 de 3, d 1 de 3.
+		const t = computeStandings(['a', 'b', 'c', 'd'], rounds('a>b c>d', 'a>c d>b', 'a>d b>c'));
+		expect(t.a.opponentWinPct).toBe(33.3);
+		expect(t.b.opponentWinPct).toBe(55.6); // (100 + 33,3 + 33,3) / 3
+		expect(t.a.opponentOpponentWinPct).toBe(55.6);
+		expect(t.b.opponentOpponentWinPct).toBe(48.1); // (33,3 + 55,6 + 55,6) / 3
+	});
+	it('el BYE no infla los porcentajes de los rivales', () => {
 		// b perdió con a y después tuvo BYE: para a, b ganó 0 de 1.
-		const t = computeStandings(['a', 'b', 'c'], [match('a', 'b', 2, 0), match('c', BYE), match('a', 'c', 2, 1), match('b', BYE)]);
-		expect(t.a.omw).toBe(0);
-		expect(t.a.ogw).toBeCloseTo((0 + 1 / 3) / 2);
-		expect(t.b).toMatchObject({ totalScore: 3, omw: 1, ogw: 4 / 5 });
+		const t = computeStandings(['a', 'b', 'c'], rounds('a>b c>BYE', 'a>c b>BYE'));
+		expect(t.a.opponentWinPct).toBe(0);
+		expect(t.b).toMatchObject({ totalScore: 3, opponentWinPct: 100 });
 	});
 	it('quien se dropea conserva puntos y cuenta como rival con lo que jugó', () => {
-		const t = computeStandings(['a', 'b', 'c', 'd'], [match('a', 'b', 2, 0), match('c', 'd', 2, 0), match('a', 'c', 0, 2)]);
-		expect(t.b).toMatchObject({ totalScore: 0, omw: 1 / 2 });
-		expect(t.d.omw).toBe(1);
+		const t = computeStandings(['a', 'b', 'c', 'd'], rounds('a>b c>d', 'c>a'));
+		expect(t.b).toMatchObject({ totalScore: 0, opponentWinPct: 50 });
+		expect(t.d.opponentWinPct).toBe(100);
 	});
-	it('calcula OGW con el GW final de cada rival, sin importar el orden de los jugadores', () => {
-		const games = [match('a', 'b', 2, 1), match('c', 'd', 2, 0), match('a', 'c', 1, 2), match('b', 'd', 1, 1)];
-		const one = computeStandings(['a', 'b', 'c', 'd'], games);
-		const other = computeStandings(['d', 'c', 'b', 'a'], games);
+	it('no depende del orden de los jugadores', () => {
+		const played = rounds('a>b c>d', 'c>a b=d', 'a>d b>c');
+		const one = computeStandings(['a', 'b', 'c', 'd'], played);
+		const other = computeStandings(['d', 'c', 'b', 'a'], played);
 		for (const id of ['a', 'b', 'c', 'd']) expect(one[id]).toEqual(other[id]);
-		expect(one.a.ogw).toBeCloseTo((2 / 5 + 4 / 5) / 2);
 	});
-	it('ordena por puntos, OMW, GW y OGW', () => {
-		const row = (name: string, totalScore: number, omw: number, gw: number, ogw: number) => ({ name, totalScore, omw, gw, ogw });
-		const sorted = [row('e', 3, 0.5, 0.5, 0.1), row('d', 3, 0.5, 0.5, 0.2), row('c', 3, 0.5, 0.6, 0), row('b', 3, 0.6, 0, 0), row('a', 6, 0, 0, 0)].sort(compareStandings);
+	it('comparten el puesto quienes no se pueden separar, y el siguiente salta', () => {
+		const t = computeStandings(['a', 'b', 'c', 'd'], rounds('a>b c>d'));
+		expect([t.a.rank, t.c.rank, t.b.rank, t.d.rank]).toEqual([1, 1, 3, 3]);
+		// Una doble derrota entre ellos tampoco los separa.
+		expect(Object.values(computeStandings(['a', 'b'], rounds('a=b'))).map((r) => r.rank)).toEqual([1, 1]);
+	});
+	it('ordena por puesto, y sin puesto por el número oficial', () => {
+		const row = (name: string, totalScore: number, opponentWinPct: number, opponentOpponentWinPct: number, lostRoundsSquared: number, rank = 0) => ({ name, totalScore, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank });
+		const sorted = [row('e', 3, 50, 50, 1), row('d', 3, 50, 50, 4), row('c', 3, 50, 60, 0), row('b', 3, 60, 0, 0), row('a', 6, 0, 0, 0)].sort(compareStandings);
 		expect(sorted.map((r) => r.name)).toEqual(['a', 'b', 'c', 'd', 'e']);
+		expect([row('a', 3, 0, 0, 0, 2), row('b', 3, 0, 0, 0, 1)].sort(compareStandings).map((r) => r.name)).toEqual(['b', 'a']);
+	});
+});
+
+describe('cada desempate decide un puesto', () => {
+	/** Otra forma de calcular lo mismo, directo del reglamento, para comparar. */
+	function official(names: string[], played: PlayedRound[]) {
+		const all = played.flatMap((r) => r.matches.map((m) => ({ ...m, n: r.roundNumber })));
+		const real = (id: string) => all.filter((m) => m.player2Id !== BYE && (m.player1Id === id || m.player2Id === id));
+		const rivals = (id: string) => real(id).map((m) => (m.player1Id === id ? m.player2Id : m.player1Id));
+		const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b) / v.length : 0);
+		const rate = (id: string) => real(id).filter((m) => m.winnerId === id).length / real(id).length;
+		const b = (id: string) => mean(rivals(id).map(rate));
+		return Object.fromEntries(names.map((id) => [id, [
+			all.filter((m) => m.winnerId === id).length * 3,
+			Number((b(id) * 100).toFixed(1)),
+			Number((mean(rivals(id).map(b)) * 100).toFixed(1)),
+			real(id).filter((m) => m.winnerId !== id).reduce((sum, m) => sum + m.n ** 2, 0)
+		]]));
+	}
+	/** Torneo de 24 en 7 rondas: 8 juegan todos contra todos y 16 por suizo. */
+	function event(seed: number): { names: string[]; played: PlayedRound[] } {
+		const random = seeded(seed);
+		const group = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8'];
+		const swiss = ids(16);
+		const played: PlayedRound[] = [];
+		for (let roundNumber = 1; roundNumber <= 7; roundNumber++) {
+			const circle = [group[0], ...group.slice(1).map((_, i) => group[1 + ((i + roundNumber) % 7)])];
+			const table = computeStandings(swiss, played);
+			const pairs = [
+				...[0, 1, 2, 3].map((i) => ({ player1Id: circle[i], player2Id: circle[7 - i] })),
+				...generatePairings(swiss.map((id) => ({ id, points: table[id].totalScore })), played.flatMap((r) => r.matches), random)
+			];
+			played.push({ roundNumber, matches: pairs.map((p) => match(p.player1Id, p.player2Id, [p.player1Id, p.player2Id, ''][Math.floor(random() * 2.2)])) });
+		}
+		return { names: [...group, ...swiss], played };
+	}
+	/** Qué separó a cada uno del que le sigue. */
+	function deciders({ names, played }: ReturnType<typeof event>) {
+		const numbers = official(names, played);
+		const table = computeStandings(names, played);
+		const order = [...names].sort((a, b) => table[a].rank - table[b].rank);
+		return order.slice(1).map((below, i) => {
+			const above = order[i];
+			const part = [0, 1, 2, 3].find((k) => numbers[above][k] !== numbers[below][k]);
+			if (part !== undefined) return { above, below, by: ['puntos', 'rivales', 'rivales de rivales', 'rondas perdidas'][part], ok: numbers[above][part] > numbers[below][part] };
+			const direct = played.flatMap((r) => r.matches).find((m) => [m.player1Id, m.player2Id].sort().join() === [above, below].sort().join());
+			if (table[above].rank !== table[below].rank) return { above, below, by: 'partido entre ellos', ok: direct?.winnerId === above };
+			return { above, below, by: 'comparten', ok: !direct?.winnerId };
+		});
+	}
+	it('un mismo torneo usa los cinco criterios', () => {
+		const torneo = event(44);
+		const steps = deciders(torneo);
+		expect(steps.filter((s) => !s.ok)).toEqual([]);
+		expect(new Set(steps.map((s) => s.by))).toEqual(new Set(['puntos', 'rivales', 'rivales de rivales', 'rondas perdidas', 'partido entre ellos']));
+		const numbers = official(torneo.names, torneo.played);
+		const table = computeStandings(torneo.names, torneo.played);
+		for (const id of torneo.names) expect([table[id].totalScore, table[id].opponentWinPct, table[id].opponentOpponentWinPct, table[id].lostRoundsSquared], id).toEqual(numbers[id]);
+	});
+	it('entre tres iguales va primero quien les ganó a los otros, y en una ronda triangular comparten', () => {
+		// Todos contra todos repetido para que queden iguales en todo: a, b y c se ganan en círculo.
+		const t = computeStandings(['a', 'b', 'c'], rounds('a>b', 'b>c', 'c>a'));
+		expect(new Set(Object.values(t).map((r) => r.totalScore))).toEqual(new Set([3]));
+		expect([t.b.rank, t.a.rank, t.c.rank]).toEqual([3, 1, 2]);
 	});
 });
 
@@ -133,27 +236,26 @@ describe('torneos completos simulados', () => {
 			for (const drops of [false, true]) {
 				const random = seeded(size * 10 + Number(drops));
 				let active = ids(size);
-				const history: PlayedMatch[] = [];
+				const played: PlayedRound[] = [];
 				const total = calculateTotalRounds(size);
 				for (let round = 1; round <= total; round++) {
-					const table = computeStandings(ids(size), history);
+					const table = computeStandings(ids(size), played);
+					const history = played.flatMap((r) => r.matches);
 					const pairings = generatePairings(active.map((id) => ({ id, points: table[id].totalScore })), history, random);
 					expectComplete(pairings, active);
 					if (size > 4 && !drops) {
 						const before = new Set(history.map(pairKey));
 						expect(pairings.filter((p) => before.has(pairKey(p)))).toEqual([]);
 					}
-					for (const p of pairings) {
-						const [s1, s2] = p.player2Id === BYE ? [0, 0] : [[2, 0], [2, 1], [1, 1], [1, 2], [0, 2]][Math.floor(random() * 5)];
-						history.push(match(p.player1Id, p.player2Id, s1, s2));
-					}
+					played.push({ roundNumber: round, matches: pairings.map((p) => match(p.player1Id, p.player2Id, [p.player1Id, p.player2Id, ''][Math.floor(random() * 3)])) });
 					if (drops && active.length > 3) active = active.filter((_, i) => i !== Math.floor(random() * active.length));
 				}
-				const table = Object.values(computeStandings(ids(size), history));
-				const draws = history.filter((m) => m.player2Id !== BYE && m.player1Score === m.player2Score).length;
-				// Cada partida reparte 3 puntos, salvo los empates, que reparten 2.
-				expect(table.reduce((sum, r) => sum + r.totalScore, 0)).toBe(history.length * 3 - draws);
-				for (const r of table) expect([r.omw, r.gw, r.ogw].every((v) => v >= 0 && v <= 1)).toBe(true);
+				const table = Object.values(computeStandings(ids(size), played));
+				// Cada partida reparte 3 puntos, salvo las dobles derrotas, que no reparten.
+				const won = played.flatMap((r) => r.matches).filter((m) => outcomeOf(m) !== 'double_loss').length;
+				expect(table.reduce((sum, r) => sum + r.totalScore, 0)).toBe(won * 3);
+				for (const r of table) expect([r.opponentWinPct, r.opponentOpponentWinPct].every((v) => v >= 0 && v <= 100)).toBe(true);
+				expect(Math.min(...table.map((r) => r.rank))).toBe(1);
 			}
 		});
 	}

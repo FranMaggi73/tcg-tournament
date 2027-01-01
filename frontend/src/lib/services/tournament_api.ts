@@ -15,7 +15,7 @@ import {
 	type Transaction
 } from 'firebase/firestore';
 import { AvisoError, accion, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
-import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidScore, type PlayerStats } from '$lib/torneo/suizo';
+import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 const tournamentRef = (id: string) => doc(db, 'tournaments', id);
@@ -24,7 +24,7 @@ const roundsRef = (id: string) => collection(db, 'tournaments', id, 'rounds');
 const matchesRef = (id: string, roundId: string) => collection(db, 'tournaments', id, 'rounds', roundId, 'matches');
 const codesRef = () => collection(db, 'tournament_codes');
 
-const EMPTY_STATS: PlayerStats = { totalScore: 0, wins: 0, losses: 0, draws: 0, omw: 0, gw: 0, ogw: 0, hadBye: false };
+const EMPTY_STATS: PlayerStats = { totalScore: 0, wins: 0, losses: 0, opponentWinPct: 0, opponentOpponentWinPct: 0, lostRoundsSquared: 0, rank: 0, hadBye: false };
 
 function newPlayer(id: string, uid: string, name: string): Player {
 	return { id, uid, name: name.trim().slice(0, 60) || 'Jugador', status: 'active', ...EMPTY_STATS };
@@ -62,11 +62,12 @@ async function readAll(tx: Transaction, id: string): Promise<{ rounds: RoundData
 	return { rounds, players: playerDocs.docs.map((d) => ({ ...d.data(), id: d.id }) as Player) };
 }
 
+const asPlayed = (rounds: RoundData[]) => rounds.map((r) => ({ roundNumber: r.round.roundNumber, matches: r.matches }));
 const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
 
 /** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
-function writeStandings(tx: Transaction, id: string, players: Player[], matches: Match[]) {
-	const table = computeStandings(players.map((p) => p.id), matches);
+function writeStandings(tx: Transaction, id: string, players: Player[], rounds: RoundData[]) {
+	const table = computeStandings(players.map((p) => p.id), asPlayed(rounds));
 	for (const p of players) {
 		const stats = table[p.id];
 		const changed = (Object.keys(stats) as (keyof PlayerStats)[]).some((k) => stats[k] !== p[k]);
@@ -215,7 +216,7 @@ export const tournamentApi = {
 				if (active.length < 2) throw needTwo;
 
 				const history = rounds.flatMap((r) => r.matches);
-				const table = computeStandings(players.map((p) => p.id), history);
+				const table = computeStandings(players.map((p) => p.id), asPlayed(rounds));
 				const pairings = generatePairings(active.map((p) => ({ id: p.id, points: table[p.id].totalScore })), history);
 
 				const roundRef = doc(roundsRef(id));
@@ -247,17 +248,17 @@ export const tournamentApi = {
 						status: bye ? 'completed' : 'scheduled'
 					});
 				}
-				writeStandings(tx, id, players, history);
+				writeStandings(tx, id, players, rounds);
 			});
 		}),
 
 	/** Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. */
-	submitMatchResult: (id: string, roundId: string, matchId: string, s1: number, s2: number) =>
+	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number) =>
 		accion(() =>
 			transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('El torneo no está en curso.');
-				if (!isValidScore(t.format, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
+				if (!isValidResult(t.format, outcome, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
 				const roundRef = doc(roundsRef(id), roundId);
 				const matchRef = doc(matchesRef(id, roundId), matchId);
 				const [roundSnap, matchSnap] = await Promise.all([tx.get(roundRef), tx.get(matchRef)]);
@@ -268,7 +269,7 @@ export const tournamentApi = {
 				const result = {
 					player1Score: s1,
 					player2Score: s2,
-					winnerId: s1 > s2 ? match.player1Id : s2 > s1 ? match.player2Id : '',
+					winnerId: outcome === 'player1' ? match.player1Id : outcome === 'player2' ? match.player2Id : '',
 					status: 'completed' as const
 				};
 
@@ -285,7 +286,7 @@ export const tournamentApi = {
 					for (const r of all.rounds) {
 						if (r.ref.id === roundId) r.matches = r.matches.map((m) => (m.id === matchId ? { ...m, ...result } : m));
 					}
-					writeStandings(tx, id, all.players, all.rounds.filter(isClosed).flatMap((r) => r.matches));
+					writeStandings(tx, id, all.players, all.rounds.filter(isClosed));
 				}
 			})
 		),
@@ -312,7 +313,7 @@ export const tournamentApi = {
 					status: target === 0 ? 'registration' : 'playing',
 					...(target === 0 ? { totalRounds: 0 } : {})
 				});
-				writeStandings(tx, id, players, kept.flatMap((r) => r.matches));
+				writeStandings(tx, id, players, kept);
 			})
 		),
 
@@ -324,7 +325,7 @@ export const tournamentApi = {
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
 				tx.update(tournamentRef(id), { status: 'completed' });
-				writeStandings(tx, id, players, rounds.flatMap((r) => r.matches));
+				writeStandings(tx, id, players, rounds);
 			})
 		),
 
