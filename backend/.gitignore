@@ -1,9 +1,0 @@
-bin/
-.idea/
-.vscode/
-*.exe
-*.out
-.env
-*.json
-!package.json
-!tsconfig.json
