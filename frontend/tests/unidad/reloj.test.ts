@@ -20,8 +20,8 @@ describe('cuánto falta', () => {
 	it('se muestra en minutos y segundos', () => {
 		expect([0, 1, 1000, 59_001, 50 * MINUTO, 180 * MINUTO].map(mostrar)).toEqual(['0:00', '0:01', '0:01', '1:00', '50:00', '180:00']);
 	});
-	it('la duración sugerida es la del reglamento, y 20 a un duelo', () => {
-		expect([sugerido('BO3'), sugerido('BO1')]).toEqual([50 * MINUTO, 20 * MINUTO]);
+	it('la duración sugerida es la del reglamento, y 15 a un duelo', () => {
+		expect([sugerido('BO3'), sugerido('BO1')]).toEqual([50 * MINUTO, 15 * MINUTO]);
 	});
 	it('solo cuenta el de la ronda en curso', () => {
 		const t = { status: 'playing' as const, currentRoundId: 'r1', clock: reloj() };
@@ -42,11 +42,20 @@ describe('órdenes del juez', () => {
 		expect(restante(dar({ que: 'sumar', ms: 5 * MINUTO }, reloj(), 10), en(10))).toBe(45 * MINUTO);
 		expect(restante(dar({ que: 'sumar', ms: -MINUTO }, reloj({ pausedAt: marca(10) }), 20), en(20))).toBe(39 * MINUTO);
 		expect(restante(dar({ que: 'sumar', ms: -5 * MINUTO }, reloj({ left: 2 * MINUTO }), 0), en(0))).toBe(0);
-		expect(dar({ que: 'sumar', ms: 5 * MINUTO }, reloj({ left: MAXIMO }), 0).left).toBe(MAXIMO);
 	});
 	it('con el tiempo terminado, lo que se suma cuenta desde ahora', () => {
 		const c = dar({ que: 'sumar', ms: 5 * MINUTO }, reloj(), 58);
 		expect(restante(c, en(59))).toBe(4 * MINUTO);
+	});
+	it('el tope de 3 horas es de lo que falta, no del total', () => {
+		const largo = { left: MAXIMO };
+		for (const c of [reloj(largo), reloj({ ...largo, pausedAt: marca(60) })]) {
+			const mas = dar({ que: 'sumar', ms: 5 * MINUTO }, c, 60);
+			expect(restante(mas, en(60))).toBe(125 * MINUTO);
+			expect(!!mas.pausedAt).toBe(!!c.pausedAt);
+			expect(mas.left).toBeLessThanOrEqual(MAXIMO);
+		}
+		expect(restante(dar({ que: 'sumar', ms: 5 * MINUTO }, reloj(largo), 2), en(2))).toBe(MAXIMO);
 	});
 	it('un toque repetido no cambia nada', () => {
 		expect(dar({ que: 'arrancar', ms: MINUTO }, reloj(), 5)).toBeUndefined();

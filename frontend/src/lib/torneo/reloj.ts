@@ -5,15 +5,14 @@
  * reglamento oficial vigente, KDE-US Tournament Policy 2.5 (5/9/2025), «C. Time Limits» y «B. End of Match Procedures»:
  * https://img.yugioh-card.com/en/downloads/penalty_guide/YGOTCG_Tournament_Policy_v_2_5.pdf
  *
- * A un duelo no es un formato oficial. Los 20 minutos son decisión nuestra: un poco más de un tercio de una partida de
- * hasta 3 duelos.
+ * A un duelo no es un formato oficial: los 15 minutos son decisión nuestra.
  */
 import type { Timestamp } from 'firebase/firestore';
 import type { Clock, Tournament } from '../types/firebase.ts';
 
 export const MINUTO = 60_000;
 export const MAXIMO = 180 * MINUTO;
-export const sugerido = (formato: Tournament['format']) => (formato === 'BO1' ? 20 : 50) * MINUTO;
+export const sugerido = (formato: Tournament['format']) => (formato === 'BO1' ? 15 : 50) * MINUTO;
 
 /** El reloj de la ronda en curso, o `null` si no se usa. Uno de otra ronda no cuenta. */
 export function relojDe(t: Pick<Tournament, 'status' | 'currentRoundId' | 'clock'> | null): Clock | null {
@@ -51,6 +50,8 @@ export function ordenar<T>(orden: OrdenReloj, c: Clock | null, roundId: string, 
 		case 'sumar':
 			// Con el tiempo ya terminado, los minutos cuentan desde ahora.
 			if (falta === 0 && orden.ms > 0) return { roundId, left: orden.ms, startedAt: sello, pausedAt: c.pausedAt ? sello : null };
-			return { ...c, left: Math.max(0, Math.min(MAXIMO, c.left + orden.ms)) };
+			// El tope es de lo que falta. Si el total guardado se pasa, se vuelve a contar desde ahora.
+			if (c.left + orden.ms > MAXIMO) return { roundId, left: Math.min(MAXIMO, Math.round(falta) + orden.ms), startedAt: sello, pausedAt: c.pausedAt ? sello : null };
+			return { ...c, left: Math.max(0, c.left + orden.ms) };
 	}
 }

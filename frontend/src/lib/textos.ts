@@ -18,11 +18,23 @@ export function estado(t: Pick<Tournament, 'status' | 'currentRound' | 'totalRou
 /** Link para anotarse con un toque. */
 export const linkInvitacion = (codigo: string) => `${location.origin}/unirse/${codigo}`;
 
+const PARECIDOS: Record<string, string> = { '*': '∗', '~': '∼', '`': 'ˋ', _: '＿' };
+/**
+ * Un texto que escribió una persona, tal como se tiene que ver en WhatsApp. Los símbolos que ahí dan formato desaparecen y
+ * cambian la letra: van otros iguales a la vista. El guion bajo adentro de una palabra no da formato y queda.
+ */
+const paraWhatsApp = (s: string) =>
+	s
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[*~`_]/g, (c, i: number, todo: string) => (c === '_' && /^[a-z0-9]_[a-z0-9]$/i.test(todo.slice(Math.max(0, i - 1), i + 2)) ? c : PARECIDOS[c]));
+
 /** La ronda para pegar en el grupo de WhatsApp, con los nombres completos. */
 export function textoRonda(t: Pick<Tournament, 'id' | 'name' | 'status' | 'currentRound' | 'totalRounds'>, mesas: { uno: string; otro: string | null; mesa: number | null }[]): string {
-	const limpio = (s: string) => s.replace(/\s+/g, ' ').trim();
-	const cruces = mesas.map(({ uno, otro, mesa }) => (otro === null ? `Ronda libre (BYE): ${limpio(uno)}` : `Mesa ${mesa}: ${limpio(uno)} vs. ${limpio(otro)}`));
-	return [limpio(t.name), estado(t), '', ...cruces, '', `Mirala acá: ${location.origin}/tournaments/${t.id}`].join('\n');
+	const cruces = mesas.map(({ uno, otro, mesa }) => (otro === null ? `Ronda libre (BYE): ${paraWhatsApp(uno)}` : `Mesa ${mesa}: ${paraWhatsApp(uno)} vs. ${paraWhatsApp(otro)}`));
+	// Al empezar el renglón también dan formato la cita y la lista.
+	const torneo = paraWhatsApp(t.name).replace(/^>/, '›').replace(/^- /, '– ');
+	return [torneo, estado(t), '', ...cruces, '', `Mirala acá: ${location.origin}/tournaments/${t.id}`].join('\n');
 }
 
 /** Saca el código de lo que la persona haya pegado: el código solo, el link o el mensaje entero. */

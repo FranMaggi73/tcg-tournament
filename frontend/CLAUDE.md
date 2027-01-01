@@ -178,8 +178,8 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 ## Reloj de la ronda
 - Lo que se guarda está en el `CLAUDE.md` de la raíz. Leerlo siempre con `relojDe(torneo)`, que descarta el de otra ronda.
 - `RelojRonda` se crea al armar la página, como `TorneoEnVivo`. Si el torneo no usa el reloj, no cuenta ni pide nada.
-- **No usar `Date.now()` para saber cuánto falta:** puede estar mal. `horaServidor` toma la hora del encabezado `Date` de Hosting, la confirma cada minuto y la vuelve a pedir al despertar el celular o si le cambian la hora. Dos celulares difieren como mucho en un segundo, más lo que tarde la red.
-- Sin señal el número sigue, pero dice «sin señal», y no se anuncia el final: el juez pudo cambiarlo. Si hay wifi sin internet, se nota en un minuto o menos.
+- **No usar `Date.now()` para saber cuánto falta:** puede estar mal. `horaServidor` toma la hora del encabezado `Date` de Hosting, la confirma cada minuto y la vuelve a pedir al despertar el celular o si le cambian la hora. Una respuesta que quedó en camino con el celular dormido se descarta y se pide otra. Dos celulares difieren como mucho en un segundo, más lo que tarde la red.
+- Sin señal el número sigue, pero dice «sin señal», y no se anuncia el final: el juez pudo cambiarlo. Si hay wifi sin internet tarda más en notarse: hasta 68 segundos, los 60 entre una consulta de la hora y otra más los 8 que se espera la respuesta. En ese rato el celular no se entera de una pausa.
 - Las órdenes van en una transacción: sin señal fallan y avisan. Con una escritura común quedarían en cola y el reloj cambiaría solo más tarde.
 
 ## Notas de implementación importantes

@@ -58,7 +58,7 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 
 ## Reloj de la ronda (`frontend/src/lib/torneo/reloj.ts`)
 - Es opcional y solo avisa: no carga resultados ni impide cargarlos.
-- Sugiere 50 minutos, lo que dice el reglamento (KDE-US Tournament Policy 2.5, «Time Limits»). Al terminar, recuerda que la partida sin terminar es doble derrota («End of Match Procedures»). A un duelo no es oficial: sugiere 20 y no dice nada de la doble derrota.
+- Sugiere 50 minutos, lo que dice el reglamento (KDE-US Tournament Policy 2.5, «Time Limits»). Al terminar, recuerda que la partida sin terminar es doble derrota («End of Match Procedures»). A un duelo no es oficial: sugiere 15 y no dice nada de la doble derrota.
 - Se escribe solo al tocar un botón, nunca por segundo. Al armar otra ronda, volver atrás o finalizar se borra en el mismo paso.
 
 ## Sistema suizo (`frontend/src/lib/torneo/suizo.ts`)

@@ -4,6 +4,7 @@
  * que el error es de medio segundo, más lo que tarde el pedido.
  */
 const ESPERA = 8000;
+const INTENTOS = 3;
 
 export class HoraServidor {
 	#muestra: { servidor: number; fecha: number; corrido: number } | null = null;
@@ -33,14 +34,28 @@ export class HoraServidor {
 	}
 
 	async #preguntar() {
+		for (let i = 0; i < INTENTOS; i++) {
+			const sirve = await this.#medir();
+			if (sirve !== 'vieja') return sirve;
+		}
+		return false;
+	}
+
+	async #medir(): Promise<boolean | 'vieja'> {
 		const antes = performance.now();
+		const fechaAntes = Date.now();
 		try {
 			// La dirección siempre distinta evita una respuesta guardada, que traería una hora vieja.
 			const r = await fetch(`/robots.txt?hora=${Date.now()}`, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(ESPERA) });
 			const servidor = Date.parse(r.headers.get('date') ?? '');
 			if (!servidor) return false;
 			const corrido = performance.now();
-			this.#muestra = { servidor: servidor + 500 + (corrido - antes) / 2, fecha: Date.now(), corrido };
+			const fecha = Date.now();
+			const tardo = corrido - antes;
+			// El celular se durmió con el pedido en camino, o le cambiaron la hora: la respuesta puede ser de hace rato.
+			// Según el celular, se nota en los dos contadores o solo en la fecha.
+			if (tardo > ESPERA || Math.abs(fecha - fechaAntes - tardo) > 1000) return 'vieja';
+			this.#muestra = { servidor: servidor + 500 + tardo / 2, fecha, corrido };
 			return true;
 		} catch {
 			return false;

@@ -346,6 +346,21 @@ describe('reloj de la ronda', () => {
 		await tournamentApi.deleteTournament(id);
 	});
 
+	it('cerca del tope de 3 horas, sumar suma, en marcha y en pausa', async () => {
+		const { id } = await crear(2);
+		await tournamentApi.advanceRound(id, 0);
+		await dar(id, { que: 'arrancar', ms: 180 * MIN });
+		// Ya pasó una hora.
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', id), { 'clock.startedAt': new Date(Date.now() - 60 * MIN) }));
+		await dar(id, { que: 'sumar', ms: 5 * MIN });
+		expect(await falta(id)).toBe(125);
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', id), { 'clock.left': 180 * MIN, 'clock.startedAt': new Date(Date.now() - 60 * MIN) }));
+		await dar(id, { que: 'pausar' });
+		await dar(id, { que: 'sumar', ms: 5 * MIN });
+		expect(await falta(id)).toBe(125);
+		expect((await leerTorneo(id)).clock!.pausedAt).not.toBeNull();
+	});
+
 	it('dos toques al mismo tiempo lo arrancan una sola vez', async () => {
 		const { id } = await crear(2);
 		await tournamentApi.advanceRound(id, 0);

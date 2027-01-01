@@ -45,3 +45,40 @@ it('sin señal no inventa, y varios pedidos juntos son uno solo', async () => {
 	await Promise.all([hora.sincronizar(), hora.sincronizar()]);
 	expect(pedir).toHaveBeenCalledTimes(1);
 });
+
+/**
+ * El celular se bloquea con el pedido en camino y la respuesta, de antes de dormirse, se entrega al despertar.
+ * `corre`: si el contador interno sigue andando mientras duerme, que depende del celular.
+ */
+async function dormirPidiendo(corre: boolean) {
+	vi.useFakeTimers({ now: SERVIDOR, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+	const DORMIDO = 10 * 60_000;
+	const pedir = vi.fn(async () => {
+		const date = new Date(Date.now()).toUTCString();
+		if (pedir.mock.calls.length === 1) corre ? vi.advanceTimersByTime(DORMIDO) : vi.setSystemTime(Date.now() + DORMIDO);
+		return new Response(null, { headers: { date } });
+	});
+	vi.stubGlobal('fetch', pedir);
+	const hora = new HoraServidor();
+	expect(await hora.sincronizar()).toBe(true);
+	return { error: Math.abs(hora.ahora()! - Date.now()), pedidos: pedir.mock.calls.length };
+}
+it.each([true, false])('si se bloquea justo al pedir la hora, descarta esa respuesta y pide otra (contador que sigue: %s)', async (corre) => {
+	const { error, pedidos } = await dormirPidiendo(corre);
+	expect(error).toBeLessThanOrEqual(1000);
+	expect(pedidos).toBe(2);
+});
+
+it('si todas las respuestas llegan tarde, no da ninguna por buena', async () => {
+	vi.useFakeTimers({ now: SERVIDOR, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+	const pedir = vi.fn(async () => {
+		const date = new Date(Date.now()).toUTCString();
+		vi.advanceTimersByTime(20_000);
+		return new Response(null, { headers: { date } });
+	});
+	vi.stubGlobal('fetch', pedir);
+	const hora = new HoraServidor();
+	expect(await hora.sincronizar()).toBe(false);
+	expect(hora.ahora()).toBeNull();
+	expect(pedir).toHaveBeenCalledTimes(3);
+});

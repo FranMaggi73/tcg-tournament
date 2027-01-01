@@ -80,7 +80,7 @@
 		{:else if ronda.pausado}En pausa.
 		{:else if enMarcha}Los jugadores lo ven en su celular.
 		{:else if torneo.format === 'BO3'}El reglamento da 50 minutos por ronda.
-		{:else}A un duelo no hay un tiempo oficial: sugerimos 20 minutos.{/if}
+		{:else}A un duelo no hay un tiempo oficial: sugerimos 15 minutos.{/if}
 	</p>
 	{#snippet acciones()}
 		{#if !enMarcha}
