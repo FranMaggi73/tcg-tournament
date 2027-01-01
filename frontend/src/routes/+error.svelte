@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
+	import Vacio from '$lib/components/ui/Vacio.svelte';
+
+	const noExiste = $derived(page.status === 404);
 </script>
 
-<div class="min-h-[80vh] flex flex-col items-center justify-center text-center px-5">
-	<h1 class="text-2xl font-bold text-primary mb-2">
-		{$page.status === 404 ? 'Esta página no existe' : 'Algo salió mal'}
-	</h1>
-	<p class="text-base-content/60 text-sm mb-6">
-		{$page.status === 404 ? 'El link está mal escrito o esa parte de la app ya no está.' : 'Probá de nuevo en un rato.'}
-	</p>
-	<a href="/" class="btn btn-primary">Volver al inicio</a>
+<div class="pagina max-w-xl">
+	<Vacio principal titulo={noExiste ? 'Esta página no existe' : 'Algo salió mal'}>
+		<p>{noExiste ? 'El link está mal escrito o esa parte de la app ya no está.' : 'Probá de nuevo en un rato.'}</p>
+		<a href="/" class="btn btn-primary">Ir a mis torneos</a>
+	</Vacio>
 </div>

@@ -1,19 +1,28 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { page } from '$app/stores'
+  import { page } from '$app/state'
   import { db } from '$lib/services/firebase'
   import { fotoVisible } from '$lib/fotos'
-  import { doc, getDoc, collectionGroup, query, where, getDocs } from 'firebase/firestore'
+  import { doc, getDoc } from 'firebase/firestore'
   import { getPlayers } from '$lib/services/tournament'
+  import { cargarMisTorneos, misTorneos } from '$lib/stores/misTorneos.svelte'
   import { compareStandings } from '$lib/torneo/suizo'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
-  import type { UserProfile, Player } from '$lib/types/firebase'
+  import { avisar, avisarError } from '$lib/avisos.svelte'
+  import { friendshipApi } from '$lib/services/friends'
+  import { estado, formato, plural, puesto } from '$lib/textos'
+  import Avatar from '$lib/components/ui/Avatar.svelte'
+  import Cargando from '$lib/components/ui/Cargando.svelte'
+  import Vacio from '$lib/components/ui/Vacio.svelte'
+  import type { UserProfile } from '$lib/types/firebase'
 
   interface TournamentEntry {
     id: string
     name: string
-    format: string
-    status: string
+    format: 'BO1' | 'BO3'
+    status: 'registration' | 'playing' | 'completed'
+    currentRound: number
+    totalRounds: number
     position: number | null
     totalPlayers: number
     wins: number
@@ -21,11 +30,13 @@
     totalScore: number
   }
 
-  let uid = $derived($page.params.uid as string)
+  let uid = $derived(page.params.uid as string)
   let profile = $state<UserProfile | null>(null)
   let tournaments = $state<TournamentEntry[]>([])
   let isLoading = $state(true)
   let notFound = $state(false)
+  let fallo = $state(false)
+  let agregando = $state(false)
   let isOwnProfile = $derived(authStore.user?.uid === uid)
 
   let totalWins = $derived(tournaments.reduce((s, t) => s + t.wins, 0))
@@ -33,7 +44,7 @@
   let winrate = $derived.by(() => {
     const total = totalWins + totalLosses
     if (total === 0) return null
-    return ((totalWins / total) * 100).toFixed(1)
+    return Math.round((totalWins / total) * 100)
   })
 
   onMount(async () => {
@@ -44,6 +55,7 @@
   async function loadProfile() {
     isLoading = true
     notFound = false
+    fallo = false
     try {
       const userDoc = await getDoc(doc(db, 'users', uid))
       if (!userDoc.exists()) {
@@ -55,7 +67,7 @@
       // El historial es privado: cada persona ve solo el suyo.
       if (isOwnProfile) await loadTournaments()
     } catch {
-      notFound = true
+      fallo = true
     } finally {
       isLoading = false
     }
@@ -63,47 +75,17 @@
 
     async function loadTournaments() {
         try {
-        const q = query(collectionGroup(db, 'players'), where('uid', '==', uid))
-        const snap = await getDocs(q)
-        if (snap.empty) return
-
-        // Extraer tournamentId y playerData de cada doc
-        const playerEntries = snap.docs.map(playerDoc => ({
-            playerData: playerDoc.data() as Player,
-            tournamentId: playerDoc.ref.path.split('/')[1]
-        }))
-
-        // FIX F5: fetchear todos los torneos en paralelo en lugar de secuencialmente
-        const tDocs = await Promise.all(
-            playerEntries.map(({ tournamentId }) =>
-            getDoc(doc(db, 'tournaments', tournamentId))
-            )
+        // La misma lista del inicio: si ya está leída, no se lee de nuevo.
+        await cargarMisTorneos()
+        if (misTorneos.fallo || !misTorneos.lista) throw new Error('sin lista')
+        const baseEntries: TournamentEntry[] = misTorneos.lista.flatMap(({ tournament: t, me }) =>
+            me ? [{
+                id: t.id, name: t.name, format: t.format, status: t.status, currentRound: t.currentRound, totalRounds: t.totalRounds,
+                // El puesto se busca abajo, solo en los terminados.
+                position: null, totalPlayers: 0,
+                wins: me.wins, losses: me.losses, totalScore: me.totalScore
+            }] : []
         )
-
-        // Construir entradas base usando win/loss/totalScore del documento
-        // del jugador directamente — sin llamar a standings todavía
-        const baseEntries: TournamentEntry[] = []
-        for (let i = 0; i < playerEntries.length; i++) {
-            const tDoc = tDocs[i]
-            if (!tDoc.exists()) continue
-            const t = tDoc.data()
-            const { playerData, tournamentId } = playerEntries[i]
-
-            baseEntries.push({
-            id: tournamentId,
-            name: t.name,
-            format: t.format,
-            status: t.status,
-            // FIX F5: position null para torneos no completados — no hay posición final
-            position: null,
-            // FIX F5: usar datos del documento del jugador directamente,
-            // sin necesidad de llamar al endpoint standings
-            totalPlayers: 0,
-            wins: playerData.wins,
-            losses: playerData.losses,
-            totalScore: playerData.totalScore
-            })
-        }
 
         // FIX F5: solo llamar standings para torneos completados, máximo 5.
         // Los torneos en registration o playing muestran position: null.
@@ -137,186 +119,78 @@
             const order: Record<string, number> = { playing: 0, completed: 1, registration: 2 }
             return (order[a.status] ?? 2) - (order[b.status] ?? 2)
         })
-        } catch {}
+        } catch (e) {
+            console.error('Error al leer el historial:', e)
+            fallo = true
+        }
     }
 
-  function positionLabel(pos: number | null, total: number): string {
-    if (pos === null) return '—'
-    return `${pos} / ${total}`
-  }
-
-  function positionBadge(pos: number | null): string {
-    if (pos === 1) return 'badge-primary'
-    if (pos === 2) return 'badge-secondary'
-    if (pos === 3) return 'badge-accent'
-    return 'badge-ghost'
-  }
-
-  function statusLabel(status: string): string {
-    const m: Record<string, string> = {
-      registration: 'Registro', playing: 'En curso', completed: 'Finalizado'
+  async function agregar() {
+    if (agregando) return
+    agregando = true
+    try {
+      await friendshipApi.addFriend(uid)
+      avisar('Solicitud enviada.')
+    } catch (e) {
+      avisarError(e)
+    } finally {
+      agregando = false
     }
-    return m[status] ?? status
-  }
-
-  function statusBadge(status: string): string {
-    const m: Record<string, string> = {
-      registration: 'badge-info', playing: 'badge-warning', completed: 'badge-ghost'
-    }
-    return m[status] ?? 'badge-ghost'
   }
 </script>
 
-<div class="min-h-screen p-6 lg:p-10">
+<svelte:head><title>{profile?.displayName ?? 'Perfil'} · YGO Hub</title></svelte:head>
+
+<div class="pagina max-w-2xl">
   {#if isLoading}
-    <div class="max-w-4xl mx-auto space-y-6">
-      <!-- Skeleton header -->
-      <div class="flex items-center gap-5">
-        <div class="skeleton w-24 h-24 rounded-full shrink-0"></div>
-        <div class="space-y-3 flex-1">
-          <div class="skeleton h-6 w-48"></div>
-          <div class="skeleton h-4 w-72"></div>
-        </div>
-      </div>
-      {#if isOwnProfile}
-      <!-- Skeleton stats -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        {#each [1,2,3] as _}
-          <div class="skeleton h-20 rounded-xl"></div>
-        {/each}
-      </div>
-      <!-- Skeleton torneos -->
-      <div class="space-y-3">
-        {#each [1,2,3] as _}
-          <div class="skeleton h-16 rounded-xl"></div>
-        {/each}
-      </div>
-      {/if}
-    </div>
-
+    <Cargando texto="Abriendo el perfil…" />
   {:else if notFound}
-    <div class="flex flex-col items-center justify-center min-h-[60vh] text-center">
-      <p class="text-5xl mb-4">🕵️</p>
-      <h2 class="text-2xl font-bold mb-2">Usuario no encontrado</h2>
-      <p class="text-base-content/50 text-sm mb-6">Este perfil no existe o fue eliminado.</p>
-      <a href="/" class="btn btn-outline btn-sm">Volver al inicio</a>
-    </div>
-
-  {:else if profile}
-    <div class="max-w-4xl mx-auto">
-      <!-- ── Header del perfil ──────────────────────────────── -->
-      <div class="flex flex-col sm:flex-row items-center sm:items-start gap-5 mb-8">
-        <div class="w-24 h-24 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-base-100 overflow-hidden bg-base-300 flex items-center justify-center shrink-0">
-          {#if profile.photoURL}
-            <img src={profile.photoURL} alt="Avatar" class="w-full h-full object-cover" />
-          {:else}
-            <span class="text-3xl font-bold text-primary">
-              {profile.displayName?.charAt(0).toUpperCase() || '?'}
-            </span>
-          {/if}
-        </div>
-
-        <div class="flex-1 text-center sm:text-left">
-          <div class="flex flex-col sm:flex-row sm:items-center gap-2 mb-1">
-            <h1 class="text-2xl font-bold">{profile.displayName}</h1>
-            {#if isOwnProfile}
-              <span class="badge badge-primary badge-sm">Vos</span>
-            {/if}
-          </div>
-          {#if profile.bio}
-            <p class="text-sm text-base-content/60 italic mb-2">"{profile.bio}"</p>
-          {/if}
-          {#if isOwnProfile}
-            <p class="text-xs text-base-content/40">
-              {tournaments.length} torneo{tournaments.length !== 1 ? 's' : ''} jugado{tournaments.length !== 1 ? 's' : ''}
-            </p>
-          {/if}
-        </div>
-
-        {#if isOwnProfile}
-          <a href="/profile" class="btn btn-outline btn-sm shrink-0">Editar perfil</a>
-        {/if}
+    <Vacio principal titulo="No encontramos a esta persona"><p>El perfil no existe o el link está mal escrito.</p><a href="/" class="btn btn-primary">Ir a mis torneos</a></Vacio>
+  {:else if !profile}
+    <Vacio principal titulo="No se pudo abrir el perfil"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={loadProfile}>Probar de nuevo</button></Vacio>
+  {:else}
+    <header class="mb-6 flex items-center gap-4">
+      <Avatar nombre={profile.displayName} foto={profile.photoURL} class="size-20 text-5xl" />
+      <div class="min-w-0">
+        <h1 class="text-3xl wrap-anywhere">{profile.displayName}</h1>
+        {#if profile.bio}<p class="mt-1 whitespace-pre-line text-tenue wrap-anywhere">{profile.bio}</p>{/if}
       </div>
+    </header>
 
-      <!-- ── Stats globales ─────────────────────────────────── -->
-      {#if tournaments.length > 0}
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-8">
-          <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
-            <p class="text-2xl font-black text-primary">{totalWins}</p>
-            <p class="text-xs text-base-content/50 mt-0.5">Victorias</p>
-          </div>
-          <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
-            <p class="text-2xl font-black text-error/80">{totalLosses}</p>
-            <p class="text-xs text-base-content/50 mt-0.5">Derrotas</p>
-          </div>
-          <div class="bg-base-200 border border-base-300 rounded-xl p-4 text-center">
-            {#if winrate !== null}
-              <p class="text-2xl font-black text-success">{winrate}%</p>
-            {:else}
-              <p class="text-2xl font-black text-base-content/30">—</p>
-            {/if}
-            <p class="text-xs text-base-content/50 mt-0.5">Winrate</p>
-          </div>
-        </div>
+    {#if !isOwnProfile}
+      <button class="btn btn-primary" onclick={agregar} disabled={agregando}>
+        {#if agregando}<span class="loading loading-spinner loading-sm"></span>{/if}Agregar a mis amigos
+      </button>
+    {:else}
+      {#if winrate !== null}
+        <p class="papeleta mb-6 p-4 text-lg">
+          Ganaste <strong class="titulo text-3xl">{totalWins}</strong> de <strong class="titulo text-3xl">{totalWins + totalLosses}</strong> partidas: el <strong class="titulo text-3xl">{winrate} %</strong>.
+        </p>
       {/if}
-
-      <!-- ── Historial de torneos ────────────────────────────── -->
-      {#if isOwnProfile}
-      <section>
-        <h2 class="text-lg font-bold text-primary mb-4">Historial de Torneos</h2>
-
-        {#if tournaments.length === 0}
-          <div class="flex flex-col items-center justify-center py-16 bg-base-200 rounded-xl border border-base-300 text-center">
-            <p class="text-4xl mb-3">🃏</p>
-            <p class="text-sm text-base-content/50">
-              Todavía no jugaste ningún torneo.
-            </p>
-          </div>
-        {:else}
-          <div class="space-y-3">
-            {#each tournaments as t (t.id)}
-              <div class="flex items-center gap-4 p-4 bg-base-200 border border-base-300 rounded-xl hover:border-primary/40 transition-colors">
-
-                <!-- Posición -->
-                <div class="shrink-0 text-center w-16">
-                  {#if t.status === 'completed' && t.position !== null}
-                    <div class="badge {positionBadge(t.position)} badge-lg font-black">
-                      #{t.position}
-                    </div>
-                    <p class="text-xs opacity-40 mt-1">de {t.totalPlayers}</p>
-                  {:else if t.status === 'playing'}
-                    <div class="badge badge-warning badge-sm">Live</div>
-                  {:else}
-                    <div class="badge badge-ghost badge-sm">—</div>
-                  {/if}
-                </div>
-
-                <!-- Info torneo -->
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <a
-                      href="/tournaments/{t.id}"
-                      class="font-bold text-sm hover:text-primary transition-colors truncate"
-                    >
-                      {t.name}
-                    </a>
-                    <span class="badge badge-ghost badge-xs">{t.format}</span>
-                    <span class="badge {statusBadge(t.status)} badge-xs">{statusLabel(t.status)}</span>
-                  </div>
-                  <div class="flex items-center gap-3 mt-1 text-xs text-base-content/50">
-                    <span class="text-success">{t.wins}V</span>
-                    <span class="text-error/70">{t.losses}D</span>
-                    <span class="text-primary font-medium">{t.totalScore} pts</span>
-                  </div>
-                </div>
-
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </section>
+      <h2 class="mb-2 text-xl text-tenue">Torneos que jugaste</h2>
+      {#if fallo && tournaments.length === 0}
+        <Vacio titulo="No se pudo leer el historial"><button class="btn btn-primary" onclick={loadProfile}>Probar de nuevo</button></Vacio>
+      {:else if tournaments.length === 0}
+        <Vacio titulo="Todavía no jugaste ninguno"><p>Cuando juegues, acá queda cómo te fue.</p></Vacio>
+      {:else}
+        <ul class="papeleta divide-y divide-base-300">
+          {#each tournaments as t (t.id)}
+            <li>
+              <a href="/tournaments/{t.id}" class="flex min-h-16 items-center justify-between gap-3 px-4 py-3 hover:bg-base-300">
+                <span class="min-w-0">
+                  <span class="titulo line-clamp-2 text-xl">{t.name}</span>
+                  <span class="flex flex-wrap gap-x-3 text-sm text-tenue">
+                    <span>{estado(t)}</span><span>{formato(t.format)}</span>
+                    {#if t.status !== 'registration'}<span>{plural(t.wins, 'ganada', 'ganadas')}, {plural(t.losses, 'perdida', 'perdidas')}</span>{/if}
+                  </span>
+                </span>
+                {#if t.position !== null}<span class="shrink-0 text-right"><span class="titulo text-3xl {t.position === 1 ? 'text-marca' : ''}">{puesto(t.position)}</span><span class="block text-sm text-tenue">de {t.totalPlayers}</span></span>{/if}
+              </a>
+            </li>
+          {/each}
+        </ul>
+        <p class="mt-3 text-sm text-tenue">{plural(tournaments.length, 'torneo', 'torneos')} en total.</p>
       {/if}
-
-    </div>
+    {/if}
   {/if}
 </div>
