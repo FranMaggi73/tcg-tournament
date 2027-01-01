@@ -22,7 +22,13 @@ export interface Participante {
     nombre: string
     abono: number
     listo: boolean
+    /** Cuántas cartas cargó. Lo mantienen las reglas; falta en las fichas viejas sin migrar. */
+    totalCartas?: number
+    /** Montos del último cobro que se le mandó. */
+    ultimoCobro?: MontosCobro
 }
+
+export type MontosCobro = Pick<ResumenParticipante, 'subtotalCartas' | 'costoEnvioPropio' | 'total' | 'abono' | 'restante'>
 
 export interface Carta {
   id: string

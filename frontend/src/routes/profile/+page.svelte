@@ -7,7 +7,8 @@
   import { pedidosApi } from '$lib/services/pedidos_api';
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
-  import { db } from '$lib/services/firebase';
+  import { auth, db } from '$lib/services/firebase';
+  import { fotoVisible } from '$lib/fotos';
   import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
   import { goto } from '$app/navigation';
   import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
@@ -38,6 +39,8 @@
 
   // Pedidos notifications state
   let pedidoNotifications = $state<NotificacionPedido[]>([]);
+  // La de la cuenta con la que se entra, no la que se haya guardado antes en el perfil.
+  let fotoDeGoogle = $derived(authStore.user ? fotoVisible(auth.currentUser?.providerData.find(p => p.providerId === 'google.com')?.photoURL) : null);
   let unsubPedidoNotifs: (() => void) | null = null;
 
   // Badges para tabs
@@ -279,7 +282,7 @@
           <div class="flex flex-col items-center pt-8 pb-6 px-6 border-b border-base-300">
             <div class="relative mb-4">
               <div class="w-24 h-24 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-base-200 overflow-hidden bg-base-300 flex items-center justify-center">
-                {#if profile.photoURL}
+                {#if fotoVisible(profile.photoURL)}
                   <img src={profile.photoURL} alt="Avatar" class="w-full h-full object-cover" />
                 {:else}
                   <span class="text-3xl font-bold text-primary">
@@ -328,9 +331,14 @@
                 id="avatar"
                 type="text"
                 bind:value={profile.photoURL}
-                placeholder="https://..."
+                placeholder="https://lh3.googleusercontent.com/..."
                 class="input input-sm input-bordered w-full"
               />
+              {#if fotoDeGoogle && fotoDeGoogle !== profile.photoURL}
+                <button class="btn btn-ghost btn-xs mt-1" onclick={() => { if (profile) profile.photoURL = fotoDeGoogle }}>
+                  Usar mi foto de Google
+                </button>
+              {/if}
             </div>
 
             <!-- Bio -->

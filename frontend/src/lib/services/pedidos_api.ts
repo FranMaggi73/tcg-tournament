@@ -6,6 +6,7 @@ import {
 	getDoc,
 	getDocs,
 	getDocsFromServer,
+	increment,
 	query,
 	serverTimestamp,
 	setDoc,
@@ -13,12 +14,13 @@ import {
 	updateDoc,
 	where,
 	writeBatch,
-	type DocumentReference
+	type DocumentReference,
+	type WriteBatch
 } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
 import { cartaValida, montoValido, resumir } from '$lib/pedidos/calculos';
 import { getUserProfile } from '$lib/services/user';
-import type { Carta, Participante, Pedido } from '$lib/types/pedidos';
+import type { Carta, MontosCobro, Participante, Pedido } from '$lib/types/pedidos';
 
 type DatosCarta = Pick<Carta, 'nombre' | 'imagen' | 'cardId' | 'cantidad' | 'precioUnitario'> & { rareza?: string };
 
@@ -38,6 +40,7 @@ export interface PedidoPublico {
 
 const pedidoRef = (id: string) => doc(db, 'pedidos', id);
 const participantesRef = (id: string) => collection(db, 'pedidos', id, 'participantes');
+const cobroRef = (id: string, uid: string) => doc(db, 'notificaciones_pedido', uid, 'items', `cobro_${id}`);
 const cartasRef = (id: string, uid: string) => collection(db, 'pedidos', id, 'participantes', uid, 'cartas');
 const codigoRef = (codigo: string) => doc(db, 'pedido_codes', codigo);
 
@@ -55,11 +58,25 @@ async function miNombre(): Promise<string> {
 }
 
 function participanteNuevo(uid: string, nombre: string, codigo: string) {
-	return { uid, nombre, abono: 0, listo: false, codigo };
+	return { uid, nombre, abono: 0, listo: false, codigo, totalCartas: 0 };
 }
 
 function datosDelCodigo(p: Pedido, estado: Pedido['estado'] = p.estado) {
 	return { pedidoId: p.id, organizadorId: p.organizadorId, nombre: p.nombre, vendedor: p.vendedor, estado };
+}
+
+function cartaCompleta(id: string, carta: DatosCarta): Carta {
+	if (!cartaValida(carta)) throw new AvisoError('La cantidad tiene que ser un número entero desde 1, y el precio no puede ser negativo.');
+	return {
+		id,
+		nombre: carta.nombre,
+		imagen: carta.imagen,
+		cardId: carta.cardId,
+		cantidad: carta.cantidad,
+		precioUnitario: carta.precioUnitario,
+		subtotal: carta.cantidad * carta.precioUnitario,
+		rareza: carta.rareza || 'Sin especificar'
+	};
 }
 
 async function leerMio(id: string): Promise<Pedido> {
@@ -98,13 +115,35 @@ async function cambiarEstado(id: string, desde: Pedido['estado'][], estado: Pedi
 	});
 }
 
+/** Agrega o borra una carta propia y actualiza la cuenta de su ficha en el mismo envío, como piden las reglas. */
+async function cambiarCarta(id: string, cartaId: string, cuanto: 1 | -1, cambio: (batch: WriteBatch) => void) {
+	const ficha = doc(participantesRef(id), usuarioActual().uid);
+	const batch = writeBatch(db);
+	cambio(batch);
+	batch.update(ficha, { totalCartas: increment(cuanto), ultimaCarta: cartaId });
+	try {
+		await batch.commit();
+	} catch (e) {
+		if (codigoDeError(e) !== 'permission-denied') throw e;
+		// Las fichas viejas sin migrar no llevan la cuenta, y no se puede empezar a contar por la mitad.
+		const datos = (await getDoc(ficha)).data();
+		if (!datos || 'totalCartas' in datos) throw e;
+		const simple = writeBatch(db);
+		cambio(simple);
+		await simple.commit();
+	}
+}
+
+const MONTOS: (keyof MontosCobro)[] = ['subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante'];
+
 /** Manda avisos de a grupos, uno por persona, pedido y tipo. Devuelve cuántos no salieron. */
-async function avisar(avisos: { uid: string; datos: ReturnType<typeof avisoBase> }[]): Promise<number> {
+async function avisar(avisos: { uid: string; datos: ReturnType<typeof avisoBase>; cobro?: MontosCobro }[]): Promise<number> {
 	let fallaron = 0;
 	for (const grupo of enGrupos(avisos, AVISOS_POR_ENVIO)) {
 		const batch = writeBatch(db);
-		for (const { uid, datos } of grupo) {
-			batch.set(doc(db, 'notificaciones_pedido', uid, 'items', `${datos.tipo}_${datos.pedidoId}`), datos);
+		for (const { uid, datos, cobro } of grupo) {
+			batch.set(doc(db, 'notificaciones_pedido', uid, 'items', `${datos.tipo}_${datos.pedidoId}`), { ...datos, ...cobro });
+			if (cobro) batch.update(doc(participantesRef(datos.pedidoId), uid), { ultimoCobro: { ...cobro, en: serverTimestamp() } });
 		}
 		await batch.commit().catch((e) => {
 			console.error('No se pudieron mandar avisos:', e);
@@ -200,27 +239,20 @@ export const pedidosApi = {
 			}
 		}),
 
-	agregarCarta: (id: string, carta: DatosCarta) => {
-		const ref = doc(cartasRef(id, usuarioActual().uid));
-		return pedidosApi.editarCarta(id, ref.id, carta);
-	},
+	agregarCarta: (id: string, carta: DatosCarta) =>
+		accion(async () => {
+			const ref = doc(cartasRef(id, usuarioActual().uid));
+			const datos = cartaCompleta(ref.id, carta);
+			await cambiarCarta(id, ref.id, 1, (batch) => batch.set(ref, datos));
+		}),
 
 	editarCarta: (id: string, cartaId: string, carta: DatosCarta) =>
 		accion(async () => {
-			if (!cartaValida(carta)) throw new AvisoError('La cantidad tiene que ser un número entero desde 1, y el precio no puede ser negativo.');
-			await setDoc(doc(cartasRef(id, usuarioActual().uid), cartaId), {
-				id: cartaId,
-				nombre: carta.nombre,
-				imagen: carta.imagen,
-				cardId: carta.cardId,
-				cantidad: carta.cantidad,
-				precioUnitario: carta.precioUnitario,
-				subtotal: carta.cantidad * carta.precioUnitario,
-				rareza: carta.rareza || 'Sin especificar'
-			});
+			await setDoc(doc(cartasRef(id, usuarioActual().uid), cartaId), cartaCompleta(cartaId, carta));
 		}),
 
-	eliminarCarta: (id: string, cartaId: string) => accion(() => deleteDoc(doc(cartasRef(id, usuarioActual().uid), cartaId))),
+	eliminarCarta: (id: string, cartaId: string) =>
+		accion(() => cambiarCarta(id, cartaId, -1, (batch) => batch.delete(doc(cartasRef(id, usuarioActual().uid), cartaId)))),
 
 	/**
 	 * Cierra el pedido. Primero lo congela para que nadie cambie cartas a mitad de la cuenta; si algo falla, lo descongela
@@ -241,7 +273,8 @@ export const pedidosApi = {
 					}
 				}
 				// Quien no cargó cartas sale del pedido, salvo que tenga un abono: no se pierde el registro del pago.
-				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && !q.abono && q.uid !== p.organizadorId);
+				// Las reglas lo comprueban con `totalCartas`; una ficha vieja sin esa cuenta se queda, y no paga nada.
+				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && !q.abono && q.totalCartas === 0 && q.uid !== p.organizadorId);
 				const quedan = participantes.filter((q) => !sinCartas.includes(q));
 				if (!quedan.some((q) => cartas[q.uid].length > 0)) throw new AvisoError('Ningún participante tiene cartas cargadas.');
 				const conAbono = quedan.filter((q) => cartas[q.uid].length === 0 && q.abono > 0 && q.uid !== p.organizadorId);
@@ -256,11 +289,22 @@ export const pedidosApi = {
 				// Si ya se había cerrado antes, también se le avisa a quien quedó en cero: reemplaza el cobro viejo.
 				const cobros = resumir({ estado: 'cerrado', costoEnvio }, quedan, cartas)
 					.filter((r) => r.uid !== p.organizadorId && (r.restante > 0 || !!p.cerradoEn))
+					// Si los montos no cambiaron desde el último cobro, ya los sabe: no se repite aunque lo haya borrado.
+					.filter((r) => {
+						const ultimo = quedan.find((q) => q.uid === r.uid)?.ultimoCobro;
+						return !ultimo || MONTOS.some((m) => ultimo[m] !== r[m]);
+					})
 					.map(({ uid, subtotalCartas, costoEnvioPropio, total, abono, restante }) => ({
 						uid,
-						datos: { ...avisoBase(p, 'cobro'), subtotalCartas, costoEnvioPropio, total, abono, restante }
+						datos: avisoBase(p, 'cobro'),
+						cobro: { subtotalCartas, costoEnvioPropio, total, abono, restante }
 					}));
-				return { avisosFallidos: await avisar(cobros) };
+				const avisosFallidos = await avisar(cobros);
+				// A quien salió en este cierre se le retira el cobro del cierre anterior: ya no debe nada.
+				for (const grupo of enGrupos(sinCartas.filter((q) => q.ultimoCobro), AVISOS_POR_ENVIO)) {
+					await borrarTodo(grupo.map((q) => cobroRef(id, q.uid))).catch((e) => console.error('No se pudieron retirar cobros viejos:', e));
+				}
+				return { avisosFallidos };
 			} catch (e) {
 				// Si el cierre llegó a guardarse, esto se rechaza y no cambia nada.
 				await updateDoc(pedidoRef(id), { congelado: false }).catch(() => {});
@@ -301,7 +345,8 @@ export const pedidosApi = {
 			if (!p.borrando) await updateDoc(pedidoRef(id), { congelado: true, borrando: true });
 			const { participantes, cartas } = await leerParticipantesYCartas(id);
 			for (const q of participantes) {
-				await borrarTodo([doc(participantesRef(id), q.uid), ...cartas[q.uid].map((c) => doc(cartasRef(id, q.uid), c.id))]);
+				const cobro = q.ultimoCobro ? [cobroRef(id, q.uid)] : [];
+				await borrarTodo([doc(participantesRef(id), q.uid), ...cobro, ...cartas[q.uid].map((c) => doc(cartasRef(id, q.uid), c.id))]);
 			}
 			await borrarTodo([codigoRef(p.inviteCode)]).catch(() => {});
 			await deleteDoc(pedidoRef(id));
@@ -312,9 +357,14 @@ export const pedidosApi = {
 			const { uid } = usuarioActual();
 			const abono = (await getDoc(doc(participantesRef(id), uid))).data()?.abono ?? 0;
 			if (abono > 0) throw new AvisoError('Tenés un abono cargado. Arreglalo con el organizador: cuando lo deje en 0 vas a poder salir.');
-			const cartas = await getDocsFromServer(cartasRef(id, uid));
-			// Las cartas van primero en la lista: si hubiera más de un envío, la ficha se borra al final.
-			await borrarTodo([...cartas.docs.map((d) => d.ref), doc(participantesRef(id), uid)]);
+			// También se van los cobros de un cierre anterior: al salir ya no se debe nada.
+			const [cartas, avisos] = await Promise.all([
+				getDocsFromServer(cartasRef(id, uid)),
+				getDocsFromServer(query(collection(db, 'notificaciones_pedido', uid, 'items'), where('pedidoId', '==', id)))
+			]);
+			const cobros = avisos.docs.filter((d) => d.data().tipo === 'cobro');
+			// La ficha va en el primer envío: las reglas dejan borrar varias cartas juntas solo si se va con ellas.
+			await borrarTodo([doc(participantesRef(id), uid), ...[...cobros, ...cartas.docs].map((d) => d.ref)]);
 		}),
 
 	actualizarAbono: (id: string, uid: string, abono: number) =>

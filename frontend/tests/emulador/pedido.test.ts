@@ -137,6 +137,59 @@ describe('recorrido completo de un pedido', () => {
 		expect(await avisos('u35')).toEqual([]);
 	}, 60_000);
 
+	it('un cobro borrado no vuelve si el monto es el mismo, y sí si cambia', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Cobros', 'X');
+		como('ana');
+		await pedidosApi.unirseAPedido(id, inviteCode);
+		await pedidosApi.agregarCarta(id, carta(1, 10));
+		const cobros = async () => (await avisos('ana')).filter((a) => a.pedidoId === id);
+		como('org');
+		await pedidosApi.cerrarPedido(id, 5);
+		expect(await cobros()).toMatchObject([{ total: 15 }]);
+		await deleteDoc(doc(base('ana'), 'notificaciones_pedido/ana/items', `cobro_${id}`));
+		await pedidosApi.reabrirPedido(id);
+		expect(await pedidosApi.cerrarPedido(id, 5)).toEqual({ avisosFallidos: 0 });
+		expect(await cobros()).toEqual([]);
+		await pedidosApi.reabrirPedido(id);
+		expect(await pedidosApi.cerrarPedido(id, 8)).toEqual({ avisosFallidos: 0 });
+		expect(await cobros()).toMatchObject([{ total: 18, restante: 18 }]);
+	});
+
+	it('quien deja el pedido después de reabrirlo no sigue viendo el cobro viejo', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Salidas', 'X');
+		await pedidosApi.agregarCarta(id, carta(1, 10));
+		for (const uid of ['ana', 'leo', 'mia']) {
+			como(uid);
+			await pedidosApi.unirseAPedido(id, inviteCode);
+			for (let i = 0; i < 3; i++) await pedidosApi.agregarCarta(id, carta(1, 10));
+		}
+		const cobros = async (uid: string) => (await avisos(uid)).filter((a) => a.pedidoId === id && a.tipo === 'cobro');
+		como('org');
+		await pedidosApi.cerrarPedido(id, 40);
+		for (const uid of ['ana', 'leo', 'mia']) expect(await cobros(uid)).toMatchObject([{ restante: 40 }]);
+		await pedidosApi.reabrirPedido(id);
+
+		// Ana sale por su cuenta. También se va un cobro de los de antes, con id al azar.
+		await sinReglas((db) => setDoc(doc(db, 'notificaciones_pedido/ana/items/azar'), { pedidoId: id, tipo: 'cobro', restante: 40, leida: false }));
+		como('ana');
+		await pedidosApi.salirDePedido(id);
+		expect(await cobros('ana')).toEqual([]);
+		// Leo borra sus cartas y sale al cerrar.
+		como('leo');
+		for (const c of (await getDocs(collection(base('leo'), 'pedidos', id, 'participantes/leo/cartas'))).docs) await pedidosApi.eliminarCarta(id, c.id);
+		como('org');
+		expect(await pedidosApi.cerrarPedido(id, 40)).toEqual({ avisosFallidos: 0 });
+		expect((await getDocs(collection(base('org'), 'pedidos', id, 'participantes'))).docs.map((d) => d.id).sort()).toEqual(['mia', 'org']);
+		expect(await cobros('leo')).toEqual([]);
+		expect(await cobros('mia')).toMatchObject([{ restante: 50 }]);
+		// Y a Mia, si el pedido se reabre y se borra.
+		await pedidosApi.reabrirPedido(id);
+		await pedidosApi.eliminarPedido(id);
+		expect(await cobros('mia')).toEqual([]);
+	});
+
 	it('si alguien sin cartas tiene un abono, cerrar pide confirmación y no lo saca', async () => {
 		como('org');
 		const { id, inviteCode } = await pedidosApi.crearPedido('Con abono', 'X');
@@ -230,6 +283,11 @@ describe('recorrido completo de un pedido', () => {
 		como('org');
 		await pedidosApi.asegurarCodigo(await leer('viejo'));
 		await pedidosApi.actualizarListo('viejo', true);
+		// La ficha vieja no lleva la cuenta de cartas: se puede agregar, borrar y cerrar igual.
+		for (let i = 0; i < 2; i++) await pedidosApi.agregarCarta('viejo', carta(1, 1));
+		const [una] = (await getDocs(collection(base('org'), 'pedidos/viejo/participantes/org/cartas'))).docs;
+		await pedidosApi.eliminarCarta('viejo', una.id);
+		expect((await getDocs(collection(base('org'), 'pedidos/viejo/participantes/org/cartas'))).size).toBe(1);
 		como('leo');
 		await pedidosApi.unirseAPedido((await pedidosApi.obtenerPorInviteCode('c1b2c3d4')).pedidoId, 'c1b2c3d4');
 		expect((await pedidosApi.listarPedidos()).map((p) => p.id)).toEqual(['viejo']);

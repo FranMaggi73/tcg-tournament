@@ -51,7 +51,7 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
    npm run migrar -- --proyecto tcg-tournament-51eba
    ```
    No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. Si avisa que un pedido «no tiene un código válido», ese link deja de funcionar: conviene revisarlo antes de seguir. Si avisa que un torneo «tiene rondas repetidas» y está **en curso**, es posible que no deje avanzar (pide resultados que no se ven): no es un problema para migrar, pero después de publicar conviene finalizarlo en lugar de seguirlo.
-6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Se puede repetir sin problema.
+6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Si un dato está mal, el error dice en qué documento y campo, sin mostrar emails: se corrige en la consola y se vuelve a correr. Se puede repetir sin problema.
    Lo que quedó de torneos y pedidos ya eliminados se conserva sin emails; con `--aplicar --borrar-huerfanos` se borra.
 7. **Publicar las reglas, nunca antes de migrar** (sin la migración, alguien podría ocupar el código de un pedido viejo), y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados:
    `npx firebase deploy --project tcg-tournament-51eba --only firestore:rules`
@@ -74,7 +74,8 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
 - Guarda el UID en cada jugador para que «Mis torneos» funcione sin el email. En los torneos en inscripción, también une a quien se anotó dos veces.
 - Pasa los códigos de torneos a una colección privada y crea la ficha pública de cada link de pedido.
 - Rehace la tabla de cada torneo desde las partidas. **Algunos puntajes viejos pueden cambiar**, porque se sumaban dos veces o quedaban en cero, y porque los **empates viejos pasan a ser doble derrota**: cada uno pierde el punto que tenía.
-- Completa los perfiles sin nombre y vacía las fotos que no son un link `https`.
+- Completa los perfiles sin nombre y vacía las fotos que no son un link `https`. Las fotos de otros sitios quedan guardadas pero no se muestran: se ve la inicial, y cada uno puede poner la de su cuenta de Google desde su perfil.
+- Anota cuántas cartas cargó cada participante. Con eso las reglas impiden que el organizador saque a alguien con cartas. A quien no tenga esa cuenta no se lo puede sacar al cerrar: queda en el pedido y no paga nada.
 
 La app tolera datos sin migrar, pero hasta migrar los emails viejos siguen visibles para cualquiera que entre a la app.
 
@@ -88,4 +89,6 @@ El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. E
 | 5 rondas: partidas, resultados y tabla | ~11.000 | ~400 |
 | Total | **~15.000** | **~500** |
 
-Cada vez que alguien recarga la página suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.
+En los pedidos, agregar o borrar una carta son 2 escrituras, más una lectura por cada persona que tenga el pedido abierto: lleva la cuenta de cartas. Un pedido de 10 personas con 10 cartas cada una son unas 200 escrituras.
+
+Cada vez que alguien recarga la página de un torneo suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.

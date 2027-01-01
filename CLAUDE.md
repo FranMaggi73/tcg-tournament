@@ -31,21 +31,21 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - `tournament_codes/{code}`: `tournamentId, createdBy`. Se abre solo sabiendo el código.
 
 ### Personas
-- `users/{uid}`: `uid, displayName, photoURL, bio, updatedAt`. Sin email.
+- `users/{uid}`: `uid, displayName, photoURL, bio, updatedAt`. Sin email. La foto solo puede ser de una cuenta de Google (`lib/fotos.ts`); una vieja de otro sitio no se muestra, y se ve la inicial.
 - `friendships/{uidMenor_uidMayor}`: `id, user1Id, user2Id, status, createdAt, expiresAt`. Las viejas tienen otro id y siguen valiendo.
 - `notifications/{tournamentId_recipientId}`: invitaciones a torneos. Vencen a los 7 días.
 
 ### Pedidos
 - `pedidos/{id}`: `id, nombre, vendedor, organizadorId, estado, costoEnvio, tracking, courier, inviteCode, creadoEn` `cerradoEn` (último cierre), `congelado` mientras se cierra y `borrando` mientras se borra. Solo lo ven quienes participan.
-- `pedidos/{id}/participantes/{uid}`: `uid, nombre, abono, listo, codigo`. Sin email.
+- `pedidos/{id}/participantes/{uid}`: `uid, nombre, abono, listo, codigo, totalCartas, ultimaCarta, ultimoCobro`. Sin email. `totalCartas` cambia en el mismo envío que agrega o borra la carta nombrada en `ultimaCarta`, y las reglas lo comprueban de los dos lados. `ultimoCobro` son los montos del último cobro mandado y cuándo: impide repetirlo aunque la persona borre el aviso.
 - `pedidos/{id}/participantes/{uid}/cartas/{cartaId}`: `id, nombre, imagen, cardId, cantidad, precioUnitario, subtotal, rareza`.
 - `pedido_codes/{code}`: lo que muestra el link antes de entrar. Se abre de a uno y sin sesión.
-- `notificaciones_pedido/{uid}/items/{id}`: `tipo` es `invitacion_pedido`, `cobro` o `llegada`. El id es fijo por pedido y tipo (`inv_`, `cobro_` o `llegada_` más el id del pedido): volver a cerrar reemplaza el cobro.
+- `notificaciones_pedido/{uid}/items/{id}`: `tipo` es `invitacion_pedido`, `cobro` o `llegada`. El id es fijo por pedido y tipo (`inv_`, `cobro_` o `llegada_` más el id del pedido): volver a cerrar reemplaza el cobro si cambió algún monto, y si no cambió no avisa. Al dejar el pedido, el cobro se borra.
 
 ## Quién puede qué
 - **Juez** (`createdBy`): todo lo del torneo. Agrega jugadores solo en la inscripción.
 - **Jugador**: se anota una vez, con el código y sin puntos. Después solo mira.
-- **Organizador** (`organizadorId`): cambia el estado del pedido y carga abonos. No toca cartas ajenas. Saca gente solo al cerrar (quien no cargó cartas ni tiene abono) o al borrar el pedido.
+- **Organizador** (`organizadorId`): cambia el estado del pedido y carga abonos. No toca cartas ajenas. Saca gente solo al cerrar (quien no tiene cartas ni abono; lo comprueban las reglas) o al borrar el pedido.
 - **Participante**: sus cartas y su `listo`, solo con el pedido abierto. Sale solo si no tiene un abono cargado.
 - El historial de torneos lo ve solo su dueño.
 - Una amistad la acepta solo quien la recibe, y un rechazo solo lo borra quien rechazó. Las invitaciones van solo a amigos y a nombre propio.

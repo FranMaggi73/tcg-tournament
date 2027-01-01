@@ -37,6 +37,7 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 		await poner('users/mia', { uid: 'mia', photoURL: 'https://x/y.jpg' });
 		await poner('pedidos/borrado/participantes/leo', { uid: 'leo', nombre: 'Leo', email: email('leo') });
 		await poner('pedidos/p', { id: 'p', nombre: 'P', vendedor: 'V', organizadorId: 'org', estado: 'cerrado', inviteCode: 'c1b2c3d4' });
+		for (const id of ['c1', 'c2']) await poner(`pedidos/p/participantes/ana/cartas/${id}`, { id });
 		await poner('pedidos/p/participantes/ana', { uid: 'ana', nombre: 'ana@example.com', email: '', fcmToken: null, abono: 10, listo: true });
 	});
 	const { initializeApp } = await import('firebase-admin/app' as string);
@@ -73,7 +74,7 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 	expect(despues['tournaments/fin/players/uuid-4']).toMatchObject({ totalScore: 0, wins: 0, losses: 2, lostRoundsSquared: 5, rank: 2 });
 	for (const campo of ['draws', 'omw', 'gw', 'ogw']) expect(despues['tournaments/fin/players/uuid-3']).not.toHaveProperty(campo);
 	expect(despues['pedido_codes/c1b2c3d4']).toMatchObject({ pedidoId: 'p', estado: 'cerrado' });
-	expect(despues['pedidos/p/participantes/ana']).toEqual({ uid: 'ana', nombre: 'ana', abono: 10, listo: true });
+	expect(despues['pedidos/p/participantes/ana']).toEqual({ uid: 'ana', nombre: 'ana', abono: 10, listo: true, totalCartas: 2 });
 
 	await correr({ aplicar: true, borrarHuerfanos: true });
 	const final = await foto();
@@ -83,4 +84,27 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 	expect(JSON.stringify(publicos)).not.toContain('@example.com');
 	expect(await correr({ aplicar: true })).toEqual({});
 	expect((await sinReglas(async (d) => getDoc(doc(collection(d, 'tournaments'), 'ins')))).exists()).toBe(true);
+});
+
+it('si un dato no sirve, el error dice en qué documento y campo, sin emails, al simular y al aplicar', async () => {
+	const { getApps } = await import('firebase-admin/app' as string);
+	const { getFirestore } = await import('firebase-admin/firestore' as string);
+	const db = getFirestore(getApps()[0]);
+	const auth = { listUsers: async () => ({ users: [] }) };
+	const falla = (opciones = {}) => migrar({ db, auth, log: () => {}, ...opciones }).then(() => '', (e: Error) => `${e.message} ${e.cause ?? ''}`);
+	expect(await falla()).toBe('');
+
+	await sinReglas((d) => setDoc(doc(d, 'pedidos/malo'), { id: 'malo', nombre: email('ana'), organizadorId: 'org', estado: 'abierto', inviteCode: 'malo2345' }));
+	for (const aplicar of [false, true]) {
+		const mensaje = await falla({ aplicar });
+		expect(mensaje).toContain('pedidos/malo');
+		expect(mensaje).toContain('«vendedor»');
+		expect(mensaje).not.toContain('@');
+	}
+	await sinReglas((d) => setDoc(doc(d, 'pedidos/malo'), { vendedor: 'V' }, { merge: true }));
+	expect(await falla({ aplicar: true })).toBe('');
+
+	// Un error que no viene de un campo también dice el documento, y tapa los emails de su texto.
+	const rota = { collection: (n: string) => (n === 'users' ? { get: async () => ({ docs: [{ ref: { path: 'users/raro' }, data: () => { throw new Error(`dato raro de ${email('ana')}`); } }] }) } : db.collection(n)) };
+	expect(await migrar({ db: rota, auth, log: () => {} }).catch((e: Error) => e.message)).toBe('En el documento users/raro: dato raro de [email]');
 });

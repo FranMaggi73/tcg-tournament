@@ -32,6 +32,7 @@ src/
 │   │       └── StandingsTable.svelte        # Tabla de standings con export CSV
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
+│   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
 │   ├── pedidos/calculos.ts   # Totales y validación de cartas, funciones puras
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual

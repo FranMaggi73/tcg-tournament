@@ -15,6 +15,15 @@ import { calculateTotalRounds, computeStandings, outcomeOf } from '../frontend/s
 
 const CODIGO = /^[a-z0-9]{8}$/;
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+const sinEmails = (texto) => String(texto).replace(new RegExp(EMAIL, 'g'), '[email]');
+class ErrorDeMigracion extends Error {}
+/** El error de un documento, con su ruta y el campo si se sabe. Nunca muestra emails ni arrastra el error original. */
+function errorEn(ruta, e) {
+	const mensaje = String(e?.message ?? e);
+	const campo = mensaje.match(/found in field ["`']?([^"`')]+)/)?.[1];
+	return new ErrorDeMigracion(sinEmails(campo ? `En el documento ${ruta}, el campo «${campo}» falta o tiene un valor que no se puede guardar.` : `En el documento ${ruta}: ${mensaje}`));
+}
+
 /** Un nombre que se puede mostrar: si tenía un email queda solo lo de antes de la arroba. Nunca queda vacío. */
 const nombreLimpio = (nombre, otro) => {
 	const texto = typeof nombre === 'string' && nombre.trim() ? nombre : (otro ?? '');
@@ -50,8 +59,17 @@ export async function emailsPublicos(db) {
 	].map((d) => d.ref.path);
 }
 
-export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = false, log = console.log }) {
+export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = false, log: mostrar = console.log }) {
+	const log = (texto) => mostrar(sinEmails(texto));
 	const cuenta = {};
+	/** Hace algo con un documento. Si falla por un dato raro, el error dice cuál era. */
+	const en = async (ruta, hacer) => {
+		try {
+			return await hacer();
+		} catch (e) {
+			throw e instanceof ErrorDeMigracion ? e : errorEn(ruta, e);
+		}
+	};
 	const sumar = (que) => (cuenta[que] = (cuenta[que] ?? 0) + 1);
 	/** Junta cambios y los guarda de a grupos. Simulando, solo los cuenta. */
 	async function guardar(cambios) {
@@ -60,13 +78,18 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 		cambios = [...cambios.filter((c) => c.tipo !== 'borrar'), ...cambios.filter((c) => c.tipo === 'borrar')];
 		for (let i = 0; i < cambios.length; i += 400) {
 			const batch = db.batch();
-			for (const c of cambios.slice(i, i + 400)) {
-				if (c.tipo === 'borrar') batch.delete(c.ref);
-				else if (c.tipo === 'crear') batch.set(c.ref, c.datos);
-				else batch.update(c.ref, c.datos);
+			const grupo = cambios.slice(i, i + 400);
+			for (const c of grupo) {
+				try {
+					if (c.tipo === 'borrar') batch.delete(c.ref);
+					else if (c.tipo === 'crear') batch.set(c.ref, c.datos);
+					else batch.update(c.ref, c.datos);
+				} catch (e) {
+					throw errorEn(c.origen ?? c.ref.path, e);
+				}
 			}
 			// El envío se arma también al simular: así un dato que Firestore no acepta se ve antes de escribir nada.
-			if (aplicar) await batch.commit();
+			if (aplicar) await batch.commit().catch((e) => { throw errorEn(grupo.length === 1 ? grupo[0].ref.path : `${grupo[0].ref.path} o alguno de los ${grupo.length - 1} siguientes`, e); });
 		}
 	}
 
@@ -83,7 +106,7 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 
 	// Perfiles: el email quedaba a la vista de cualquiera con sesión. De paso se completa lo que las reglas piden.
 	const perfiles = [];
-	for (const d of (await db.collection('users').get()).docs) {
+	for (const d of (await db.collection('users').get()).docs) await en(d.ref.path, () => {
 		const u = d.data();
 		const datos = {};
 		if ('email' in u) datos.email = FieldValue.delete();
@@ -91,18 +114,18 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 		if (nombre !== u.displayName) datos.displayName = nombre;
 		if (u.photoURL && !(typeof u.photoURL === 'string' && u.photoURL.length <= 2000 && u.photoURL.startsWith('https://'))) datos.photoURL = null;
 		if (Object.keys(datos).length > 0) perfiles.push({ tipo: 'editar', ref: d.ref, datos, que: 'perfiles: sacar el email y arreglar nombre o foto' });
-	}
+	});
 	await guardar(perfiles);
 
 	// `listDocuments` también devuelve los torneos borrados que dejaron jugadores o rondas colgando.
 	const torneos = await db.collection('tournaments').listDocuments();
-	for (const ref of torneos) {
+	for (const ref of torneos) await en(ref.path, async () => {
 		const snap = await ref.get();
 		if (!snap.exists) {
 			sumar(borrarHuerfanos ? 'torneos ya eliminados: borrar restos' : 'torneos ya eliminados con restos (se borran con --borrar-huerfanos)');
 			if (!borrarHuerfanos) await limpiarRestos(ref.collection('players'), 'name');
 			else if (aplicar) await db.recursiveDelete(ref);
-			continue;
+			return;
 		}
 		const t = snap.data();
 		const cambios = [];
@@ -115,19 +138,19 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 			delTorneo.inviteCode = FieldValue.delete();
 			if (!codigo && CODIGO.test(t.inviteCode)) {
 				codigo = t.inviteCode;
-				cambios.push({ tipo: 'crear', ref: db.doc(`tournament_codes/${codigo}`), datos: { tournamentId: ref.id, createdBy: t.createdBy }, que: 'torneos: pasar el código a un lugar privado' });
+				cambios.push({ tipo: 'crear', origen: ref.path, ref: db.doc(`tournament_codes/${codigo}`), datos: { tournamentId: ref.id, createdBy: t.createdBy }, que: 'torneos: pasar el código a un lugar privado' });
 			}
 		}
 
 		const jugadores = (await ref.collection('players').get()).docs.map((d) => ({ ref: d.ref, id: d.id, datos: d.data() }));
 		const ocupados = new Set(jugadores.map((j) => j.id));
 		const vigentes = [];
-		for (const j of jugadores) {
+		for (const j of jugadores) await en(j.ref.path, () => {
 			// Los desempates viejos ya no se usan: la tabla nueva se calcula más abajo.
 			const { email, draws, omw, gw, ogw, ...resto } = j.datos;
 			if (email === undefined && 'uid' in resto && !('draws' in j.datos) && nombreLimpio(resto.name) === resto.name) {
 				vigentes.push(j);
-				continue;
+				return;
 			}
 			const limpio = typeof email === 'string' ? email.trim().toLowerCase() : '';
 			const uid = resto.uid || uids.get(limpio) || '';
@@ -138,7 +161,7 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 				cambios.push({ tipo: 'borrar', ref: j.ref, que: 'jugadores: cambiar id por UID (torneos en inscripción)' });
 				if (ocupados.has(uid)) {
 					sumar('aviso: inscripciones repetidas que se unen en una');
-					continue;
+					return;
 				}
 				ocupados.add(uid);
 				id = uid;
@@ -154,7 +177,7 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 					que: 'jugadores: guardar el email donde solo lo ve el juez'
 				});
 			}
-		}
+		});
 
 		const rondas = await Promise.all((await ref.collection('rounds').get()).docs.map(async (d) => ({
 			ref: d.ref, id: d.id, datos: d.data(),
@@ -192,41 +215,43 @@ export async function migrar({ db, auth, aplicar = false, borrarHuerfanos = fals
 		}
 		if (Object.keys(delTorneo).length > 0) cambios.push({ tipo: 'editar', ref, datos: delTorneo, que: 'torneos: actualizar' });
 		await guardar(cambios);
-	}
+	});
 
-	for (const ref of await db.collection('pedidos').listDocuments()) {
+	for (const ref of await db.collection('pedidos').listDocuments()) await en(ref.path, async () => {
 		const p = await ref.get();
 		if (!p.exists) {
 			sumar(borrarHuerfanos ? 'pedidos ya eliminados: borrar restos' : 'pedidos ya eliminados con restos (se borran con --borrar-huerfanos)');
 			if (!borrarHuerfanos) await limpiarRestos(ref.collection('participantes'), 'nombre');
 			else if (aplicar) await db.recursiveDelete(ref);
-			continue;
+			return;
 		}
 		const d = p.data();
 		const cambios = [];
 		if (!CODIGO.test(d.inviteCode ?? '')) log(`  aviso: el pedido «${d.nombre}» (${p.id}) no tiene un código válido.`);
 		else if (!(await db.doc(`pedido_codes/${d.inviteCode}`).get()).exists) {
 			cambios.push({
-				tipo: 'crear', ref: db.doc(`pedido_codes/${d.inviteCode}`),
+				tipo: 'crear', origen: p.ref.path, ref: db.doc(`pedido_codes/${d.inviteCode}`),
 				datos: { pedidoId: p.id, organizadorId: d.organizadorId, nombre: d.nombre, vendedor: d.vendedor, estado: d.estado },
 				que: 'pedidos: crear la ficha del link'
 			});
 		}
-		for (const q of (await p.ref.collection('participantes').get()).docs) {
-			const { email, fcmToken, nombre } = q.data();
-			if (email === undefined && fcmToken === undefined && nombreLimpio(nombre) === nombre) continue;
+		for (const q of (await p.ref.collection('participantes').get()).docs) await en(q.ref.path, async () => {
+			const { email, fcmToken, nombre, totalCartas } = q.data();
+			if (email === undefined && fcmToken === undefined && nombreLimpio(nombre) === nombre && totalCartas !== undefined) return;
+			// Con esta cuenta, las reglas saben a quién puede sacar el organizador al cerrar.
+			const cartas = totalCartas ?? (await q.ref.collection('cartas').count().get()).data().count;
 			cambios.push({
 				tipo: 'editar', ref: q.ref,
-				datos: { email: FieldValue.delete(), fcmToken: FieldValue.delete(), nombre: nombreLimpio(nombre) },
-				que: 'pedidos: sacar emails de participantes'
+				datos: { email: FieldValue.delete(), fcmToken: FieldValue.delete(), nombre: nombreLimpio(nombre), totalCartas: cartas },
+				que: 'pedidos: sacar emails y contar las cartas de cada participante'
 			});
-		}
+		});
 		await guardar(cambios);
-	}
+	});
 	return cuenta;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+async function principal() {
 	const args = process.argv.slice(2);
 	const proyecto = args[args.indexOf('--proyecto') + 1];
 	const conocidos = ['--proyecto', '--aplicar', '--borrar-huerfanos', proyecto];
@@ -251,4 +276,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 		console.error(`\nERROR: todavía hay ${quedan.length} documentos con un email a la vista:\n  ${quedan.join('\n  ')}\nNo sigas con la publicación.`);
 		process.exitCode = 1;
 	} else console.log('\nNo quedan emails a la vista de otras personas.');
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+	await principal().catch((e) => {
+		console.error(`\nERROR: ${sinEmails(e?.message ?? e)}\nLa migración se cortó. Corregí ese dato en la consola de Firebase y volvé a correrla: lo que ya se guardó no se repite.`);
+		process.exitCode = 1;
+	});
 }

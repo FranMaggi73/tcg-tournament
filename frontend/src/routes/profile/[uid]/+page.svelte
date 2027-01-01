@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { page } from '$app/stores'
   import { db } from '$lib/services/firebase'
+  import { fotoVisible } from '$lib/fotos'
   import { doc, getDoc, collectionGroup, query, where, getDocs } from 'firebase/firestore'
   import { getPlayers } from '$lib/services/tournament'
   import { compareStandings } from '$lib/torneo/suizo'
@@ -49,7 +50,8 @@
         notFound = true
         return
       }
-      profile = { ...userDoc.data(), uid } as UserProfile
+      const datos = userDoc.data()
+      profile = { ...datos, uid, photoURL: fotoVisible(datos.photoURL) } as UserProfile
       // El historial es privado: cada persona ve solo el suyo.
       if (isOwnProfile) await loadTournaments()
     } catch {

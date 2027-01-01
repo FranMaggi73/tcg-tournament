@@ -25,10 +25,10 @@ service cloud.firestore {
 
     // ── Perfiles ────────────────────────────────────────────────────────────
     function nombreValido(d) { return texto(d.displayName, 1, 100); }
-    // Solo https: una foto no puede ser texto cualquiera. Igual la aloja quien la elige, y puede ver quién la abre.
+    // Solo de donde Google guarda las fotos de sus cuentas: en otro sitio, su dueño podría ver quién abre el perfil.
     function fotoValida(d) {
       return d.get('photoURL', null) == null || d.photoURL == '' ||
-        (texto(d.photoURL, 1, 2000) && d.photoURL.matches('^https://.*'));
+        (texto(d.photoURL, 1, 2000) && d.photoURL.matches('^https://lh[3-6][.]googleusercontent[.]com/.*'));
     }
     function bioValida(d) { return d.get('bio', null) == null || texto(d.bio, 0, 1000); }
     match /users/{uid} {
@@ -307,19 +307,37 @@ service cloud.firestore {
       allow delete: if soy(resource.data.organizadorId) && borrandoPedido(resource.data);
 
       match /participantes/{uid} {
+        function cartaPath(id) { return /databases/$(database)/documents/pedidos/$(pedidoId)/participantes/$(uid)/cartas/$(id); }
+        // `totalCartas` sube o baja de a uno, y solo si este mismo envío agrega o borra la carta que nombra `ultimaCarta`.
+        // Las cartas piden lo mismo del otro lado (`contada`), así que la cuenta siempre es la verdadera.
+        function cuentaCarta() {
+          let id = nuevo().ultimaCarta;
+          return cambiados().hasOnly(['totalCartas', 'ultimaCarta']) && texto(id, 1, 128) &&
+            ((nuevo().totalCartas == resource.data.totalCartas + 1 && !exists(cartaPath(id)) && existsAfter(cartaPath(id))) ||
+             (nuevo().totalCartas == resource.data.totalCartas - 1 && exists(cartaPath(id)) && !existsAfter(cartaPath(id))));
+        }
+        // El último cobro queda anotado acá, donde quien lo recibe no lo borra: uno por cada cierre, y nunca dos iguales seguidos.
+        function anotaCobro(p) {
+          let antes = resource.data.get('ultimoCobro', {});
+          let c = nuevo().ultimoCobro;
+          return cambiados().hasOnly(['ultimoCobro']) && p.estado == 'cerrado' &&
+            c.keys().hasOnly(['en', 'subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante']) && c.en == request.time &&
+            monto(c.subtotalCartas) && monto(c.costoEnvioPropio) && monto(c.total) && monto(c.abono) && monto(c.restante) &&
+            (antes.size() == 0 || antes.en < p.cerradoEn) && !c.diff(antes).affectedKeys().hasOnly(['en']);
+        }
         allow read: if participo(pedidoId) || organizo(pedidoId);
         // Hay que mandar el código del pedido. Queda guardado, pero solo lo ven quienes ya participan.
-        allow create: if soy(uid) && nuevo().keys().hasOnly(['uid', 'nombre', 'abono', 'listo', 'codigo']) &&
-          nuevo().uid == uid && texto(nuevo().nombre, 1, 100) && nuevo().abono == 0 && nuevo().listo == false &&
+        allow create: if soy(uid) && nuevo().keys().hasOnly(['uid', 'nombre', 'abono', 'listo', 'codigo', 'totalCartas']) &&
+          nuevo().uid == uid && texto(nuevo().nombre, 1, 100) && nuevo().abono == 0 && nuevo().listo == false && nuevo().totalCartas == 0 &&
           editable(pedidoDespues(pedidoId)) && nuevo().codigo == pedidoDespues(pedidoId).inviteCode;
-        allow update: if (organizo(pedidoId) && cambiados().hasOnly(['abono']) && monto(nuevo().abono)) ||
-          (soy(uid) && editable(pedido(pedidoId)) && cambiados() == ['listo'].toSet() && nuevo().listo is bool);
+        allow update: if (organizo(pedidoId) && ((cambiados().hasOnly(['abono']) && monto(nuevo().abono)) || anotaCobro(pedido(pedidoId)))) ||
+          (soy(uid) && editable(pedido(pedidoId)) && ((cambiados() == ['listo'].toSet() && nuevo().listo is bool) || cuentaCarta()));
         // Salir, mientras está abierto y sin abono cargado: si no, se perdería el registro del pago.
-        // El organizador borra fichas solo al borrar el pedido entero, o en el mismo envío que lo cierra y sin abono.
-        // Esto último es para quien no cargó cartas; las reglas no pueden contar cartas, así que eso lo cuida la app.
+        // El organizador borra fichas solo al borrar el pedido entero, o en el mismo envío que lo cierra si no hay ni abono ni
+        // cartas. Una ficha vieja sin la cuenta de cartas no se puede sacar: la migración se la agrega.
         allow delete: if (soy(uid) && !organizo(pedidoId) && editable(pedido(pedidoId)) && resource.data.get('abono', 0) == 0) ||
           (organizo(pedidoId) && (borrandoPedido(pedido(pedidoId)) ||
-            (uid != request.auth.uid && resource.data.get('abono', 0) == 0 &&
+            (uid != request.auth.uid && resource.data.get('abono', 0) == 0 && resource.data.get('totalCartas', -1) == 0 &&
               pedido(pedidoId).estado == 'abierto' && pedidoDespues(pedidoId).estado == 'cerrado')));
 
         match /cartas/{cartaId} {
@@ -333,9 +351,18 @@ service cloud.firestore {
               d.precioUnitario is number && d.precioUnitario >= 0 && d.precioUnitario <= 100000000 &&
               d.subtotal == d.cantidad * d.precioUnitario;
           }
+          // Este mismo envío anota la carta en la cuenta de la ficha. Las fichas viejas sin cuenta siguen sin ella.
+          function contada(cuanto) {
+            let antes = get(participantePath(pedidoId, uid)).data;
+            let luego = getAfter(participantePath(pedidoId, uid)).data;
+            return 'totalCartas' in antes ? luego.totalCartas == antes.totalCartas + cuanto && luego.ultimaCarta == cartaId :
+              !('totalCartas' in luego);
+          }
           allow read: if participo(pedidoId) || organizo(pedidoId);
-          allow create, update: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo());
-          allow delete: if (soy(uid) && editable(pedido(pedidoId))) ||
+          allow create: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo()) && contada(1);
+          allow update: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo());
+          // Al salir del pedido se van todas juntas con la ficha.
+          allow delete: if (soy(uid) && editable(pedido(pedidoId)) && (!existsAfter(participantePath(pedidoId, uid)) || contada(-1))) ||
             // El organizador no toca cartas ajenas: solo las limpia al borrar el pedido, junto con la ficha.
             (organizo(pedidoId) && borrandoPedido(pedido(pedidoId)) && !existsAfter(participantePath(pedidoId, uid)));
         }
@@ -374,10 +401,14 @@ service cloud.firestore {
       }
       // Las cuentas cierran, con tolerancia de centavos. Lo único que no se puede comprobar es la suma de las cartas.
       // Leer la ficha también comprueba que participe. Un `exists` aparte gastaría el límite de documentos por envío.
+      // El mismo envío lo anota en la ficha, y ahí se controla que no se repita aunque la persona haya borrado el aviso.
       function cobroCoherente(d, p) {
+        let ficha = getAfter(participantePath(d.pedidoId, uid)).data;
+        let c = ficha.ultimoCobro;
         let falta = d.total - d.abono;
         return monto(d.subtotalCartas) && monto(d.costoEnvioPropio) && monto(d.total) && monto(d.restante) &&
-          d.abono == get(participantePath(d.pedidoId, uid)).data.get('abono', 0) &&
+          d.abono == ficha.get('abono', 0) && c.en == request.time && c.subtotalCartas == d.subtotalCartas &&
+          c.costoEnvioPropio == d.costoEnvioPropio && c.total == d.total && c.abono == d.abono && c.restante == d.restante &&
           d.costoEnvioPropio <= p.costoEnvio + 0.02 &&
           math.abs(d.total - d.subtotalCartas - d.costoEnvioPropio) <= 0.02 &&
           math.abs(d.restante - (falta > 0 ? falta : 0)) <= 0.02;
@@ -391,12 +422,16 @@ service cloud.firestore {
            (d.tipo == 'cobro' && p.estado == 'cerrado' && aviso(d, ['subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante']) &&
             cobroCoherente(d, p)));
       }
-      allow read, delete: if soy(uid);
+      allow read: if soy(uid);
+      // Quien lo mandó puede retirar un cobro cuando esa persona ya no está en el pedido: dejó de deber.
+      // Borrar uno que ya no existe no hace nada, y se permite porque el organizador no puede saber si existe.
+      allow delete: if soy(uid) || (conSesion() && (resource == null ||
+        (resource.data.tipo == 'cobro' && resource.data.remitenteId == request.auth.uid &&
+          !existsAfter(participantePath(resource.data.pedidoId, uid)))));
       allow create: if conSesion() && (nuevo().tipo == 'invitacion_pedido' ? invitacionPedido(nuevo()) : avisoDeEstado(nuevo()));
-      // El cobro se reemplaza una sola vez por cada cierre: el pedido tiene que haberse cerrado después del aviso anterior.
+      // Un cobro nuevo reemplaza al anterior.
       allow update: if (soy(uid) && cambiados().hasOnly(['leida']) && nuevo().leida == true) ||
-        (conSesion() && nuevo().tipo == 'cobro' && resource.data.tipo == 'cobro' && avisoDeEstado(nuevo()) &&
-          resource.data.creadaEn < pedido(nuevo().pedidoId).get('cerradoEn', resource.data.creadaEn));
+        (conSesion() && nuevo().tipo == 'cobro' && resource.data.tipo == 'cobro' && avisoDeEstado(nuevo()));
     }
   }
 }
