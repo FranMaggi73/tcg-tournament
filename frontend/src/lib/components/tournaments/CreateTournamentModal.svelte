@@ -1,79 +1,59 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { mensajeDe } from '$lib/avisos.svelte';
 	import { tournamentApi } from '$lib/services/tournament_api';
+	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import Dialogo from '$lib/components/ui/Dialogo.svelte';
+	import ElegirFormato from './ElegirFormato.svelte';
 
 	let { onClose } = $props<{ onClose: () => void }>();
-	let name = $state('');
+
+	// Ya viene con un nombre que sirve: se puede crear sin escribir nada.
+	const dia = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+	let name = $state(`Torneo del ${dia.replace(',', '')}`);
 	let format = $state<'BO1' | 'BO3'>('BO3');
 	let isLoading = $state(false);
 	let errorMessage = $state('');
+	let campo: HTMLInputElement;
+
+	onMount(() => campo.select());
 
 	async function handleCreate() {
-		isLoading = true;
+		if (isLoading) return;
 		errorMessage = '';
+		if (!name.trim()) {
+			errorMessage = 'Ponele un nombre al torneo.';
+			campo.focus();
+			return;
+		}
+		isLoading = true;
 		try {
-			if (!name.trim()) throw new Error('El nombre del torneo es obligatorio');
 			const result = await tournamentApi.createTournament(name, format);
-			// Navigate to the manage page for the new tournament
-			goto(`/tournaments/${result.id}/manage`);
-		} catch (e: any) {
-			errorMessage = e.message;
+			olvidarMisTorneos();
+			await goto(`/tournaments/${result.id}/manage`);
+		} catch (e) {
+			errorMessage = mensajeDe(e);
 		} finally {
 			isLoading = false;
 		}
 	}
 </script>
 
-<div class="modal modal-open">
-	<div class="modal-box bg-base-200 border border-base-300">
-		<h3 class="text-lg font-bold text-primary mb-4">Crear Nuevo Torneo</h3>
-
-		<div class="form-control w-full mb-4">
-			<label class="label" for="tournament-name">
-				<span class="label-text">Nombre del Torneo</span>
-			</label>
-			<input
-				id="tournament-name"
-				type="text"
-				bind:value={name}
-				placeholder="Ej. Regional TCG Spring 2026"
-				class="input input-bordered w-full"
-			/>
-		</div>
-
-		<div class="form-control w-full mb-6">
-			<label class="label" for="tournament-format">
-				<span class="label-text">Formato de Partida</span>
-			</label>
-			<select
-				id="tournament-format"
-				bind:value={format}
-				class="select select-bordered w-full"
-			>
-				<option value="BO1">Best of 1 (Sencilla)</option>
-				<option value="BO3">Best of 3 (Al mejor de tres)</option>
-			</select>
-			<p class="text-xs opacity-50 mt-1">
-				{format === 'BO1' ? 'Cada partida es decisiva.' : 'Se requieren 2 juegos ganados para ganar la partida.'}
-			</p>
-		</div>
-
-		{#if errorMessage}
-			<p class="text-error text-sm mt-2">{errorMessage}</p>
-		{/if}
-
-		<div class="modal-action">
-			<button class="btn btn-ghost" onclick={onClose}>Cancelar</button>
-			<button
-				class="btn btn-primary"
-				onclick={handleCreate}
-				disabled={isLoading}
-			>
-				{#if isLoading}
-					<span class="loading loading-spinner"></span>
-				{/if}
-				Crear
-			</button>
-		</div>
+<Dialogo titulo="Crear torneo" {onClose}>
+	<div class="grid gap-4">
+		<label class="grid gap-1">
+			<span class="font-medium">Nombre</span>
+			<input bind:this={campo} type="text" class="campo" maxlength="100" bind:value={name} onkeydown={(e) => e.key === 'Enter' && handleCreate()} />
+		</label>
+		<ElegirFormato bind:format />
+		{#if errorMessage}<p class="text-error" role="alert">{errorMessage}</p>{/if}
 	</div>
-</div>
+	{#snippet acciones()}
+		<button class="btn btn-primary" onclick={handleCreate} disabled={isLoading}>
+			{#if isLoading}<span class="loading loading-spinner loading-sm"></span>{/if}
+			Crear torneo
+		</button>
+		<button class="btn btn-ghost" onclick={onClose}>Cancelar</button>
+	{/snippet}
+</Dialogo>

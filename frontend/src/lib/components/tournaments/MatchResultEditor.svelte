@@ -1,189 +1,152 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick } from 'svelte';
+	import { avisarError } from '$lib/avisos.svelte';
 	import { tournamentApi } from '$lib/services/tournament_api';
+	import { enMesas } from '$lib/stores/torneoEnVivo.svelte';
 	import { isValidResult, outcomeOf, winsNeeded, type Outcome } from '$lib/torneo/suizo';
-	import type { Match, Player } from '$lib/types/firebase';
+	import { Toques } from '$lib/toques';
+	import type { Match } from '$lib/types/firebase';
+	import Nombre from '$lib/components/ui/Nombre.svelte';
+	import Icono from '$lib/components/ui/Icono.svelte';
 
-	let { tournamentId, roundNumber, matches, format, players, locked = false } = $props<{
+	// Un renglón por mesa. Dos toques: quién ganó y cómo; a un duelo alcanza con el primero, salvo al corregir. Todo pasa
+	// en el mismo renglón, sin abrir nada.
+	let { tournamentId, matches, format, nombre, corto, yo = '', locked = false } = $props<{
 		tournamentId: string;
-		roundNumber: number;
-		locked?: boolean;
 		matches: Match[];
 		format: 'BO1' | 'BO3';
-		players: Player[];
+		nombre: (id: string) => string;
+		/** Para que entre en un renglón. */
+		corto: (id: string) => string;
+		/** Mi id, si el juez también juega. */
+		yo?: string;
+		locked?: boolean;
 	}>();
 
-	let scores = $state<Record<string, { outcome: Outcome | '', s1: number, s2: number }>>({});
-	let loadingMatches = $state<Record<string, boolean>>({});
-	// Partidas ya cargadas que el juez está corrigiendo.
-	let editing = $state<Record<string, boolean>>({});
+	const toques = new Toques();
+	/** Lo que mostraba cada mesa y su resultado, para notar cuándo cambian. */
+	const antes: Record<string, { vista: string; resultado: string } | undefined> = {};
 
-	const isLocked = (m: Match) => locked || (m.status === 'completed' && !editing[m.id]);
+	/** Lo elegido en cada partida mientras falta el segundo toque. */
+	let elegido = $state<Record<string, Outcome | undefined>>({});
+	let guardando = $state<Record<string, [number, number] | undefined>>({});
+	/** Partidas ya cargadas que el juez está corrigiendo. */
+	let corrigiendo = $state<Record<string, boolean>>({});
 
-	// Build player name lookup
-	let playerNames = $derived.by(() => {
-		const map: Record<string, string> = {};
-		for (const p of players) {
-			map[p.id] = p.name;
+	const mesas = $derived(
+		enMesas(matches).map(({ partida, mesa }) => {
+			const cargada = partida.status === 'completed';
+			return { m: partida, mesa, cargada, final: outcomeOf(partida), abierta: !locked && mesa !== null && (!cargada || !!corrigiendo[partida.id]), r: elegido[partida.id] };
+		})
+	);
+
+	// Corre con la pantalla ya cambiada.
+	$effect(() => {
+		for (const { m, abierta, r } of mesas) {
+			const resultado = [m.status, m.player1Score, m.player2Score, m.winnerId].join();
+			const vista = [resultado, abierta, r, !!guardando[m.id]].join();
+			const previo = antes[m.id];
+			if (previo?.vista === vista) continue;
+			antes[m.id] = { vista, resultado };
+			toques.cambio(m.id);
+			// Lo cargó otro dispositivo: lo elegido acá era para lo que había antes.
+			if (previo && previo.resultado !== resultado && !guardando[m.id]) cancelar(m);
 		}
-		return map;
 	});
 
-	function getPlayerName(playerId: string): string {
-		if (playerId === 'BYE') return 'BYE';
-		return playerNames[playerId] || playerId.substring(0, 8) + '...';
+	/** Los marcadores que valen para un resultado, de menos a más duelos. */
+	function marcadores(r: Outcome): [number, number][] {
+		const duelos = Array.from({ length: winsNeeded(format) + 1 }, (_, i) => i);
+		return duelos.flatMap((a) => duelos.map((b): [number, number] => [a, b])).filter(([a, b]) => isValidResult(format, r, a, b));
 	}
 
-	// Antes de dibujar: cada partida nueva necesita sus scores para mostrarse.
-	$effect.pre(() => {
-		matches.forEach((m: Match) => {
-			// Lo ya guardado sigue a Firestore, por si se cargó desde otra pestaña.
-			if (!untrack(() => scores[m.id]) || (m.status === 'completed' && !editing[m.id])) {
-				scores[m.id] = { outcome: outcomeOf(m) ?? '', s1: m.player1Score || 0, s2: m.player2Score || 0 };
-			}
-		});
-	});
-
-	/** Duelos ganados que puede tener cada lado según lo que eligió el juez. */
-	function allowedScores(match: Match, side: 'player1' | 'player2'): number[] {
-		const { outcome } = scores[match.id];
-		const need = winsNeeded(format);
-		if (outcome === side) return [need];
-		return Array.from({ length: need }, (_, i) => i);
+	async function elegir(m: Match, r: Outcome) {
+		const opciones = marcadores(r);
+		if (opciones.length === 1 && r !== 'double_loss' && m.status !== 'completed') return guardar(m, r, opciones[0]);
+		elegido[m.id] = r;
+		await tick();
+		// El botón tocado dejó su lugar a los marcadores.
+		document.querySelector<HTMLElement>(`#mesa-${CSS.escape(m.id)} [data-marcador]`)?.focus({ preventScroll: true });
 	}
 
-	/** Al elegir el resultado, acomoda los duelos para que valgan. */
-	function fitScores(match: Match) {
-		const s = scores[match.id];
-		const fit = (value: number, allowed: number[]) => (allowed.includes(value) ? value : allowed.at(-1)!);
-		// Quien pierde por elección del juez arranca en 0, salvo que ya tuviera un marcador que sirve.
-		s.s1 = s.outcome === 'player2' && s.s1 >= winsNeeded(format) ? 0 : fit(s.s1, allowedScores(match, 'player1'));
-		s.s2 = s.outcome === 'player1' && s.s2 >= winsNeeded(format) ? 0 : fit(s.s2, allowedScores(match, 'player2'));
-	}
-
-	async function handleSetResult(match: Match) {
-		const { outcome, s1, s2 } = scores[match.id];
-		if (!outcome || !isValidResult(format, outcome, s1, s2)) return;
-
-		loadingMatches[match.id] = true;
+	async function guardar(m: Match, r: Outcome, marcador: [number, number]) {
+		if (guardando[m.id]) return;
+		elegido[m.id] = r;
+		guardando[m.id] = marcador;
 		try {
-			await tournamentApi.submitMatchResult(tournamentId, match.roundId, match.id, outcome, s1, s2);
-			editing[match.id] = false;
-		} catch (e: any) {
-			alert(`Error: ${e.message}`);
+			await tournamentApi.submitMatchResult(tournamentId, m.roundId, m.id, r, ...marcador, m);
+			corrigiendo[m.id] = false;
+			// El botón tocado desaparece: el foco queda en la misma mesa.
+			document.getElementById(`mesa-${m.id}`)?.focus({ preventScroll: true });
+		} catch (e) {
+			avisarError(e);
 		} finally {
-			loadingMatches[match.id] = false;
+			guardando[m.id] = undefined;
+			elegido[m.id] = undefined;
 		}
+	}
+
+	/** Empieza sin nada marcado: pudo quedar algo elegido de antes de que otro dispositivo cargara el resultado. */
+	function corregir(m: Match) {
+		elegido[m.id] = undefined;
+		corrigiendo[m.id] = true;
+	}
+
+	function cancelar(m: Match) {
+		elegido[m.id] = undefined;
+		corrigiendo[m.id] = false;
 	}
 </script>
 
-<div class="space-y-6">
-	<div class="flex justify-between items-center mb-4">
-		<h3 class="text-lg font-semibold">Pairings - Ronda {roundNumber}</h3>
-		<div class="badge badge-outline">
-			{matches.filter((m: Match) => m.status === 'completed').length} / {matches.length} Completadas
-		</div>
-	</div>
+{#snippet tocar(m: Match, r: 'player1' | 'player2', id: string)}
+	<button
+		class="flex min-h-11 min-w-0 cursor-pointer items-center bg-suave px-2 py-1 leading-tight font-medium hover:bg-suave-2 active:bg-suave-2 {r === 'player1' ? 'justify-end rounded-l-box text-right' : 'rounded-r-box text-left'}"
+		aria-label="Ganó {nombre(id)}"
+		title={nombre(id)}
+		onclick={(e) => toques.vale(m.id, e) && elegir(m, r)}><span class="min-w-0 wrap-anywhere">{corto(id)}</span></button>
+{/snippet}
 
-	<div class="grid grid-cols-1 gap-4">
-		{#each matches as match (match.id)}
-			<div class="card bg-base-300 shadow-sm border border-base-300 p-4 flex flex-col gap-4">
-				<div class="flex justify-between items-center">
-					<span class="text-xs font-mono text-base-content/50">Match {match.id.substring(0, 5)}</span>
-					{#if match.status === 'completed'}
-						<div class="badge badge-success text-xs">Completada</div>
-					{:else}
-						<div class="badge badge-ghost text-xs">Pendiente</div>
-					{/if}
-				</div>
+{#snippet quien(id: string, gano: boolean)}
+	<span class="min-w-0 wrap-anywhere {gano ? 'font-semibold' : 'text-tenue'}"><Nombre completo={nombre(id)} corto={corto(id)} />{#if gano}<span class="sr-only"> ganó</span>{/if}</span>
+{/snippet}
 
-				{#if match.player2Id === 'BYE'}
-					<div class="text-center py-2">
-						<span class="font-bold text-lg">{getPlayerName(match.player1Id)}</span>
-						<span class="badge badge-info ml-2">BYE</span>
-					</div>
-				{:else}
-					<select
-						class="select select-bordered select-sm w-full max-w-xs mx-auto"
-						aria-label="Resultado de la partida"
-						bind:value={scores[match.id].outcome}
-						onchange={() => fitScores(match)}
-						disabled={isLocked(match)}
-					>
-						<option value="" disabled>Elegí el resultado</option>
-						<option value="player1">Ganó {getPlayerName(match.player1Id)}</option>
-						<option value="player2">Ganó {getPlayerName(match.player2Id)}</option>
-						<option value="double_loss">Doble derrota (no terminó)</option>
-					</select>
-					<div class="flex items-center justify-between gap-4">
-						<!-- Player 1 -->
-						<div class="flex flex-col gap-1 flex-1">
-							<span class="font-bold text-lg">{getPlayerName(match.player1Id)}</span>
-							<div class="flex items-center gap-2">
-								<select
-									class="select select-bordered h-8 w-16 text-center text-sm"
-									bind:value={scores[match.id].s1}
-									disabled={isLocked(match) || !scores[match.id].outcome}
-								>
-									{#each allowedScores(match, 'player1') as n}
-										<option value={n}>{n}</option>
-									{/each}
-								</select>
-								<span class="text-xs opacity-50">duelos</span>
-							</div>
-						</div>
-
-						<div class="text-xl font-bold opacity-30">VS</div>
-
-						<!-- Player 2 -->
-						<div class="flex flex-col gap-1 flex-1 items-end">
-							<span class="font-bold text-lg">{getPlayerName(match.player2Id)}</span>
-							<div class="flex items-center gap-2 justify-end">
-								<select
-									class="select select-bordered h-8 w-16 text-center text-sm"
-									bind:value={scores[match.id].s2}
-									disabled={isLocked(match) || !scores[match.id].outcome}
-								>
-									{#each allowedScores(match, 'player2') as n}
-										<option value={n}>{n}</option>
-									{/each}
-								</select>
-								<span class="text-xs opacity-50">duelos</span>
-							</div>
-						</div>
-					</div>
-
-					{#if match.status === 'completed' && !editing[match.id]}
-						{#if !locked}
-							<div class="flex justify-center mt-2">
-								<button class="btn btn-ghost btn-xs" onclick={() => editing[match.id] = true}>Corregir resultado</button>
-							</div>
-						{/if}
-					{:else}
-					<div class="flex justify-center gap-2 mt-2">
-						{#if editing[match.id]}
-							<button class="btn btn-ghost btn-xs" disabled={loadingMatches[match.id]} onclick={() => editing[match.id] = false}>Cancelar</button>
-						{/if}
+<ul class="grid gap-1">
+	{#each mesas as { m, mesa, final, abierta, r } (m.id)}
+		<li id="mesa-{m.id}" tabindex="-1" class="flex min-h-11 scroll-mt-16 scroll-mb-20 items-center gap-1.5">
+			{#if mesa === null}
+				<span class="w-4"></span><Nombre completo={nombre(m.player1Id)} corto={corto(m.player1Id)} /> <span class="text-sm text-tenue">ronda libre (BYE)</span>
+			{:else}
+				<span class="w-4 shrink-0 text-sm tabular-nums {yo && (m.player1Id === yo || m.player2Id === yo) ? 'font-semibold text-marca' : 'text-tenue'}"><span class="sr-only">Mesa </span>{mesa}{#if yo && (m.player1Id === yo || m.player2Id === yo)}<span class="sr-only">, la tuya</span>{/if}</span>
+				{#if guardando[m.id]}
+					<span class="flex h-11 items-center gap-2 text-tenue" role="status"><span class="loading loading-spinner loading-xs"></span>Guardando {guardando[m.id]?.join('–')}…</span>
+				{:else if abierta && r}
+					<span class="min-w-0 flex-1 py-1 pl-2 leading-tight font-semibold wrap-anywhere" title={r === 'double_loss' ? undefined : nombre(r === 'player1' ? m.player1Id : m.player2Id)}>{r === 'double_loss' ? 'Doble derrota' : `Ganó ${corto(r === 'player1' ? m.player1Id : m.player2Id)}`}</span>
+					{#each marcadores(r) as [a, b] (`${a}${b}`)}
 						<button
-							class="btn btn-primary btn-xs"
-							disabled={isLocked(match) || loadingMatches[match.id] || !scores[match.id].outcome}
-							onclick={() => handleSetResult(match)}
-						>
-							{#if loadingMatches[match.id]}
-								<span class="loading loading-spinner"></span>
-							{/if}
-							Guardar Resultado
-						</button>
+							data-marcador
+							class="h-11 min-w-13 shrink-0 cursor-pointer rounded-field bg-primary px-1 text-base font-semibold text-primary-content tabular-nums hover:bg-primary/85 active:scale-96"
+							aria-label="Guardar {a} a {b}"
+							onclick={(e) => toques.vale(m.id, e) && guardar(m, r, [a, b])}>{a}–{b}</button>
+					{/each}
+					<button class="boton-icono" aria-label="Cancelar" onclick={(e) => toques.vale(m.id, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>
+				{:else if abierta}
+					<div class="grid min-w-0 flex-1 grid-cols-[1fr_2.75rem_1fr] gap-px">
+						{@render tocar(m, 'player1', m.player1Id)}
+						<button class="flex min-h-11 cursor-pointer items-center justify-center bg-suave text-tenue hover:bg-suave-2 hover:text-base-content active:bg-suave-2" aria-label="Doble derrota en la mesa {mesa}" title="Doble derrota" onclick={(e) => toques.vale(m.id, e) && elegir(m, 'double_loss')}><Icono nombre="nadie" class="size-4" /></button>
+						{@render tocar(m, 'player2', m.player2Id)}
 					</div>
-					{/if}
+					{#if corrigiendo[m.id]}<button class="boton-icono" aria-label="Cancelar" onclick={(e) => toques.vale(m.id, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>{/if}
+				{:else}
+					<div class="relative grid min-h-11 min-w-0 flex-1 {final === 'double_loss' ? 'grid-cols-[1fr_auto_1fr]' : 'grid-cols-[1fr_2.75rem_1fr]'} items-center gap-px leading-tight">
+						<span class="pr-2 text-right">{@render quien(m.player1Id, final === 'player1')}</span>
+						<span class="text-center font-semibold whitespace-nowrap tabular-nums">{#if final}{m.player1Score}–{m.player2Score}{#if final === 'double_loss'}<span class="block text-xs font-normal text-tenue">doble derrota</span>{/if}{:else}vs{/if}</span>
+						<span class="flex min-w-0 items-center pl-2"><span class="min-w-0 flex-1">{@render quien(m.player2Id, final === 'player2')}</span>
+							<!-- Se toca el lápiz, el resultado o cualquier parte del renglón. -->
+							{#if !locked}<button class="flex h-11 w-9 shrink-0 cursor-pointer items-center justify-center rounded-field text-tenue after:absolute after:inset-0 after:rounded-field hover:text-marca hover:after:bg-primary/6 active:after:bg-primary/12" aria-label="Corregir mesa {mesa}, {m.player1Score} a {m.player2Score}" title="Corregir" onclick={(e) => toques.vale(m.id, e) && corregir(m)}><Icono nombre="lapiz" class="size-4" /></button>{/if}
+						</span>
+					</div>
 				{/if}
-			</div>
-		{/each}
-
-		{#if matches.length === 0}
-			<div class="text-center py-10 text-base-content/50">
-				No hay pairings para esta ronda.
-			</div>
-		{/if}
-	</div>
-</div>
+			{/if}
+		</li>
+	{/each}
+</ul>

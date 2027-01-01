@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { collection, collectionGroup, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
-import { abrirEntorno, base, cerrarEntorno, como, email, sesion, sinReglas } from './entorno';
+import { collection, collectionGroup, disableNetwork, doc, enableNetwork, getDoc, getDocs, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { abrirEntorno, base, cerrarEntorno, como, comoNuevo, email, sesion, sinReglas } from './entorno';
 
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { findRound, followMatches, getTournamentsByPlayer } = await import('$lib/services/tournament');
+const { findRound, followMatches, getMyTournaments, getPlayers, subscribeToEmails, subscribeToPlayers, subscribeToTournament } = await import('$lib/services/tournament');
 const { computeStandings } = await import('$lib/torneo/suizo');
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
@@ -63,6 +63,9 @@ describe('recorrido completo', () => {
 		expect(rondas[0].partidas.filter((m) => m.player2Id === 'BYE')).toHaveLength(1);
 		como('j9');
 		await expect(tournamentApi.joinByCode(inviteCode, 'Tarde')).rejects.toThrow('ya cerró');
+		// Con la pantalla abierta desde antes de que cerrara.
+		const vieja = { tournamentId: id, code: inviteCode, name: '', open: true, ended: false, alreadyIn: false };
+		await expect(tournamentApi.enroll(vieja, 'Tarde')).rejects.toMatchObject({ message: 'La inscripción de este torneo ya cerró.', torneo: { open: false, ended: false } });
 		como('juez');
 		await expect(tournamentApi.advanceRound(id, 1)).rejects.toThrow('Faltan resultados');
 
@@ -92,6 +95,14 @@ describe('recorrido completo', () => {
 		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 1, 2);
 		expect((await fichas()).map((j) => j.totalScore)).toEqual([0, 3]);
 		await verificarTabla(id);
+
+		// Dos dispositivos: no se pisa lo que cargó el otro si acá todavía no se veía.
+		const vista = (await leerRondas(id))[0].partidas.find((m) => m.id === primera.id)!;
+		await expect(tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player1', 2, 0, primera)).rejects.toThrow('Otro dispositivo');
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 1, 2, primera);
+		expect((await leerRondas(id))[0].partidas.find((m) => m.id === primera.id)).toEqual(vista);
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 0, 2, vista);
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 'player2', 1, 2);
 
 		const tablaRonda1 = (await leerJugadores(id)).sort((a, b) => a.id.localeCompare(b.id));
 		await tournamentApi.advanceRound(id, 1);
@@ -125,7 +136,7 @@ describe('recorrido completo', () => {
 		await expect(tournamentApi.rollbackRound(id, 3)).rejects.toThrow('ya finalizó');
 
 		como('j1');
-		expect((await getTournamentsByPlayer('j1')).map((t) => t.id)).toEqual([id]);
+		expect((await getMyTournaments('j1')).map((t) => t.tournament.id)).toEqual([id]);
 		await expect(tournamentApi.deleteTournament(id)).rejects.toThrow('Solo el juez');
 		como('juez');
 		await tournamentApi.deleteTournament(id);
@@ -203,6 +214,61 @@ describe('partidas en pantalla', () => {
 		await verificarTabla(id);
 		expect((await leerRondas(id))[1]).toEqual(actual);
 		expect(await leerTorneo(id)).toMatchObject({ status: 'playing', currentRound: 2, currentRoundId: actual.id });
+	});
+	it('sin conexión, lo que no está guardado en el celular no se toma por respuesta', async () => {
+		const { id, inviteCode } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		const [ronda] = await leerRondas(id);
+
+		// Un celular que solo tiene guardada la ficha propia, como después de leer el inicio.
+		const db = comoNuevo('j1');
+		const soltar: (() => void)[] = [];
+		await new Promise<void>((listo) => soltar.push(onSnapshot(doc(db, 'tournaments', id, 'players', 'j1'), (d) => d.exists() && listo())));
+		await disableNetwork(db);
+
+		const torneos: (Tournament | null)[] = [], jugadores: Player[][] = [], partidas: Match[][] = [];
+		const seguidor = followMatches(id, (m) => partidas.push(m));
+		soltar.push(subscribeToTournament(id, (t) => torneos.push(t)), subscribeToPlayers(id, (p) => jugadores.push(p)), seguidor.stop);
+		await seguidor.follow(async () => ronda.id);
+		await new Promise((r) => setTimeout(r, 300));
+		expect([torneos, jugadores, partidas]).toEqual([[], [], []]);
+		await expect(getPlayers(id)).rejects.toThrow('Sin conexión');
+		await expect(findRound(id, 1)).rejects.toThrow('Sin conexión');
+		await expect(tournamentApi.joinByCode(inviteCode, 'Uno')).rejects.toThrow('No hay conexión');
+
+		// Al volver la señal llega todo solo.
+		await enableNetwork(db);
+		await vi.waitFor(() => expect([torneos.at(-1)?.id, jugadores.at(-1)?.length, partidas.at(-1)?.length]).toEqual([id, 4, 2]), 15_000);
+		expect([jugadores, partidas].every((v) => v.length === 1)).toBe(true);
+
+		// Y lo que ya se vio se puede volver a ver sin señal.
+		await disableNetwork(db);
+		const guardados: Player[][] = [];
+		soltar.push(subscribeToPlayers(id, (p) => guardados.push(p)));
+		await vi.waitFor(() => expect(guardados.at(-1)).toHaveLength(4));
+		await enableNetwork(db);
+		soltar.forEach((s) => s());
+	});
+	it('un torneo vacío de verdad se ve vacío, aunque antes no hubiera señal', async () => {
+		como('juez');
+		const { id } = await tournamentApi.createTournament('Vacío', 'BO3');
+		const db = comoNuevo('juez');
+		await disableNetwork(db);
+		const jugadores: Player[][] = [], emails: Record<string, string>[] = [], borrado: (Tournament | null)[] = [];
+		const soltar = [
+			subscribeToPlayers(id, (p) => jugadores.push(p)),
+			subscribeToEmails(id, (e) => emails.push(e)),
+			subscribeToTournament('no-existe', (t) => borrado.push(t))
+		];
+		await expect(getMyTournaments('juez')).rejects.toThrow('Sin conexión');
+		await expect(tournamentApi.ensureInviteCode({ id } as Tournament)).rejects.toThrow('No hay conexión');
+		expect([jugadores, emails, borrado]).toEqual([[], [], []]);
+		await enableNetwork(db);
+		await vi.waitFor(() => expect([jugadores, emails, borrado]).toEqual([[[]], [{}], [null]]), 15_000);
+
+		await tournamentApi.addGuest(id, 'Invitado');
+		await vi.waitFor(() => expect(jugadores.at(-1)).toHaveLength(1));
+		soltar.forEach((s) => s());
 	});
 	it('salir de la página o cambiar de ronda mientras se busca el id no deja nada abierto', async () => {
 		const { id } = await crear(4);

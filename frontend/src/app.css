@@ -1,34 +1,233 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
-@plugin "daisyui";
+/* Sin los temas de fábrica: solo los dos de abajo, que siguen el modo claro u oscuro del dispositivo. */
+@plugin 'daisyui' {
+	themes: false;
+}
+
+/*
+ * Blanco, un solo violeta y grises con una pizca de ese violeta. La jerarquía sale del tamaño, el peso y el espacio:
+ * no usar colores sueltos en los componentes. El rojo queda para errores y para lo que borra.
+ *
+ * La letra es Familjen Grotesk (libre, `lib/assets/letra`): angosta, con números de ancho fijo y un 1 con pie, que no se
+ * confunde en las mesas ni en los puntajes. Escala: 13 (detalle), 15 (texto), 16, 18 (nombres que mandan), 21, 24 y 28.
+ * Radios: rounded-field (6) para lo que se toca y rounded-box (10) para lo que agrupa.
+ *
+ * El rasgo propio es el recorrido (`ui/Recorrido.svelte`): una marca por ronda, sube si la ganó y baja si la perdió.
+ * Lo demás va callado: sin cajas, sin etiquetas arriba de los títulos y con líneas solo donde cambian los puntos.
+ */
+@plugin 'daisyui/theme' {
+	name: 'hub-claro';
+	default: true;
+	prefersdark: false;
+	color-scheme: light;
+	--color-base-100: oklch(100% 0 0);
+	--color-base-200: oklch(97.8% 0.006 292);
+	--color-base-300: oklch(92% 0.014 292);
+	--color-base-content: oklch(23% 0.045 288);
+	--color-primary: oklch(47% 0.235 285);
+	--color-primary-content: oklch(98% 0.01 277);
+	--color-secondary: oklch(30% 0.01 285);
+	--color-secondary-content: oklch(100% 0 0);
+	--color-accent: oklch(47% 0.235 285);
+	--color-accent-content: oklch(98% 0.01 277);
+	--color-neutral: oklch(23% 0.045 288);
+	--color-neutral-content: oklch(98% 0 0);
+	--color-info: oklch(47% 0.235 285);
+	--color-info-content: oklch(98% 0.01 277);
+	--color-success: oklch(45% 0.12 155);
+	--color-success-content: oklch(100% 0 0);
+	--color-warning: oklch(50% 0.11 70);
+	--color-warning-content: oklch(100% 0 0);
+	--color-error: oklch(50% 0.19 25);
+	--color-error-content: oklch(100% 0 0);
+	--tenue: oklch(48% 0.035 288);
+	--marca: oklch(47% 0.235 285);
+	--suave: oklch(95.5% 0.025 292);
+	--suave-2: oklch(90.5% 0.05 292);
+	--contorno: oklch(65% 0.035 288);
+	--radius-selector: 0.25rem;
+	--radius-field: 0.375rem;
+	--radius-box: 0.625rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.275rem; /* botones y campos de 44 px; los `btn-sm` se ven de 35 y se tocan en 44 con `toque` */
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
+}
+
+@plugin 'daisyui/theme' {
+	name: 'hub-oscuro';
+	default: false;
+	prefersdark: true;
+	color-scheme: dark;
+	--color-base-100: oklch(24.5% 0.04 284);
+	--color-base-200: oklch(28% 0.045 284);
+	--color-base-300: oklch(37% 0.05 284);
+	--color-base-content: oklch(95% 0.012 288);
+	--color-primary: oklch(55% 0.215 285);
+	--color-primary-content: oklch(99% 0.01 272);
+	--color-secondary: oklch(88% 0.01 256);
+	--color-secondary-content: oklch(23% 0.014 253);
+	--color-accent: oklch(55% 0.215 285);
+	--color-accent-content: oklch(99% 0.01 272);
+	--color-neutral: oklch(16% 0.02 286);
+	--color-neutral-content: oklch(95% 0.01 256);
+	--color-info: oklch(77% 0.13 288);
+	--color-info-content: oklch(20% 0.05 277);
+	--color-success: oklch(80% 0.13 160);
+	--color-success-content: oklch(22% 0.05 160);
+	--color-warning: oklch(82% 0.13 80);
+	--color-warning-content: oklch(22% 0.05 80);
+	--color-error: oklch(76% 0.13 20);
+	--color-error-content: oklch(20% 0.06 20);
+	--tenue: oklch(75% 0.03 288);
+	--marca: oklch(77% 0.13 288);
+	--suave: oklch(33% 0.075 286);
+	--suave-2: oklch(40% 0.11 286);
+	--contorno: oklch(61% 0.05 288);
+	--radius-selector: 0.25rem;
+	--radius-field: 0.375rem;
+	--radius-box: 0.625rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.275rem; /* botones y campos de 44 px; los `btn-sm` se ven de 35 y se tocan en 44 con `toque` */
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
+}
+
+@font-face {
+	font-family: 'Familjen Grotesk';
+	src: url('./lib/assets/letra/familjen-grotesk.woff2') format('woff2');
+	font-weight: 400 700;
+	font-display: swap;
+}
 
 @theme {
-  /* YGO Hub — oro, navy oscuro, violeta místico */
-  --color-primary: #c99a1a;
-  --color-secondary: #5b21b6;
-  --color-accent: #991b1b;
-  --color-neutral: #09091e;
-  --color-base-100: #06061a;
-  --color-base-200: #0c0c28;
-  --color-base-300: #141440;
+	--container-pagina: 64rem;
+	--font-sans: 'Familjen Grotesk', ui-sans-serif, system-ui, sans-serif;
+	--text-xs: 0.8125rem;
+	--text-xs--line-height: 1.125rem;
+	--text-sm: 0.875rem;
+	--text-sm--line-height: 1.25rem;
+	--text-lg: 1.125rem;
+	--text-xl: 1.3125rem;
+	--text-2xl: 1.5rem;
+	--text-3xl: 1.75rem;
 }
 
-:root {
-  --primary: var(--color-primary);
-  --secondary: var(--color-secondary);
-  --accent: var(--color-accent);
-  --neutral: var(--color-neutral);
-  --base-100: var(--color-base-100);
-  --base-200: var(--color-base-200);
-  --base-300: var(--color-base-300);
+@theme inline {
+	--color-tenue: var(--tenue);
+	--color-marca: var(--marca);
+	--color-contorno: var(--contorno);
+	/* Lo mío y lo que se toca para cargar; el segundo, al pasar o presionar. */
+	--color-suave: var(--suave);
+	--color-suave-2: var(--suave-2);
 }
 
-/* Performance: sin highlight azul en mobile */
-* {
-  -webkit-tap-highlight-color: transparent;
+@layer base {
+	* {
+		-webkit-tap-highlight-color: transparent;
+	}
+	body {
+		background: var(--color-base-100);
+		color: var(--color-base-content);
+		font-size: 0.9375rem;
+		line-height: 1.375rem;
+	}
+	a,
+	button,
+	summary {
+		transition: color 120ms, background-color 120ms, opacity 120ms, scale 120ms;
+	}
+	h1,
+	h2,
+	h3 {
+		font-weight: 600;
+		line-height: 1.25;
+		text-wrap: balance;
+	}
+	:focus-visible {
+		outline: 2px solid var(--marca);
+		outline-offset: 2px;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		::before,
+		::after {
+			animation-duration: 0.01ms !important;
+			transition-duration: 0.01ms !important;
+			scroll-behavior: auto !important;
+		}
+	}
 }
 
-/* Borde dorado sutil para cards YGO */
-.card {
-  border-color: rgba(201, 154, 26, 0.15);
+/* Botón secundario: el violeta, pero callado. Va con `btn`. */
+@utility btn-suave {
+	--btn-color: var(--suave);
+	--btn-fg: var(--marca);
+	border-color: transparent;
+	&:hover {
+		--btn-bg: var(--suave-2);
+	}
+}
+
+/* Campo de texto. Son 16 px para que el iPhone no agrande la pantalla al tocarlo. */
+@utility campo {
+	width: 100%;
+	height: 2.75rem;
+	border: 1px solid var(--color-base-300);
+	border-radius: var(--radius-field);
+	background: var(--color-base-200);
+	padding-inline: 0.75rem;
+	font-size: 1rem;
+	&::placeholder {
+		color: var(--tenue);
+	}
+}
+
+/* DaisyUI los deja en 12 px. */
+.btn-sm {
+	--fontsize: 0.875rem;
+}
+
+/* Botón sin caja, del tamaño de un dedo. */
+@utility boton-icono {
+	display: flex;
+	width: 2.75rem;
+	height: 2.75rem;
+	flex-shrink: 0;
+	cursor: pointer;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-field);
+	color: var(--tenue);
+	&:hover {
+		background: var(--color-base-200);
+		color: var(--color-base-content);
+	}
+	&:active {
+		background: var(--color-base-300);
+	}
+}
+
+/* Se ve chico y se toca cómodo: estira la zona táctil hasta unos 44 px. */
+@utility toque {
+	position: relative;
+	&::after {
+		content: '';
+		position: absolute;
+		inset: -0.3rem 0;
+	}
+}
+
+/* Ancho y márgenes de toda página. */
+@utility pagina {
+	width: 100%;
+	max-width: var(--container-pagina);
+	margin-inline: auto;
+	padding: 0.5rem 1rem 1rem;
+	@media (width >= 40rem) {
+		padding: 0.75rem 1.5rem 1.25rem;
+	}
 }

@@ -1,203 +1,138 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { tournamentApi } from '$lib/services/tournament_api';
+	import { onDestroy } from 'svelte';
+	import { avisar, avisarError, confirmar, mensajeDe } from '$lib/avisos.svelte';
+	import { miNombre } from '$lib/services/anotarse';
 	import { subscribeToEmails } from '$lib/services/tournament';
-	import { getUserProfile } from '$lib/services/user';
+	import { tournamentApi } from '$lib/services/tournament_api';
 	import { authStore } from '$lib/stores/auth.svelte';
+	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { plural } from '$lib/textos';
 	import type { Tournament, Player } from '$lib/types/firebase';
+	import Icono from '$lib/components/ui/Icono.svelte';
 
-	let { tournament, players } = $props<{
-		tournament: Tournament;
-		players: Player[];
-	}>();
+	let { tournament, players } = $props<{ tournament: Tournament; players: Player[] }>();
 
-	let isDropping = $state<Record<string, boolean>>({});
-	let isRestoring = $state<Record<string, boolean>>({});
+	let ocupado = $state<Record<string, boolean>>({});
 	let isJoining = $state(false);
 	let guestName = $state('');
-	let isAddingGuest = $state(false);
-	let emails = $state<Record<string, string>>({});
+	let emails = $state<Record<string, string> | null>(null);
+	let dejarDeLeer: (() => void) | undefined;
+	onDestroy(() => dejarDeLeer?.());
 
-	// Solo se leen con esta pestaña abierta, y solo los ve el juez.
-	onMount(() => subscribeToEmails(tournament.id, (e) => { emails = e; }));
+	const abierta = $derived(tournament.status === 'registration');
+	const yaJuego = $derived(players.some((p: Player) => p.uid === authStore.user?.uid));
+	const ordenados = $derived([...players].sort((a: Player, b: Player) => Number(a.status === 'dropped') - Number(b.status === 'dropped') || a.name.localeCompare(b.name)));
+	const retirados = $derived(players.filter((p: Player) => p.status === 'dropped').length);
 
-	const isJudge = $derived(authStore.user?.uid === tournament.createdBy);
-	const judgeAlreadyJoined = $derived(
-		isJudge && players.some((p: Player) => p.uid === authStore.user?.uid)
-	);
+	/** Solo los ve el juez, y se leen recién cuando los pide. */
+	function verEmails() {
+		dejarDeLeer = subscribeToEmails(tournament.id, (e) => (emails = e));
+	}
 
-	async function handleJoinTournament() {
-		if (!authStore.user) return;
+	async function jugarYo() {
 		isJoining = true;
 		try {
-			const profile = await getUserProfile(authStore.user.uid).catch(() => null);
-			await tournamentApi.joinOwnTournament(tournament.id, profile?.displayName || authStore.user.displayName || 'Jugador');
-			alert('¡Te has unido al torneo!');
-		} catch (e: any) {
-			alert(`Error: ${e.message}`);
+			await tournamentApi.joinOwnTournament(tournament.id, await miNombre());
+			olvidarMisTorneos();
+		} catch (e) {
+			avisarError(e);
 		} finally {
 			isJoining = false;
 		}
 	}
 
 	async function handleAddGuest() {
-		if (!guestName.trim() || isAddingGuest) return;
-		isAddingGuest = true;
-		// Se vacía ya, así se puede escribir el siguiente mientras este se guarda.
-		const name = guestName;
+		const name = guestName.trim();
+		if (!name) return;
+		// Se vacía ya y no se espera: se puede cargar la lista entera de corrido.
 		guestName = '';
 		try {
 			await tournamentApi.addGuest(tournament.id, name);
-		} catch (e: any) {
+		} catch (e) {
 			guestName ||= name;
-			alert(`Error: ${e.message}`);
-		} finally {
-			isAddingGuest = false;
+			avisar(`No se agregó a ${name}. ${mensajeDe(e)}`, undefined, 'error');
 		}
 	}
 
-	async function handleRemovePlayer(playerId: string) {
-		const playerName = players.find((p: Player) => p.id === playerId)?.name || playerId;
-		if (!confirm(`¿Estás seguro de que quieres eliminar a ${playerName} del torneo? Se borrará por completo.`)) {
-			return;
-		}
-
-		isDropping[playerId] = true;
+	async function hacer(p: Player, accion: () => Promise<void>) {
+		if (ocupado[p.id]) return;
+		ocupado[p.id] = true;
 		try {
-			await tournamentApi.removeParticipant(tournament.id, playerId);
-		} catch (e: any) {
-			alert(`Error: ${e.message}`);
+			await accion();
+		} catch (e) {
+			avisarError(e);
 		} finally {
-			isDropping[playerId] = false;
+			ocupado[p.id] = false;
 		}
 	}
 
-	async function handleDropPlayer(playerId: string) {
-		const playerName = players.find((p: Player) => p.id === playerId)?.name || playerId;
-		if (!confirm(`¿Estás seguro de que quieres dropear a ${playerName} del torneo?`)) {
-			return;
-		}
-
-		isDropping[playerId] = true;
-		try {
-			await tournamentApi.setPlayerStatus(tournament.id, playerId, 'dropped');
-		} catch (e: any) {
-			alert(`Error: ${e.message}`);
-		} finally {
-			isDropping[playerId] = false;
-		}
+	async function sacar(p: Player) {
+		const si = await confirmar({ titulo: `¿Sacar a ${p.name}?`, texto: 'Se borra de la inscripción. Para volver tiene que anotarse de nuevo.', boton: 'Sacar del torneo', peligro: true });
+		if (si) await hacer(p, () => tournamentApi.removeParticipant(tournament.id, p.id));
 	}
 
-	async function handleRestorePlayer(playerId: string) {
-		isRestoring[playerId] = true;
-		try {
-			await tournamentApi.setPlayerStatus(tournament.id, playerId, 'active');
-		} catch (e: any) {
-			alert(`Error: ${e.message}`);
-		} finally {
-			isRestoring[playerId] = false;
-		}
-	}
+	// Se puede deshacer, así que no pregunta antes.
+	const retirar = (p: Player) =>
+		hacer(p, async () => {
+			await tournamentApi.setPlayerStatus(tournament.id, p.id, 'dropped');
+			avisar(`${p.name} no juega las rondas que siguen.`, { texto: 'Deshacer', hacer: () => volver(p) });
+		});
 
-	let activePlayers = $derived(players.filter((p: Player) => p.status === 'active'));
-	let droppedPlayers = $derived(players.filter((p: Player) => p.status === 'dropped'));
+	const volver = (p: Player) => hacer(p, () => tournamentApi.setPlayerStatus(tournament.id, p.id, 'active'));
 </script>
 
-<div class="space-y-4">
-	<div class="flex justify-between items-center">
-		<h3 class="text-lg font-bold">Participantes ({activePlayers.length} activos{droppedPlayers.length > 0 ? `, ${droppedPlayers.length} dropeados` : ''})</h3>
-		{#if isJudge && tournament.status === 'registration' && !judgeAlreadyJoined}
-			<button
-				class="btn btn-primary btn-sm"
-				disabled={isJoining}
-				onclick={handleJoinTournament}
-			>
-				{#if isJoining}
-					<span class="loading loading-spinner loading-xs"></span>
-				{/if}
-				Unirme al Torneo
+<section aria-labelledby="t-jugadores">
+	<div class="flex min-h-11 items-center justify-between gap-2">
+		<h2 id="t-jugadores" class="text-lg">{plural(players.length, 'jugador', 'jugadores')}{#if retirados > 0}<span class="text-base font-normal text-tenue">, {plural(retirados, 'retirado', 'retirados')}</span>{/if}</h2>
+		{#if abierta && !yaJuego}
+			<button class="btn btn-suave btn-sm toque" disabled={isJoining} onclick={jugarYo}>
+				{#if isJoining}<span class="loading loading-spinner loading-xs"></span>{/if}
+				Yo también juego
 			</button>
 		{/if}
 	</div>
 
-	{#if isJudge && tournament.status === 'registration'}
-		<div class="flex gap-2">
+	{#if abierta}
+		<div class="relative mb-1">
 			<input
 				type="text"
 				bind:value={guestName}
 				maxlength="60"
-				placeholder="Agregar a alguien sin cuenta"
-				aria-label="Nombre del jugador sin cuenta"
-				class="input input-bordered input-sm flex-1 min-w-0"
+				placeholder="Sumar a alguien sin cuenta"
+				aria-label="Nombre de alguien sin cuenta"
+				enterkeyhint="done"
+				class="campo pr-24"
 				onkeydown={(e) => e.key === 'Enter' && handleAddGuest()}
 			/>
-			<button class="btn btn-outline btn-sm" disabled={isAddingGuest || !guestName.trim()} onclick={handleAddGuest}>
-				Agregar
-			</button>
+			{#if guestName.trim()}<button class="btn btn-primary btn-sm toque absolute top-1 right-1" onclick={handleAddGuest}>Agregar</button>{/if}
 		</div>
 	{/if}
 
-	<div class="grid grid-cols-1 gap-3">
-		{#each players as p (p.id)}
-			<div class="card bg-base-300 p-3 rounded-box border border-base-300 flex justify-between items-center {p.status === 'dropped' ? 'opacity-50' : ''}">
-				<div class="flex items-center gap-3">
-					<div class="avatar">
-						<div class="w-10 rounded-full bg-base-200 ring-1 ring-primary flex items-center justify-center text-xs font-bold text-primary">
-							{p.name.charAt(0).toUpperCase()}
-						</div>
+	{#if players.length > 0}
+		<ul class="gap-x-8 {abierta ? 'sm:columns-2' : 'lg:columns-2'}">
+			{#each ordenados as p (p.id)}
+				<li class="flex min-h-11 break-inside-avoid items-center gap-2">
+					<div class="min-w-0 flex-1 py-1 leading-tight wrap-anywhere">
+						<span class={p.status === 'dropped' ? 'text-tenue line-through' : 'font-medium'}>{p.name}</span>{#if p.uid === ''}<span class="text-sm text-tenue">, sin cuenta</span>{/if}
+						{#if emails?.[p.id]}<span class="block text-sm break-all text-tenue">{emails[p.id]}</span>{/if}
 					</div>
-					<div>
-						<p class="font-bold">{p.name}</p>
-						<p class="text-xs opacity-60">{emails[p.id] || (p.uid === '' ? 'Sin cuenta' : '')}</p>
-					</div>
-				</div>
-				<div class="flex items-center gap-2">
-					{#if p.status === 'active'}
-						{#if tournament.status === 'registration'}
-							<button
-								class="btn btn-sm btn-error text-white"
-								disabled={!!isDropping[p.id]}
-								onclick={() => handleRemovePlayer(p.id)}
-							>
-								{#if isDropping[p.id]}
-									<span class="loading loading-spinner loading-xs"></span>
-								{/if}
-								Eliminar
-							</button>
-						{:else if tournament.status === 'playing'}
-							<button
-								class="btn btn-sm btn-warning text-white"
-								disabled={!!isDropping[p.id]}
-								onclick={() => handleDropPlayer(p.id)}
-							>
-								{#if isDropping[p.id]}
-									<span class="loading loading-spinner loading-xs"></span>
-								{/if}
-								Drop
-							</button>
-						{/if}
-					{:else if p.status === 'dropped'}
-						<div class="flex items-center gap-2">
-							<span class="badge badge-ghost">Dropeado</span>
-							{#if tournament.status !== 'completed'}
-							<button
-								class="btn btn-sm btn-outline btn-success"
-								disabled={!!isRestoring[p.id]}
-								onclick={() => handleRestorePlayer(p.id)}
-							>
-								{#if isRestoring[p.id]}
-									<span class="loading loading-spinner loading-xs"></span>
-								{/if}
-								Restaurar
-							</button>
-							{/if}
-						</div>
+					{#if abierta && p.status === 'active'}
+						<button class="boton-icono sm:-mr-3" disabled={ocupado[p.id]} aria-label="Sacar a {p.name}" onclick={() => sacar(p)}><Icono nombre="cerrar" class="size-4" /></button>
+					{:else if p.status === 'dropped' && tournament.status !== 'completed'}
+						<button class="btn btn-ghost btn-sm toque px-2 text-marca" disabled={ocupado[p.id]} aria-label="Volver a sumar a {p.name}" onclick={() => volver(p)}>Volver a sumar</button>
+					{:else if tournament.status === 'playing'}
+						<button class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue" disabled={ocupado[p.id]} aria-label="Retirar a {p.name}" onclick={() => retirar(p)}>Retirar</button>
 					{/if}
-				</div>
-			</div>
-		{/each}
-		{#if players.length === 0}
-			<div class="text-center py-8 opacity-50 italic text-sm">No hay participantes registrados.</div>
+				</li>
+			{/each}
+		</ul>
+		{#if tournament.status === 'playing'}
+			<p class="mt-2 text-sm text-tenue">Quien se retira (drop) no entra en las rondas que siguen, y sus resultados quedan.</p>
 		{/if}
-	</div>
-</div>
+		{#if !emails && players.some((p: Player) => p.uid && p.uid !== tournament.createdBy)}
+			<button class="btn btn-ghost btn-sm toque -ml-2 px-2 font-normal text-tenue" onclick={verEmails}>Ver los emails</button>
+		{/if}
+	{:else}
+		<p class="py-2 text-tenue">Todavía no se anotó nadie.</p>
+	{/if}
+</section>

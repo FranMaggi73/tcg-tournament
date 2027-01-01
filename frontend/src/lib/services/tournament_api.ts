@@ -14,7 +14,7 @@ import {
 	type DocumentReference,
 	type Transaction
 } from 'firebase/firestore';
-import { AvisoError, accion, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
+import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
@@ -63,6 +63,9 @@ async function readAll(tx: Transaction, id: string): Promise<{ rounds: RoundData
 }
 
 const asPlayed = (rounds: RoundData[]) => rounds.map((r) => ({ roundNumber: r.round.roundNumber, matches: r.matches }));
+type Resultado = Pick<Match, 'status' | 'player1Score' | 'player2Score' | 'winnerId'>;
+const mismoResultado = (a: Resultado, b: Resultado) =>
+	a.status === b.status && a.player1Score === b.player1Score && a.player2Score === b.player2Score && (a.winnerId ?? '') === (b.winnerId ?? '');
 const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
 
 /** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
@@ -73,6 +76,66 @@ function writeStandings(tx: Transaction, id: string, players: Player[], rounds: 
 		const changed = (Object.keys(stats) as (keyof PlayerStats)[]).some((k) => stats[k] !== p[k]);
 		if (changed) tx.update(doc(playersRef(id), p.id), { ...stats });
 	}
+}
+
+/** Torneo encontrado con su código. */
+export interface FoundTournament {
+	tournamentId: string;
+	code: string;
+	name: string;
+	/** Se puede anotar gente. */
+	open: boolean;
+	/** Ya terminó: los puestos son los finales. */
+	ended: boolean;
+	/** Ya estoy anotado. Solo se mira si la inscripción está abierta. */
+	alreadyIn: boolean;
+}
+
+/** Se quiso anotar con la inscripción cerrada. Lleva el torneo para poder ofrecer seguirlo. */
+export class InscripcionCerrada extends AvisoError {
+	constructor(readonly torneo: FoundTournament) {
+		super('La inscripción de este torneo ya cerró.');
+	}
+}
+
+async function findByCode(rawCode: string): Promise<FoundTournament> {
+	const user = usuarioActual();
+	const code = rawCode.trim().toLowerCase();
+	const wrong = new AvisoError('El código no existe. Revisalo y probá de nuevo.');
+	if (!/^[a-z0-9]{8}$/.test(code)) throw wrong;
+	const codeDoc = await getDoc(doc(codesRef(), code));
+	if (!codeDoc.exists()) throw wrong;
+	const id = codeDoc.data().tournamentId as string;
+	const t = await getDoc(tournamentRef(id));
+	if (!t.exists()) throw wrong;
+	const { name, status, deleting } = t.data() as Tournament;
+	const open = status === 'registration' && !deleting;
+	// Con la inscripción cerrada no cambia nada: se ahorra la lectura.
+	const alreadyIn = open && !(await leerLista(query(playersRef(id), where('uid', '==', user.uid)))).empty;
+	return { tournamentId: id, code, name, open, ended: status === 'completed', alreadyIn };
+}
+
+async function enroll(found: FoundTournament, name: string): Promise<{ tournamentId: string }> {
+	const { tournamentId: id, code } = found;
+	const user = usuarioActual();
+	const batch = writeBatch(db);
+	batch.set(doc(playersRef(id), user.uid), newPlayer(user.uid, user.uid, name));
+	batch.set(doc(db, 'tournaments', id, 'registrations', user.uid), {
+		uid: user.uid,
+		email: user.email ?? '',
+		code,
+		createdAt: serverTimestamp()
+	});
+	try {
+		await batch.commit();
+	} catch (e) {
+		if (codigoDeError(e) !== 'permission-denied') throw e;
+		// Lo más común es que el juez haya empezado mientras la pantalla estaba abierta.
+		const now = await findByCode(code);
+		if (!now.open) throw new InscripcionCerrada(now);
+		throw e;
+	}
+	return { tournamentId: id };
 }
 
 export const tournamentApi = {
@@ -116,7 +179,8 @@ export const tournamentApi = {
 	ensureInviteCode: (t: Tournament) =>
 		accion(async () => {
 			const { uid } = usuarioActual();
-			const snap = await getDocs(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', t.id)));
+			// Sin señal falla: si no, crearía un segundo código.
+			const snap = await leerLista(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', t.id)));
 			if (!snap.empty) return snap.docs[0].id;
 			const save = async (code: string) => {
 				const batch = writeBatch(db);
@@ -129,32 +193,19 @@ export const tournamentApi = {
 			return t.inviteCode ? save(t.inviteCode).catch(() => save(nuevoCodigo())) : save(nuevoCodigo());
 		}),
 
+	/** Busca el torneo de un código y se fija si ya estoy anotado. Son las mismas lecturas que hace anotarse. */
+	findByCode: (rawCode: string) => accion(() => findByCode(rawCode)),
+
 	joinByCode: (rawCode: string, name: string) =>
 		accion(async () => {
-			const user = usuarioActual();
-			const code = rawCode.trim().toLowerCase();
-			const wrong = new AvisoError('El código no existe. Revisalo y probá de nuevo.');
-			if (!/^[a-z0-9]{8}$/.test(code)) throw wrong;
-			const codeDoc = await getDoc(doc(codesRef(), code));
-			if (!codeDoc.exists()) throw wrong;
-			const id = codeDoc.data().tournamentId as string;
-			const t = await getDoc(tournamentRef(id));
-			if (!t.exists()) throw wrong;
-			if (t.data().status !== 'registration' || t.data().deleting) throw new AvisoError('La inscripción de este torneo ya cerró.');
-			const mine = await getDocs(query(playersRef(id), where('uid', '==', user.uid)));
-			if (!mine.empty) throw new AvisoError('Ya estás en este torneo.');
-
-			const batch = writeBatch(db);
-			batch.set(doc(playersRef(id), user.uid), newPlayer(user.uid, user.uid, name));
-			batch.set(doc(db, 'tournaments', id, 'registrations', user.uid), {
-				uid: user.uid,
-				email: user.email ?? '',
-				code,
-				createdAt: serverTimestamp()
-			});
-			await batch.commit();
-			return { tournamentId: id };
+			const found = await findByCode(rawCode);
+			if (!found.open) throw new InscripcionCerrada(found);
+			if (found.alreadyIn) throw new AvisoError('Ya estás en este torneo.');
+			return enroll(found, name);
 		}),
+
+	/** Anotarse en un torneo que ya se buscó con `findByCode`, sin volver a leerlo. */
+	enroll: (found: FoundTournament, name: string) => accion(() => enroll(found, name)),
 
 	/** El juez se anota a sí mismo. */
 	joinOwnTournament: (id: string, name: string) =>
@@ -252,8 +303,11 @@ export const tournamentApi = {
 			});
 		}),
 
-	/** Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. */
-	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number) =>
+	/**
+	 * Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. Con `visto`, la
+	 * partida como estaba en pantalla, no pisa lo que otro dispositivo haya cargado mientras tanto.
+	 */
+	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number, visto?: Resultado) =>
 		accion(() =>
 			transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
@@ -272,6 +326,10 @@ export const tournamentApi = {
 					winnerId: outcome === 'player1' ? match.player1Id : outcome === 'player2' ? match.player2Id : '',
 					status: 'completed' as const
 				};
+				if (visto && !mismoResultado(match, visto)) {
+					if (mismoResultado(match, result)) return;
+					throw new AvisoError('Otro dispositivo ya cargó esta partida. Fijate el resultado antes de cambiarlo.');
+				}
 
 				// Las rondas viejas no llevaban la cuenta de pendientes: se arma acá.
 				const before =

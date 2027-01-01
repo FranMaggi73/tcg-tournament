@@ -1,202 +1,89 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { avisar, mensajeDe } from '$lib/avisos.svelte';
 	import { friendshipApi } from '$lib/services/friends';
 	import { notificationService } from '$lib/services/notifications';
-	import { authStore } from '$lib/stores/auth.svelte';
 	import { resolveUserProfiles } from '$lib/services/user';
+	import { authStore } from '$lib/stores/auth.svelte';
 	import type { Friendship, Tournament } from '$lib/types/firebase';
+	import Avatar from '$lib/components/ui/Avatar.svelte';
+	import Cargando from '$lib/components/ui/Cargando.svelte';
+	import Dialogo from '$lib/components/ui/Dialogo.svelte';
 
-	let { tournament, inviteCode, onClose } = $props<{
-		tournament: Tournament,
-		inviteCode: string,
-		onClose: () => void
-	}>();
+	let { tournament, inviteCode, onClose } = $props<{ tournament: Tournament; inviteCode: string; onClose: () => void }>();
 
-	let friends = $state<Friendship[]>([]);
-	let friendProfiles = $state<Record<string, { displayName: string; photoURL: string | null } | null>>({});
-	let selectedFriendIds = $state<string[]>([]);
-	let isLoading = $state(true);
+	let friends = $state<{ uid: string; friendshipId: string; nombre: string; foto: string | null }[] | null>(null);
+	let elegidos = $state<string[]>([]);
 	let isSending = $state(false);
 	let errorMessage = $state('');
-	let loadFailed = $state(false);
-	let successCount = $state(0);
+
+	const otro = (f: Friendship) => (f.user1Id === authStore.user?.uid ? f.user2Id : f.user1Id);
 
 	async function loadFriends() {
+		errorMessage = '';
 		try {
-			isLoading = true;
-			loadFailed = false;
-			const result = await friendshipApi.getFriends();
-			friends = result ?? [];
-			const uids = friends.map(f => f.user1Id === authStore.user?.uid ? f.user2Id : f.user1Id);
-			const resolved = await resolveUserProfiles(uids);
-			friendProfiles = resolved as Record<string, { displayName: string; photoURL: string | null } | null>;
-		} catch (e: any) {
-			loadFailed = true;
-			errorMessage = e.message?.includes('fetch')
-				? 'No se pudo conectar al servidor.'
-				: 'Error cargando amigos: ' + e.message;
-		} finally {
-			isLoading = false;
+			const lista = await friendshipApi.getFriends();
+			const perfiles = await resolveUserProfiles(lista.map(otro));
+			friends = lista
+				.map((f) => ({ uid: otro(f), friendshipId: f.id, nombre: perfiles[otro(f)]?.displayName || 'Jugador', foto: perfiles[otro(f)]?.photoURL ?? null }))
+				.sort((a, b) => a.nombre.localeCompare(b.nombre));
+		} catch (e) {
+			errorMessage = mensajeDe(e);
 		}
 	}
-
 	onMount(loadFriends);
 
 	async function handleSend() {
-		if (selectedFriendIds.length === 0) return;
+		if (!friends || elegidos.length === 0 || isSending) return;
 		isSending = true;
 		errorMessage = '';
-		try {
-			const senderId = authStore.user?.uid;
-			if (!senderId) throw new Error('Usuario no autenticado');
-			const chosen = friends.filter(f => selectedFriendIds.includes(getFriendUid(f)));
-			const results = await Promise.allSettled(
-				chosen.map(f => notificationService.sendInvite(getFriendUid(f), f.id, tournament, inviteCode))
-			);
-			const failed = chosen.filter((_, i) => results[i].status === 'rejected');
-			if (failed.length > 0) {
-				// Quedan marcados solo los que fallaron.
-				selectedFriendIds = failed.map(getFriendUid);
-				const reason = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
-				const names = failed.map(f => friendProfiles[getFriendUid(f)]?.displayName || 'Usuario').join(', ');
-				throw new Error(`${names}: ${reason?.message}`);
-			}
-			successCount = chosen.length;
-			setTimeout(onClose, 1200);
-		} catch (e: any) {
-			errorMessage = 'No se pudo invitar a ' + e.message;
-		} finally {
-			isSending = false;
+		const chosen = friends.filter((f) => elegidos.includes(f.uid));
+		const results = await Promise.allSettled(chosen.map((f) => notificationService.sendInvite(f.uid, f.friendshipId, tournament, inviteCode)));
+		isSending = false;
+		const failed = chosen.filter((_, i) => results[i].status === 'rejected');
+		if (failed.length === 0) {
+			avisar(chosen.length === 1 ? 'Invitación enviada.' : `${chosen.length} invitaciones enviadas.`);
+			onClose();
+			return;
 		}
-	}
-
-	function toggleFriend(uid: string) {
-		selectedFriendIds = selectedFriendIds.includes(uid)
-			? selectedFriendIds.filter(id => id !== uid)
-			: [...selectedFriendIds, uid];
-	}
-
-	function getFriendUid(f: Friendship) {
-		return f.user1Id === authStore.user?.uid ? f.user2Id : f.user1Id;
-	}
-
-	function initials(name: string) {
-		return name.trim().charAt(0).toUpperCase() || '?';
+		// Quedan marcados solo los que fallaron.
+		elegidos = failed.map((f) => f.uid);
+		const reason = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
+		errorMessage = `No se pudo invitar a ${failed.map((f) => f.nombre).join(', ')}: ${mensajeDe(reason)}`;
 	}
 </script>
 
-<!-- Backdrop: sin backdrop-blur (muy costoso en mobile) -->
-<div
-	class="fixed inset-0 z-40 bg-black/65"
-	role="button"
-	tabindex="-1"
-	onclick={onClose}
-	onkeydown={(e) => e.key === 'Escape' && onClose()}
-></div>
+<Dialogo titulo="Invitar amigos" {onClose}>
+	{#if friends && friends.length > 0}
+		<ul>
+			{#each friends as f (f.uid)}
+				<li>
+					<label class="-mx-1 flex min-h-11 cursor-pointer items-center gap-3 rounded-field px-1 hover:bg-base-200">
+						<input type="checkbox" class="checkbox checkbox-primary checkbox-sm border-contorno" value={f.uid} bind:group={elegidos} disabled={isSending} />
+						<Avatar nombre={f.nombre} foto={f.foto} class="size-8 text-sm" />
+						<span class="min-w-0 wrap-anywhere">{f.nombre}</span>
+					</label>
+				</li>
+			{/each}
+		</ul>
+	{:else if friends}
+		<p class="text-tenue">Todavía no tenés amigos en la app. Podés mandar el link del torneo por WhatsApp, o sumar amigos desde tu perfil.</p>
+	{:else if !errorMessage}
+		<Cargando texto="Buscando a tus amigos…" />
+	{/if}
+	{#if errorMessage}<p class="mt-3 text-error" role="alert">{errorMessage}</p>{/if}
 
-<!-- Modal -->
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
-	<div class="w-full max-w-sm bg-base-200 border border-base-300 rounded-xl shadow-2xl pointer-events-auto flex flex-col" style="max-height: 90vh">
-
-		<!-- Header -->
-		<div class="flex items-center justify-between px-5 pt-5 pb-4 border-b border-base-300 shrink-0">
-			<div>
-				<h3 class="text-base font-bold">Invitar Amigos</h3>
-				<p class="text-xs text-base-content/50 mt-0.5">Torneo: <span class="text-primary font-medium">{tournament?.name}</span></p>
-			</div>
-			<button class="btn btn-ghost btn-sm btn-circle" onclick={onClose}>
-				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-				</svg>
+	{#snippet acciones()}
+		{#if friends && friends.length > 0}
+			<button class="btn btn-primary" onclick={handleSend} disabled={isSending || elegidos.length === 0}>
+				{#if isSending}<span class="loading loading-spinner loading-sm"></span>{/if}
+				{elegidos.length > 1 ? `Invitar a ${elegidos.length}` : 'Invitar'}
 			</button>
-		</div>
-
-		<div class="px-5 pt-3 shrink-0">
-			<p class="text-xs text-base-content/40 uppercase tracking-wide">Amigos aceptados</p>
-		</div>
-
-		<!-- Friends list -->
-		<div class="flex-1 overflow-y-auto px-5 py-3 min-h-0">
-			{#if isLoading}
-				<div class="flex justify-center items-center py-10">
-					<span class="loading loading-ring loading-md text-primary"></span>
-				</div>
-
-			{:else if loadFailed}
-				<div class="text-center py-8">
-					<p class="text-sm text-error/80 mb-3">{errorMessage}</p>
-					<button class="btn btn-outline btn-sm" onclick={loadFriends}>Reintentar</button>
-				</div>
-
-			{:else if friends.length === 0}
-				<div class="text-center py-10">
-					<p class="text-2xl mb-2">🤝</p>
-					<p class="text-sm text-base-content/50 mb-3">No tenés amigos aceptados aún.</p>
-					<a href="/profile" class="btn btn-sm btn-outline btn-primary" onclick={onClose}>Agregar amigos</a>
-				</div>
-
-			{:else}
-				<div class="space-y-1">
-					{#each friends as friend (friend.id)}
-						{@const friendUid = getFriendUid(friend)}
-						{@const profile = friendProfiles[friendUid]}
-						{@const isSelected = selectedFriendIds.includes(friendUid)}
-						{@const name = profile?.displayName || 'Usuario'}
-
-						<button
-							class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border {isSelected ? 'bg-primary/15 border-primary/40' : 'hover:bg-base-300 border-transparent'}"
-							style="transition: background-color 0.1s"
-							onclick={() => toggleFriend(friendUid)}
-						>
-							<div class="shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center {isSelected ? 'bg-primary border-primary' : 'border-base-content/30'}">
-								{#if isSelected}
-									<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 text-primary-content" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-									</svg>
-								{/if}
-							</div>
-							<div class="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-xs font-bold {profile?.photoURL ? 'overflow-hidden' : 'bg-primary/20 text-primary'}">
-								{#if profile?.photoURL}
-									<img src={profile.photoURL} alt={name} class="w-full h-full object-cover" />
-								{:else}
-									{initials(name)}
-								{/if}
-							</div>
-							<span class="text-sm font-medium flex-1 truncate {isSelected ? 'text-primary' : ''}">{name}</span>
-						</button>
-					{/each}
-				</div>
-			{/if}
-		</div>
-
-		{#if errorMessage && !loadFailed}
-			<div class="px-5 shrink-0">
-				<div class="alert alert-error py-2 text-xs"><span>{errorMessage}</span></div>
-			</div>
+		{:else if friends}
+			<a class="btn btn-primary" href="/profile">Ir a mi perfil</a>
+		{:else if errorMessage}
+			<button class="btn btn-primary" onclick={loadFriends}>Probar de nuevo</button>
 		{/if}
-
-		<!-- Footer -->
-		<div class="px-5 py-4 border-t border-base-300 shrink-0">
-			{#if successCount > 0}
-				<div class="alert alert-success py-2.5 text-sm">
-					¡{successCount} invitación{successCount !== 1 ? 'es' : ''} enviada{successCount !== 1 ? 's' : ''}!
-				</div>
-			{:else}
-				<div class="flex gap-2">
-					<button class="btn btn-ghost flex-1 btn-sm" onclick={onClose} disabled={isSending}>Cancelar</button>
-					<button
-						class="btn btn-primary flex-1 btn-sm"
-						onclick={handleSend}
-						disabled={isSending || selectedFriendIds.length === 0}
-					>
-						{#if isSending}
-							<span class="loading loading-spinner loading-xs"></span>
-						{:else}
-							Enviar {#if selectedFriendIds.length > 0}({selectedFriendIds.length}){/if}
-						{/if}
-					</button>
-				</div>
-			{/if}
-		</div>
-	</div>
-</div>
+		<button class="btn btn-ghost" onclick={onClose} disabled={isSending}>Cancelar</button>
+	{/snippet}
+</Dialogo>

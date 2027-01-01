@@ -1,5 +1,5 @@
 import { auth, db } from '$lib/services/firebase';
-import { runTransaction, type Transaction } from 'firebase/firestore';
+import { getDocs, runTransaction, type Query, type Transaction } from 'firebase/firestore';
 
 /** Error con un texto pensado para mostrarle a la persona. */
 export class AvisoError extends Error {}
@@ -27,6 +27,18 @@ export async function accion<T>(hacer: () => Promise<T>): Promise<T> {
 		throw new AvisoError(TEXTOS[codigoDeError(e)] ?? 'Algo salió mal. Probá de nuevo.');
 	}
 }
+
+/**
+ * `getDocs` que no confunde «no hay nada» con «no hay señal»: sin conexión, Firestore responde con lo que tenga
+ * guardado el celular, y si nunca se leyó es una lista vacía.
+ */
+export async function leerLista(consulta: Query) {
+	const snap = await getDocs(consulta);
+	if (snap.empty && snap.metadata.fromCache) throw sinConexion();
+	return snap;
+}
+
+export const sinConexion = () => Object.assign(new Error('Sin conexión'), { code: 'unavailable' });
 
 export function usuarioActual() {
 	const user = auth.currentUser;

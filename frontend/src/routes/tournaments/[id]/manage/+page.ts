@@ -11,12 +11,12 @@ export async function load({ params }) {
 
 	// Role check: must be logged in
 	if (!authStore.user) {
-		throw redirect(302, '/');
+		throw redirect(302, `/login?volver=/tournaments/${id}/manage`);
 	}
 
 	const tournament = await getTournament(id);
 	if (!tournament) {
-		throw redirect(302, '/tournaments/manage');
+		throw redirect(302, '/');
 	}
 
 	// Role check: must be the judge

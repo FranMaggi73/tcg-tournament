@@ -30,7 +30,6 @@
 	},
 	"dependencies": {
 		"daisyui": "^5.5.19",
-		"firebase": "^12.12.0",
-		"heroicons": "^2.2.0"
+		"firebase": "^12.12.0"
 	}
 }

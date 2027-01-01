@@ -1,63 +1,180 @@
 <script lang="ts">
-	import { authStore } from '$lib/stores/auth.svelte';
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { ponerEnBarra } from '$lib/barra.svelte';
+	import { avisar, avisarError, mensajeDe } from '$lib/avisos.svelte';
+	import { miNombre } from '$lib/services/anotarse';
+	import { notificationService } from '$lib/services/notifications';
+	import { tournamentApi } from '$lib/services/tournament_api';
+	import type { MyTournament } from '$lib/services/tournament';
+	import { cargarMisTorneos, misTorneos, olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { descartarInvitacion, invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
+	import { leerCodigo, plural } from '$lib/textos';
+	import type { Notification } from '$lib/types/firebase';
+	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
+	import FilaTorneo from '$lib/components/tournaments/FilaTorneo.svelte';
+	import Cargando from '$lib/components/ui/Cargando.svelte';
+	import Icono from '$lib/components/ui/Icono.svelte';
+	import Vacio from '$lib/components/ui/Vacio.svelte';
 
-	const features = [
-		{
-			icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
-			title: 'Sistema Suizo',
-			desc: 'Pairings automáticos y desempates del reglamento oficial.'
-		},
-		{
-			icon: 'M13 10V3L4 14h7v7l9-11h-7z',
-			title: 'Tiempo Real',
-			desc: 'Standings y resultados actualizados al instante para todos.'
-		},
-		{
-			icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z',
-			title: 'Amigos e Invitaciones',
-			desc: 'Invitá amigos directo a tus torneos con un clic.'
-		},
-	];
+	let creando = $state(false);
+	let codigo = $state('');
+	let anotando = $state(false);
+	let errorCodigo = $state('');
+	let respondiendo = $state('');
+	let verTodos = $state(false);
+
+	onMount(cargarMisTorneos);
+	ponerEnBarra({ acciones: crear });
+
+	// Se dibuja todo junto, así nada se corre justo cuando alguien va a tocar un botón.
+	let listo = $state(false);
+	$effect(() => {
+		if ((misTorneos.lista || misTorneos.fallo) && !invitationCountStore.isLoading) listo = true;
+	});
+
+	const TERMINADOS_A_LA_VISTA = 4;
+	const conEstado = (status: string) => (misTorneos.lista ?? []).filter((m) => m.tournament.status === status);
+	const enJuego = $derived(conEstado('playing'));
+	const abiertos = $derived(conEstado('registration'));
+	// Del más nuevo al más viejo.
+	const fecha = (d: unknown) => (d as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
+	const terminados = $derived(conEstado('completed').sort((a, b) => fecha(b.tournament.date) - fecha(a.tournament.date)));
+	const invitaciones = $derived(invitationCountStore.invites);
+
+	async function anotarme() {
+		if (!codigo.trim() || anotando) return;
+		anotando = true;
+		errorCodigo = '';
+		try {
+			const t = await tournamentApi.findByCode(leerCodigo(codigo));
+			if (t.open && !t.alreadyIn) {
+				await tournamentApi.enroll(t, await miNombre());
+				olvidarMisTorneos();
+				descartarInvitacion(t.tournamentId);
+				avisar('Listo, ya estás en el torneo.');
+			} else {
+				avisar(t.alreadyIn ? 'Ya estabas en este torneo.' : 'La inscripción ya cerró, pero podés seguirlo.');
+			}
+			await goto(`/tournaments/${t.tournamentId}`);
+		} catch (e) {
+			errorCodigo = mensajeDe(e);
+		} finally {
+			anotando = false;
+		}
+	}
+
+	async function responder(invitacion: Notification, acepta: boolean) {
+		if (respondiendo) return;
+		respondiendo = invitacion.id;
+		try {
+			if (acepta) await notificationService.acceptInvite(invitacion, await miNombre());
+			else await notificationService.rejectInvite(invitacion.id);
+			await refreshInvitationCount({
+				notifications: invitaciones.filter((n) => n.id !== invitacion.id),
+				pendingRequestsCount: invitationCountStore.requests
+			});
+			if (acepta) {
+				olvidarMisTorneos();
+				avisar('Listo, ya estás en el torneo.');
+				await goto(`/tournaments/${invitacion.tournamentId}`);
+			}
+		} catch (e) {
+			avisarError(e);
+		} finally {
+			respondiendo = '';
+		}
+	}
 </script>
 
-<div class="min-h-screen bg-base-100 flex flex-col items-center justify-center px-5 py-12">
-	<!-- Hero -->
-	<section class="flex flex-col items-center text-center px-5 max-w-lg mx-auto w-full">
-		<div class="inline-flex items-center gap-2 px-3 py-1 bg-primary/10 border border-primary/20 rounded-full text-primary text-xs font-bold tracking-widest uppercase mb-5">
-			<span class="w-1.5 h-1.5 rounded-full bg-primary"></span>
-			Para duelistas
-		</div>
+<svelte:head><title>Torneos · YGO Hub</title></svelte:head>
 
-		<h1 class="text-4xl sm:text-5xl font-black leading-tight mb-4">
-			<span class="text-primary">El hub</span><br>
-			<span class="text-base-content">de tu comunidad</span>
-		</h1>
+{#snippet crear()}<button class="btn btn-ghost btn-sm toque px-2 text-marca" onclick={() => (creando = true)}><Icono nombre="mas" class="size-4" />Crear</button>{/snippet}
 
-		<p class="text-base-content/55 text-base max-w-sm leading-relaxed mb-8">
-			Torneos suizos y gestión de amigos. Todo en tiempo real.
-		</p>
+<!-- Cada renglón dice en qué está su torneo: los títulos de grupo quedan para quien usa lector de pantalla. -->
+{#snippet grupo(titulo: string, filas: MyTournament[])}
+	<section>
+		<h2 class="sr-only">{titulo}</h2>
+		<ul>
+			{#each filas as entrada (entrada.tournament.id)}<FilaTorneo {entrada} codigo={entrada.isJudge && entrada.tournament.status === 'registration' ? misTorneos.codigos[entrada.tournament.id] : ''} />{/each}
+		</ul>
 	</section>
+{/snippet}
 
-	<div class="h-px bg-base-300 max-w-lg mx-auto w-full"></div>
+{#snippet anotarse()}
+	<!-- El botón aparece recién cuando hay algo escrito. -->
+	<form class="relative" onsubmit={(e) => (e.preventDefault(), anotarme())}>
+		<input
+			type="text"
+			class="campo pr-24"
+			placeholder="Anotate con un código o link"
+			aria-label="Código o link para anotarte"
+			autocapitalize="none"
+			autocomplete="off"
+			spellcheck="false"
+			enterkeyhint="go"
+			bind:value={codigo}
+			aria-invalid={!!errorCodigo}
+			aria-describedby={errorCodigo ? 'codigo-error' : undefined}
+		/>
+		{#if codigo.trim()}
+			<button class="btn btn-primary btn-sm toque absolute top-1 right-1" disabled={anotando}>
+				{#if anotando}<span class="loading loading-spinner loading-xs"></span>{/if}Anotarme
+			</button>
+		{/if}
+		{#if errorCodigo}<p id="codigo-error" class="pt-1 text-sm text-error" role="alert">{errorCodigo}</p>{/if}
+	</form>
+{/snippet}
 
-	<!-- Features -->
-	<section class="px-5 py-10 max-w-lg mx-auto w-full">
-		<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-			{#each features as feat}
-				<div class="flex items-start gap-3 p-4 rounded-xl bg-base-200 border border-base-300">
-					<div class="w-8 h-8 shrink-0 rounded-lg bg-primary/15 flex items-center justify-center mt-0.5">
-						<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-							<path stroke-linecap="round" stroke-linejoin="round" d={feat.icon} />
-						</svg>
-					</div>
-					<div>
-						<p class="font-bold text-sm text-base-content">{feat.title}</p>
-						<p class="text-xs text-base-content/50 mt-0.5 leading-relaxed">{feat.desc}</p>
-					</div>
-				</div>
-			{/each}
+{#snippet invitados()}
+	{#if invitaciones.length > 0 || invitationCountStore.requests > 0}
+		<section aria-labelledby="t-invitaciones">
+			<h2 id="t-invitaciones" class="sr-only">Te invitaron</h2>
+			<ul>
+				{#each invitaciones as n (n.id)}
+					<li class="flex min-h-11 items-center gap-1">
+						<span class="min-w-0 flex-1 truncate" title={n.tournamentName}>Te invitaron a <span class="font-medium">{n.tournamentName}</span></span>
+						<button class="boton-icono" aria-label="No voy a {n.tournamentName}" title="No voy" disabled={!!respondiendo} onclick={() => responder(n, false)}><Icono nombre="cerrar" class="size-4" /></button>
+						<button class="btn btn-suave btn-sm toque" disabled={!!respondiendo} onclick={() => responder(n, true)}>
+							{#if respondiendo === n.id}<span class="loading loading-spinner loading-xs"></span>{/if}Anotarme
+						</button>
+					</li>
+				{/each}
+				{#if invitationCountStore.requests > 0}
+					<li><a href="/profile" class="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-field px-2 hover:bg-base-200 active:bg-base-300">{plural(invitationCountStore.requests, 'solicitud de amistad', 'solicitudes de amistad')}<Icono nombre="adelante" class="size-4 text-contorno" /></a></li>
+				{/if}
+			</ul>
+		</section>
+	{/if}
+{/snippet}
+
+{#if !listo}<Cargando texto="Buscando tus torneos…" />{/if}
+<!-- Lo que se está jugando manda. En la computadora va a la izquierda y todo lo demás, al costado. -->
+<div class="pagina {listo ? '' : 'hidden'}">
+	<h1 class="sr-only">Torneos</h1>
+	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[1fr_22rem]' : 'max-w-2xl'}">
+		{#if enJuego.length > 0}{@render grupo('En juego', enJuego)}{/if}
+		<div class="grid gap-2">
+			{@render anotarse()}
+			{@render invitados()}
+			{#if misTorneos.fallo && !misTorneos.lista}
+				<Vacio titulo="No se pudieron leer tus torneos">
+					<p>Revisá internet y probá de nuevo.</p>
+					<button class="btn btn-primary btn-sm toque" onclick={cargarMisTorneos}>Probar de nuevo</button>
+				</Vacio>
+			{:else if misTorneos.lista?.length === 0}
+				<Vacio titulo="Todavía no jugaste ningún torneo"><p>Anotate con un código o creá uno.</p></Vacio>
+			{:else}
+				{#if abiertos.length > 0}{@render grupo('Inscripción abierta', abiertos)}{/if}
+				{#if terminados.length > 0}
+					{@render grupo('Terminados', verTodos ? terminados : terminados.slice(0, TERMINADOS_A_LA_VISTA))}
+					{#if !verTodos && terminados.length > TERMINADOS_A_LA_VISTA}
+						<button class="btn btn-ghost btn-sm toque -mt-2 justify-self-start font-normal text-tenue" onclick={() => (verTodos = true)}>Ver los {terminados.length} terminados</button>
+					{/if}
+				{/if}
+			{/if}
 		</div>
-	</section>
-
+	</div>
 </div>
+
+{#if creando}<CreateTournamentModal onClose={() => (creando = false)} />{/if}
