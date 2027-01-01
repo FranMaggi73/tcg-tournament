@@ -11,7 +11,9 @@ export default defineConfig({
 	},
 	test: {
 		expect: { requireAssertions: true },
-		environment: 'node',
-		include: ['tests/unidad/**/*.test.ts']
+		projects: [
+			{ extends: true, test: { name: 'unidad', environment: 'node', include: ['tests/unidad/**/*.test.ts'], exclude: ['**/*.navegador.test.ts'] } },
+			{ extends: true, resolve: { conditions: ['browser'] }, test: { name: 'navegador', environment: './tests/unidad/navegador.ts', include: ['tests/unidad/**/*.navegador.test.ts'] } }
+		]
 	}
 });

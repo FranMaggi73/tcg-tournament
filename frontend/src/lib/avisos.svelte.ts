@@ -10,6 +10,8 @@ export interface Aviso {
 export interface Pregunta {
 	titulo: string;
 	texto: string;
+	/** Renglones aparte, debajo del texto. */
+	lista?: string[];
 	/** Lo que dice el botón que confirma: la acción, no «Sí». */
 	boton: string;
 	/** No se puede deshacer. */
@@ -50,6 +52,19 @@ export function confirmar(pregunta: Pregunta): Promise<boolean> {
 			}
 		};
 	});
+}
+
+/** En el celular se abre el menú para compartir; en la computadora se copia. */
+export const comparteDirecto = () => !!navigator.share && matchMedia('(pointer: coarse)').matches;
+
+export async function compartir(texto: string, listo: string) {
+	if (!comparteDirecto()) return copiar(texto, listo);
+	try {
+		await navigator.share({ text: texto });
+	} catch (e) {
+		// Cerró el menú sin elegir.
+		if ((e as Error)?.name !== 'AbortError') await copiar(texto, listo);
+	}
 }
 
 /** Copia un texto y avisa cómo salió. */

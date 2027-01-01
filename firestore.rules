@@ -64,6 +64,35 @@ service cloud.firestore {
       return torneo(id).status == 'playing' && torneoDespues(id).currentRound == torneo(id).currentRound - 1;
     }
 
+    // ── Reloj de la ronda ──
+    // Un sello es la hora de este envío, puesta por el servidor, o el que ya estaba. Nadie escribe una hora a mano.
+    function selloValido(nuevoSello, viejoSello) { return nuevoSello is timestamp && (nuevoSello == request.time || nuevoSello == viejoSello); }
+    function relojValido(c, antes, rondaId) {
+      return c is map && c.keys().hasOnly(['roundId', 'left', 'startedAt', 'pausedAt']) && c.keys().hasAll(['roundId', 'left', 'startedAt', 'pausedAt']) &&
+        rondaId != '' && c.roundId == rondaId &&
+        c.left is int && c.left >= 0 && c.left <= 10800000 && // 3 horas, en milisegundos
+        selloValido(c.startedAt, antes.get('startedAt', null)) &&
+        (c.pausedAt == null || selloValido(c.pausedAt, antes.get('pausedAt', null)));
+    }
+    function mueveReloj() {
+      return resource.data.status == 'playing' && cambiados().hasOnly(['clock']) &&
+        (!('clock' in nuevo()) || relojValido(nuevo().clock, resource.data.get('clock', {}), resource.data.get('currentRoundId', '')));
+    }
+    // Este mismo envío cierra la ronda en curso porque su reloj llegó a cero, según la hora del servidor: avanza o finaliza,
+    // y las partidas sin resultado quedan todas juntas como doble derrota.
+    function cierraPorTiempo(id, rondaId) {
+      let t = torneo(id);
+      return t.status == 'playing' && t.get('currentRoundId', '') == rondaId && t.get('clock', null) != null &&
+        t.clock.roundId == rondaId && t.clock.pausedAt == null &&
+        request.time >= t.clock.startedAt + duration.value(t.clock.left, 'ms') &&
+        (avanzando(id) || torneoDespues(id).status == 'completed') &&
+        getAfter(rondaPath(id, rondaId)).data.pending == 0;
+    }
+    // Al cambiar de ronda o finalizar, el reloj solo se puede sacar o dejar como estaba.
+    function cambiaSolo(campos) {
+      return cambiados().hasOnly(campos.concat(['clock'])) && (!('clock' in cambiados()) || !('clock' in nuevo()));
+    }
+
     function torneoNuevo(id, d) {
       return d.keys().hasOnly(['id', 'name', 'createdBy', 'date', 'status', 'currentRound', 'currentRoundId', 'totalRounds', 'format']) &&
         d.id == id && d.createdBy == request.auth.uid && texto(d.name, 1, 100) && d.date == request.time &&
@@ -79,15 +108,15 @@ service cloud.firestore {
     }
     function avanzaRonda(id) {
       return resource.data.status == 'playing' && nuevo().status == 'playing' &&
-        cambiados().hasOnly(['currentRound', 'currentRoundId', 'totalRounds']) &&
+        cambiaSolo(['currentRound', 'currentRoundId', 'totalRounds']) &&
         nuevo().currentRound == resource.data.currentRound + 1 &&
         nuevo().totalRounds is int && nuevo().totalRounds >= 1 && nuevo().totalRounds <= 20 &&
-        rondaTerminada(id, resource.data) &&
+        (rondaTerminada(id, resource.data) || cierraPorTiempo(id, resource.data.currentRoundId)) &&
         !exists(rondaPath(id, nuevo().currentRoundId)) &&
         getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound;
     }
     function vuelveRonda(id) {
-      return resource.data.status == 'playing' && cambiados().hasOnly(['status', 'currentRound', 'currentRoundId', 'totalRounds']) &&
+      return resource.data.status == 'playing' && cambiaSolo(['status', 'currentRound', 'currentRoundId', 'totalRounds']) &&
         nuevo().totalRounds is int && nuevo().totalRounds >= 0 && nuevo().totalRounds <= 20 &&
         ((resource.data.currentRound == 0 && nuevo().currentRound == 0 && nuevo().status == 'registration') ||
          (nuevo().currentRound == resource.data.currentRound - 1 &&
@@ -97,7 +126,7 @@ service cloud.firestore {
             getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound)));
     }
     function finaliza() {
-      return resource.data.status == 'playing' && nuevo().status == 'completed' && cambiados().hasOnly(['status']);
+      return resource.data.status == 'playing' && nuevo().status == 'completed' && cambiaSolo(['status']);
     }
     function empiezaABorrar() {
       return resource.data.status != 'playing' && nuevo().deleting == true && cambiados().hasOnly(['deleting']);
@@ -108,7 +137,7 @@ service cloud.firestore {
       allow list: if soy(resource.data.createdBy);
       allow create: if conSesion() && torneoNuevo(tournamentId, nuevo());
       allow update: if soy(resource.data.createdBy) && (editaInscripcion() || cierraInscripcion() ||
-        avanzaRonda(tournamentId) || vuelveRonda(tournamentId) || finaliza() || empiezaABorrar());
+        avanzaRonda(tournamentId) || vuelveRonda(tournamentId) || finaliza() || mueveReloj() || empiezaABorrar());
       allow delete: if soy(resource.data.createdBy) && borrando(resource.data);
 
       function jugadorNuevo(d, playerId) {
@@ -169,7 +198,8 @@ service cloud.firestore {
           cambiados().hasOnly(['pending', 'version', 'status']) &&
           nuevo().version == resource.data.get('version', 0) + 1 &&
           nuevo().pending is int && nuevo().pending >= 0 &&
-          (!('pending' in resource.data) || nuevo().pending == resource.data.pending || nuevo().pending == resource.data.pending - 1) &&
+          (!('pending' in resource.data) || nuevo().pending == resource.data.pending || nuevo().pending == resource.data.pending - 1 ||
+            cierraPorTiempo(tournamentId, roundId)) &&
           nuevo().status == (nuevo().pending == 0 ? 'completed' : 'playing');
         allow delete: if esJuez(tournamentId) && (borrando(torneo(tournamentId)) ||
           (volviendo(tournamentId) && resource.data.roundNumber > torneoDespues(tournamentId).currentRound));
@@ -206,7 +236,10 @@ service cloud.firestore {
             resultadoValido(torneo(tournamentId).format, nuevo()) &&
             rondaDespues().version == rondaAntes().get('version', 0) + 1 &&
             (!('pending' in rondaAntes()) ||
-              rondaDespues().pending == rondaAntes().pending - (resource.data.status == 'completed' ? 0 : 1));
+              rondaDespues().pending == rondaAntes().pending - (resource.data.status == 'completed' ? 0 : 1) ||
+              // Nunca toca un resultado cargado.
+              (resource.data.status == 'scheduled' && nuevo().winnerId == '' && nuevo().player1Score == 0 && nuevo().player2Score == 0 &&
+                cierraPorTiempo(tournamentId, roundId)));
           allow delete: if esJuez(tournamentId) && (borrando(torneo(tournamentId)) ||
             (volviendo(tournamentId) && !existsAfter(rondaPath(tournamentId, roundId))));
         }

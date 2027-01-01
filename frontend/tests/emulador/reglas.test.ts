@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import {
-	collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, increment, query, serverTimestamp, setDoc, updateDoc, where, writeBatch, type Firestore
+	collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, increment, query, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch, type Firestore
 } from 'firebase/firestore';
 import { abrirEntorno, base, cerrarEntorno, email, sinReglas } from './entorno';
 
@@ -317,6 +317,155 @@ describe('rondas y resultados', () => {
 		await poner('tournaments/t', { status: 'completed' });
 		await no(updateDoc(ref(juez()), { ...fila, wins: 2, totalScore: 6 }));
 		await no(updateDoc(ref(juez()), { status: 'active' }));
+	});
+});
+
+describe('reloj de la ronda', () => {
+	const ref = (db: Firestore) => doc(db, 'tournaments/t');
+	const MIN = 60_000;
+	const nuevo = (extra = {}) => ({ roundId: 'r1', left: 50 * MIN, startedAt: serverTimestamp(), pausedAt: null, ...extra });
+	const guardado = async () => (await getDoc(ref(juez()))).data()!.clock;
+
+	it('el juez lo arranca, pausa, sigue, suma y saca', async () => {
+		await enJuego();
+		await si(updateDoc(ref(juez()), { clock: nuevo() }));
+		await si(updateDoc(ref(juez()), { clock: { ...(await guardado()), pausedAt: serverTimestamp() } }));
+		await si(updateDoc(ref(juez()), { clock: { ...(await guardado()), left: 55 * MIN } }));
+		await si(updateDoc(ref(juez()), { clock: nuevo({ left: 20 * MIN }) }));
+		await si(updateDoc(ref(juez()), { clock: { ...(await guardado()), left: 0 } }));
+		await si(updateDoc(ref(juez()), { clock: deleteField() }));
+	});
+	it('un jugador, un ajeno o alguien sin sesión no lo tocan; con sesión se ve', async () => {
+		await enJuego();
+		for (const db of [ana(), base('ajeno'), nadie()]) await no(updateDoc(ref(db), { clock: nuevo() }));
+		await updateDoc(ref(juez()), { clock: nuevo() });
+		const c = await guardado();
+		for (const db of [ana(), base('ajeno'), nadie()]) {
+			await no(updateDoc(ref(db), { clock: { ...c, pausedAt: serverTimestamp() } }));
+			await no(updateDoc(ref(db), { 'clock.left': 0 }));
+			await no(updateDoc(ref(db), { clock: deleteField() }));
+		}
+		await si(getDoc(ref(ana())));
+		await no(getDoc(ref(nadie())));
+	});
+	it('no acepta valores raros, campos de más ni de menos', async () => {
+		await enJuego();
+		for (const malo of [
+			{ left: -1 }, { left: 180 * MIN + 1 }, { left: 1.5 }, { left: '50' }, { left: null }, { left: NaN }, { roundId: 'r2' }, { roundId: '' }, { roundId: 5 },
+			{ startedAt: null }, { startedAt: 'hoy' }, { startedAt: Date.now() }, { startedAt: new Date() }, { startedAt: new Date(Date.now() + DIA) }, { startedAt: new Date(0) },
+			{ pausedAt: new Date() }, { pausedAt: 'ya' }, { pausedAt: 0 }, { pausedAt: true }, { mensaje: 'hola' }, { email: email('ana') }
+		]) await no(updateDoc(ref(juez()), { clock: nuevo(malo) }));
+		for (const malo of [null, 'hola', 50, [], {}]) await no(updateDoc(ref(juez()), { clock: malo }));
+		for (const campo of ['roundId', 'left', 'startedAt', 'pausedAt']) {
+			const incompleto: Record<string, unknown> = nuevo();
+			delete incompleto[campo];
+			await no(updateDoc(ref(juez()), { clock: incompleto }));
+		}
+		await si(updateDoc(ref(juez()), { clock: nuevo({ left: 180 * MIN }) }));
+		// Las horas que ya estaban se conservan o se renuevan: no se cambian por otras.
+		const c = await guardado();
+		await no(updateDoc(ref(juez()), { clock: { ...c, startedAt: Timestamp.fromMillis(c.startedAt.toMillis() - MIN) } }));
+		await no(updateDoc(ref(juez()), { clock: { ...c, pausedAt: Timestamp.fromMillis(c.startedAt.toMillis() + 1) } }));
+	});
+	it('no sirve para colar otro cambio en el torneo', async () => {
+		await enJuego();
+		for (const otro of [{ name: 'Otro' }, { format: 'BO1' }, { currentRound: 5 }, { currentRoundId: 'x' }, { totalRounds: 9 }, { createdBy: 'ana' }, { status: 'registration' }, { deleting: true }, { inviteCode: 'aaaabbbb' }, { cualquiera: 1 }]) {
+			await no(updateDoc(ref(juez()), { clock: nuevo(), ...otro }));
+			await no(updateDoc(ref(juez()), { clock: deleteField(), ...otro }));
+		}
+		// Al finalizar se puede sacar, pero no poner ni cambiar.
+		await no(updateDoc(ref(juez()), { status: 'completed', clock: nuevo() }));
+		await updateDoc(ref(juez()), { clock: nuevo() });
+		await no(updateDoc(ref(juez()), { status: 'completed', 'clock.left': 5 }));
+		await si(updateDoc(ref(juez()), { status: 'completed', clock: deleteField() }));
+	});
+	it('solo con una ronda en curso', async () => {
+		await no(updateDoc(ref(juez()), { clock: nuevo() }));
+		await no(updateDoc(ref(juez()), { clock: nuevo({ roundId: '' }) }));
+		await no(setDoc(doc(ana(), 'tournaments/n'), torneo({ id: 'n', createdBy: 'ana', date: serverTimestamp(), clock: nuevo() })));
+		await enJuego();
+		await poner('tournaments/t', { currentRoundId: '' });
+		await no(updateDoc(ref(juez()), { clock: nuevo({ roundId: '' }) }));
+		await poner('tournaments/t', { currentRoundId: deleteField() });
+		await no(updateDoc(ref(juez()), { clock: nuevo({ roundId: '' }) }));
+		await no(updateDoc(ref(juez()), { clock: nuevo() }));
+		await poner('tournaments/t', { currentRoundId: 'r1', status: 'completed' });
+		await no(updateDoc(ref(juez()), { clock: nuevo() }));
+	});
+	it('la app anterior, que no conoce el reloj, avanza y finaliza igual', async () => {
+		await enJuego(0);
+		await updateDoc(ref(juez()), { clock: nuevo() });
+		const avanzar = (extra = {}) => {
+			const b = writeBatch(juez());
+			b.update(ref(juez()), { currentRound: 2, currentRoundId: 'r2', totalRounds: 2, ...extra });
+			b.set(doc(juez(), 'tournaments/t/rounds/r2'), { id: 'r2', tournamentId: 't', roundNumber: 2, status: 'completed', createdAt: serverTimestamp(), pending: 0, version: 0 });
+			return b.commit();
+		};
+		await no(avanzar({ clock: nuevo({ roundId: 'r2' }) }));
+		await si(avanzar());
+		await si(updateDoc(ref(juez()), { status: 'completed' }));
+	});
+});
+
+describe('cerrar la ronda por tiempo', () => {
+	const MIN = 60_000;
+	const R1 = 'tournaments/t/rounds/r1';
+	/** Ronda 1 con dos partidas sin jugar, una cargada y el reloj como se pida. */
+	async function preparar(clock: object | null = {}) {
+		await enJuego(2);
+		await sinReglas(async (db) => {
+			const b = writeBatch(db);
+			b.set(doc(db, R1, 'matches/m3'), partida('m3', 'eva', 'teo'));
+			b.set(doc(db, R1, 'matches/m4'), partida('m4', 'sol', 'gus', { status: 'completed', winnerId: 'sol', player1Score: 2 }));
+			if (clock) b.update(doc(db, 'tournaments/t'), { clock: { roundId: 'r1', left: 50 * MIN, startedAt: new Date(Date.now() - 51 * MIN), pausedAt: null, ...clock } });
+			await b.commit();
+		});
+	}
+	const DOBLE = { player1Score: 0, player2Score: 0, winnerId: '', status: 'completed' };
+	function cerrar(db: Firestore, { como = 'avanzar', ronda = {}, partidas = { m1: DOBLE, m3: DOBLE } as Record<string, object>, torneo = {} } = {}) {
+		const b = writeBatch(db);
+		if (como === 'avanzar') {
+			b.update(doc(db, 'tournaments/t'), { currentRound: 2, currentRoundId: 'r2', totalRounds: 2, clock: deleteField(), ...torneo });
+			b.set(doc(db, 'tournaments/t/rounds/r2'), { id: 'r2', tournamentId: 't', roundNumber: 2, status: 'completed', createdAt: serverTimestamp(), pending: 0, version: 0 });
+		} else if (como === 'finalizar') b.update(doc(db, 'tournaments/t'), { status: 'completed', clock: deleteField(), ...torneo });
+		for (const [id, datos] of Object.entries(partidas)) b.update(doc(db, R1, 'matches', id), datos);
+		if (ronda) b.update(doc(db, R1), { pending: 0, version: 1, status: 'completed', ...ronda });
+		return b.commit();
+	}
+	it('el juez lo hace al avanzar o finalizar, con el tiempo cumplido', async () => {
+		await preparar();
+		await si(cerrar(juez()));
+		await env.clearFirestore();
+		await sinReglas((db) => setDoc(doc(db, 'tournaments/t'), torneo()));
+		await preparar();
+		await si(cerrar(juez(), { como: 'finalizar' }));
+	});
+	it('nadie más puede', async () => {
+		await preparar();
+		for (const db of [ana(), base('ajeno'), nadie()]) for (const como of ['avanzar', 'finalizar', 'nada']) await no(cerrar(db, { como }));
+	});
+	it('no vale sin reloj, en pausa, antes de tiempo o con el de otra ronda', async () => {
+		for (const clock of [null, { pausedAt: new Date() }, { left: 52 * MIN }, { roundId: 'r0' }]) {
+			await env.clearFirestore();
+			await sinReglas((db) => setDoc(doc(db, 'tournaments/t'), torneo()));
+			await preparar(clock);
+			for (const como of ['avanzar', 'finalizar']) await no(cerrar(juez(), { como }));
+		}
+	});
+	it('no vale sin avanzar ni finalizar, ni cambiar el reloj en el mismo envío', async () => {
+		await preparar();
+		await no(cerrar(juez(), { como: 'nada' }));
+		await no(cerrar(juez(), { torneo: { clock: { roundId: 'r2', left: 0, startedAt: serverTimestamp(), pausedAt: null } } }));
+	});
+	it('solo guarda dobles derrotas 0–0, y nunca pisa un resultado ni un BYE', async () => {
+		await preparar();
+		for (const malo of [{ winnerId: 'ana', player1Score: 2 }, { player1Score: 1 }, { player1Score: 1, player2Score: 1 }, { status: 'scheduled' }, { player1Id: 'x' }, { nota: 'x' }]) {
+			await no(cerrar(juez(), { partidas: { m1: { ...DOBLE, ...malo }, m3: DOBLE } }));
+		}
+		await no(cerrar(juez(), { partidas: { m1: DOBLE, m3: DOBLE, m4: DOBLE } }));
+		await no(cerrar(juez(), { partidas: { m1: DOBLE, m3: DOBLE, m2: DOBLE } }));
+		for (const ronda of [null, { pending: 1, status: 'playing' }, { version: 2 }, { status: 'playing' }]) await no(cerrar(juez(), { ronda: ronda as object }));
+		await si(cerrar(juez()));
 	});
 });
 

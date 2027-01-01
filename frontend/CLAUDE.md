@@ -26,8 +26,9 @@ src/
 │   ├── barra.svelte.ts       # `ponerEnBarra`: lo que cada página suma a la barra de arriba
 │   ├── nombres.ts            # `acortar`: nombres largos en un renglón, sin confundir a dos personas
 │   ├── toques.ts             # `Toques`: qué toques valen al cargar resultados
-│   ├── avisos.svelte.ts      # avisar, avisarError, confirmar, copiar (en lugar de alert y confirm)
-│   ├── textos.ts             # Cómo se dicen estados, puestos y porcentajes; links de invitación
+│   ├── limite.ts             # `AvisoError` y `conLimite`: dejar de esperar lo que sin señal no contesta
+│   ├── avisos.svelte.ts      # avisar, avisarError, confirmar, copiar, compartir (en lugar de alert y confirm)
+│   ├── textos.ts             # Cómo se dicen estados, puestos y porcentajes; links de invitación y la ronda para WhatsApp
 │   ├── components/
 │   │   ├── Barra.svelte                    # La única barra: la marca lleva al inicio y la foto, con los pendientes, al perfil
 │   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca, Nombre, Recorrido
@@ -39,16 +40,21 @@ src/
 │   │       ├── ParticipantManager.svelte    # Jugadores: agregar, sacar, retirar, volver a sumar
 │   │       ├── CompartirTorneo.svelte       # Link, WhatsApp, código e invitar amigos
 │   │       ├── AjustesTorneo.svelte         # Nombre, formato, volver atrás, finalizar, eliminar
+│   │       ├── RelojBarra.svelte            # Cuánto falta, en la barra de arriba
+│   │       ├── RelojDialogo.svelte          # Botones del reloj, solo para el juez
+│   │       ├── AvisoTiempo.svelte           # Aviso de que terminó el tiempo y cómo quedan las partidas
 │   │       ├── CreateTournamentModal.svelte, ElegirFormato.svelte, InviteFriendsModal.svelte
 │   │       └── EncabezadoTorneo.svelte, FilaTorneo.svelte
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
 │   ├── torneo/desempate.ts   # Explica por qué alguien quedó arriba de otro (no calcula nada)
+│   ├── torneo/reloj.ts       # Cuánto falta y cómo queda el reloj después de cada botón
 │   ├── torneo/recorrido.ts   # Qué rondas ganó y perdió cada uno, solo si es seguro
 │   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
 │   │   ├── tournament_api.ts # Escrituras de torneos (tournamentApi)
+│   │   ├── hora.ts           # La hora del servidor, sin gastar lecturas
 │   │   ├── friends.ts        # Amistades (friendshipApi)
 │   │   ├── anotarse.ts       # Nombre con el que se anota cada uno
 │   │   ├── auth-utils.ts     # logout helper
@@ -61,6 +67,7 @@ src/
 │   ├── stores/
 │   │   ├── misTorneos.svelte.ts   # Lista de inicio, guardada mientras la app está abierta
 │   │   ├── torneoEnVivo.svelte.ts # Torneo, jugadores y partidas en vivo, para la vista del juez y la del jugador
+│   │   ├── relojRonda.svelte.ts   # El reloj de un torneo abierto: cuenta, avisa sin señal
 │   │   ├── auth.svelte.ts         # Auth state reactivo + initAuthObserver + waitForAuth
 │   │   ├── notifications.svelte.ts # Badge counter de invitaciones (invitationCountStore, refreshInvitationCount)
 │   │   └── users.svelte.ts        # User profile cache reactivo (userCache, setCachedProfile, getCachedProfile)
@@ -128,10 +135,11 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `addGuest(id, name)` | El juez suma a alguien sin cuenta |
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
-| `advanceRound(id, fromRound)` | Crea la ronda siguiente a la que se ve en pantalla |
+| `advanceRound(id, fromRound, cierre?)` | Crea la ronda siguiente a la que se ve en pantalla. Con `cierre`, guarda en el mismo paso las dobles derrotas por tiempo que confirmó el juez |
 | `submitMatchResult(id, roundId, matchId, outcome, s1, s2, visto?)` | Carga o corrige un resultado; con `visto`, no pisa el de otro dispositivo |
+| `setClock(id, roundId, orden, ahora)` | Arranca, pausa, sigue, suma minutos o saca el reloj de la ronda |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
-| `completeTournament(id)` / `deleteTournament(id)` | Finalizar / borrar con todo lo de adentro |
+| `completeTournament(id, cierre?)` / `deleteTournament(id)` | Finalizar, también con las dobles derrotas por tiempo / borrar con todo lo de adentro |
 
 ### `friendshipApi`
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
@@ -162,10 +170,20 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 
 ## Resultados
 - El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos. Para corregir se toca el resultado o su lápiz, y siempre se elige también el marcador, aun a un duelo.
-- Un toque doble o rápido nunca cambia lo cargado: todo botón de una mesa pasa por `Toques.vale()`, que pide 350 ms de quietud. Si el resultado cambia desde otro dispositivo, la corrección abierta se cierra, y `submitMatchResult` recibe la partida como se veía para no pisar lo que cargó el otro.
+- Un toque doble o rápido nunca cambia lo cargado: todo botón de una mesa pasa por `Toques.vale()`, que pide 350 ms de quietud. La única excepción es el marcador de una partida **sin** resultado: vale de corrido si el dedo se movió desde el nombre. El toque que no vale marca la mesa un momento. Si el resultado cambia desde otro dispositivo, la corrección abierta se cierra, y `submitMatchResult` recibe la partida como se veía para no pisar lo que cargó el otro.
 - Los nombres no se cortan con puntos suspensivos: dos personas parecidas tienen que poder distinguirse. Una doble derrota lo dice con palabras, porque un «1–1» solo parece un empate.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
+
+## Reloj de la ronda
+- Lo que se guarda está en el `CLAUDE.md` de la raíz. Leerlo siempre con `relojDe(torneo)`, que descarta el de otra ronda.
+- `RelojRonda` se crea al armar la página, como `TorneoEnVivo`. Si el torneo no usa el reloj, no cuenta ni pide nada.
+- **No usar `Date.now()` para saber cuánto falta:** puede estar mal. `horaServidor` toma la hora del encabezado `Date` de Hosting, la confirma cada minuto y la vuelve a pedir al despertar el celular o si le cambian la hora. Una respuesta que quedó en camino con el celular dormido se descarta y se pide otra. Dos celulares difieren como mucho en un segundo, más lo que tarde la red.
+- Sin señal el número sigue, pero dice «sin señal», y no se anuncia el final: el juez pudo cambiarlo. Si hay wifi sin internet tarda más en notarse: hasta 68 segundos, los 60 entre una consulta de la hora y otra más los 8 que se espera la respuesta. En ese rato el celular no se entera de una pausa.
+- **El cero se confirma antes de mostrarse:** `RelojRonda` le pregunta al servidor la hora y el reloj (`leerReloj`, una lectura) y recién si es el mismo que se ve da `terminado`. Dormirse o quedarse sin señal borra esa confirmación. Hace falta porque Firestore puede tardar medio minuto en notar que la conexión se cortó mientras el celular dormía, y el juez pudo haber sumado tiempo. Mientras no se confirma, a los 3 segundos dice «sin señal».
+- `RelojRonda.terminado` es lo único que mira la pantalla para mostrar «Doble derrota por tiempo»: las partidas no se modifican en memoria, así que la tabla y el recorrido siguen saliendo de lo guardado.
+- Para guardar por tiempo se vuelve a preguntar la hora (`ahoraSeguro`), y las reglas lo comprueban con la del servidor.
+- Las órdenes van en una transacción: sin señal fallan y avisan. Con una escritura común quedarían en cola y el reloj cambiaría solo más tarde.
 
 ## Notas de implementación importantes
 - La app es **CSR-only** (`ssr = false` en `+layout.ts`) — todo depende de Firebase Auth cliente

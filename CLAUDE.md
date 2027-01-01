@@ -23,7 +23,8 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 ## Modelo de datos
 
 ### Torneos
-- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format` y `deleting` mientras se borra. **No** lleva el código de invitación.
+- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra y `clock` si la ronda usa el reloj. **No** lleva el código de invitación.
+- `clock` (adentro del torneo): `roundId, left, startedAt, pausedAt`. Falta `left` (milisegundos) menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora. Las dos horas las pone el servidor. Vale solo si `roundId` es la ronda en curso. Los torneos sin reloj no lo llevan.
 - `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión que abra el torneo. Buscar en todos los torneos a la vez solo devuelve los propios.
 - `tournaments/{id}/registrations/{uid}`: `uid, email, code, createdAt`. Solo lo ven el juez y esa persona.
 - `tournaments/{id}/rounds/{roundId}`: `id, tournamentId, roundNumber, status, createdAt, pending, version`. `pending` son los resultados que faltan; `version` sube con cada resultado, para que dos pestañas no se pisen.
@@ -40,6 +41,8 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 
 ## Quién puede qué
 - **Juez** (`createdBy`): todo lo del torneo. Agrega jugadores solo en la inscripción.
+- El reloj lo mueve solo el juez, con una ronda en curso. Las reglas piden esos cuatro campos, hasta 3 horas y horas del servidor.
+- Cerrar varias partidas pendientes juntas solo se puede al avanzar o finalizar, como doble derrota 0–0 y si el servidor comprueba que el reloj de esa ronda llegó a cero (`cierraPorTiempo`).
 - **Jugador**: se anota una vez, con el código y sin puntos. Después solo mira.
 - El historial de torneos lo ve solo su dueño.
 - Una amistad la acepta solo quien la recibe, y un rechazo solo lo borra quien rechazó. Las invitaciones van solo a amigos y a nombre propio.
@@ -48,11 +51,18 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 
 ## Ciclo de vida del torneo
 - `registration` → `playing` → `completed`. Al empezar se cierra la inscripción y se fija el formato.
-- Para avanzar no puede haber resultados pendientes. El avance manda la ronda que se ve en pantalla: un doble clic no crea dos.
+- Para avanzar no puede haber resultados pendientes, salvo que se haya cumplido el tiempo de la ronda. El avance manda la ronda que se ve en pantalla: un doble clic no crea dos.
 - Volver atrás borra la ronda actual y rehace la tabla. Desde la ronda 1 vuelve a la inscripción.
 - Se puede corregir cualquier ronda mientras el torneo está en curso, eligiéndola en la pestaña Partidas; las partidas viejas se leen solo al elegirlas. No se vuelven a emparejar las rondas siguientes.
 - Un torneo finalizado no se modifica, solo se borra. Uno en curso no se borra.
 - Borrar elimina también jugadores, inscripciones, rondas, partidas y código.
+
+## Reloj de la ronda (`frontend/src/lib/torneo/reloj.ts`)
+- Es opcional. Sugiere 50 minutos, lo que dice el reglamento (KDE-US Tournament Policy 2.5, «Time Limits»). A un duelo no es oficial: sugiere 15.
+- **Al llegar a cero, las partidas de la ronda sin resultado son doble derrota**, en los dos formatos. Al mejor de 3 es lo que dice el reglamento («End of Match Procedures»); a un duelo lo decidió el dueño. Se deduce del reloj, sin escribir nada (una lectura por persona, para confirmarlo): todos lo ven y dejan de figurar como pendientes. El juez las cambia con los toques de siempre. Si suma tiempo o reinicia, vuelven a pendientes.
+- Se guardan (0–0, sin ganador) recién al armar la ronda siguiente o finalizar, en el mismo envío y después de que el juez confirme cuáles son. Lo que otro dispositivo cargó en el medio queda. Guardadas, se corrigen como cualquiera.
+- Sin reloj, en pausa, sin señal o sin la hora del servidor, no se da el tiempo por cumplido ni se guarda nada. Al llegar a cero, y cada vez que el celular despierta con el reloj en cero, primero se confirman con el servidor la hora y el reloj.
+- Se escribe solo al tocar un botón, nunca por segundo. Al armar otra ronda, volver atrás o finalizar se borra en el mismo paso.
 
 ## Sistema suizo (`frontend/src/lib/torneo/suizo.ts`)
 Sigue el reglamento oficial de Yu-Gi-Oh (KDE-US Tournament Policy 2.5). Qué sale del reglamento y qué decidimos nosotros está arriba de ese archivo.

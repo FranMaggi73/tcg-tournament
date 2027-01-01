@@ -38,3 +38,19 @@ it('con teclado, una tecla apretada no repite, y otra mesa no espera', () => {
 	expect(t.vale('a', en(1030, 0, 0, 0))).toBe(false);
 	expect(t.vale('b', en(1060, 0, 0, 0))).toBe(true);
 });
+
+it('sin resultado cargado, el nombre y el marcador de corrido valen', () => {
+	const t = new Toques();
+	expect(t.vale('a', en(1000, 100, 100))).toBe(true);
+	t.cambio('a', 1010);
+	expect(t.vale('a', en(1180, 300, 100), true)).toBe(true);
+});
+
+it('pero un rebote en el mismo lugar no, ni corregir de corrido un resultado cargado', () => {
+	const t = new Toques();
+	for (const [cuando, x] of [[1000, 300], [1130, 305], [1300, 298], [1560, 310]]) expect(t.vale('a', en(cuando, x), true)).toBe(cuando === 1000);
+	expect(t.vale('b', en(5000, 100))).toBe(true);
+	t.cambio('b', 5005);
+	expect(t.vale('b', en(5060, 300), true)).toBe(false);
+	expect(t.vale('b', en(5250, 100))).toBe(false);
+});

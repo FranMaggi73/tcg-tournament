@@ -1,3 +1,5 @@
+import type { Timestamp } from 'firebase/firestore';
+
 export interface FirebaseUser {
 	uid: string;
 	email: string | null;
@@ -20,6 +22,18 @@ export interface Tournament {
 	deleting?: boolean;
 	/** Solo en torneos viejos. Ahora el código vive en `tournament_codes`. */
 	inviteCode?: string;
+	/** Reloj de la ronda, solo si el juez lo arrancó. Leerlo siempre con `relojDe`. */
+	clock?: Clock;
+}
+
+/** Falta `left` menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora si no está en pausa. */
+export interface Clock {
+	/** La ronda a la que pertenece: en otra no vale. */
+	roundId: string;
+	/** Milisegundos que faltaban en `startedAt`. */
+	left: number;
+	startedAt: Timestamp;
+	pausedAt: Timestamp | null;
 }
 
 export interface Player {

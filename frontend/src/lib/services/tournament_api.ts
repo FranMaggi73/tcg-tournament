@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
+import { cumplido, ordenar, relojDe, restante, type OrdenReloj } from '$lib/torneo/reloj';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 const tournamentRef = (id: string) => doc(db, 'tournaments', id);
@@ -29,6 +30,9 @@ const EMPTY_STATS: PlayerStats = { totalScore: 0, wins: 0, losses: 0, opponentWi
 function newPlayer(id: string, uid: string, name: string): Player {
 	return { id, uid, name: name.trim().slice(0, 60) || 'Jugador', status: 'active', ...EMPTY_STATS };
 }
+
+/** El reloj es de una ronda: al cambiar de ronda o finalizar, se va en el mismo paso. */
+const sinReloj = (t: Tournament) => (t.clock ? { clock: deleteField() } : {});
 
 async function readTournament(tx: Transaction, id: string): Promise<Tournament> {
 	const snap = await tx.get(tournamentRef(id));
@@ -67,6 +71,41 @@ type Resultado = Pick<Match, 'status' | 'player1Score' | 'player2Score' | 'winne
 const mismoResultado = (a: Resultado, b: Resultado) =>
 	a.status === b.status && a.player1Score === b.player1Score && a.player2Score === b.player2Score && (a.winnerId ?? '') === (b.winnerId ?? '');
 const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
+
+/** Lo que confirmó el juez al cerrar una ronda con el tiempo cumplido. */
+export interface CierrePorTiempo {
+	/** Ids de las partidas que aceptó dejar como doble derrota. */
+	partidas: string[];
+	/** La hora del servidor. Las reglas la vuelven a comprobar. */
+	ahora: number;
+}
+/** Dos preguntas de la hora pueden diferir en un par de segundos. */
+const JUSTO = 5000;
+const DOBLE_DERROTA = { player1Score: 0, player2Score: 0, winnerId: '', status: 'completed' as const };
+
+/**
+ * Las partidas de la ronda en curso que siguen sin resultado pasan a doble derrota, en `rounds`, para que la tabla y los
+ * cruces salgan igual que si el juez las hubiera cargado. Devuelve cómo guardarlo junto con el resto: hay que llamarlo
+ * después de la última lectura. Lo que otro dispositivo haya cargado mientras tanto queda.
+ */
+function cerrarPorTiempo(tx: Transaction, id: string, t: Tournament, rounds: RoundData[], cierre?: CierrePorTiempo): () => void {
+	const ronda = rounds.find((r) => r.ref.id === t.currentRoundId);
+	const sin = ronda?.matches.filter((m) => m.status !== 'completed') ?? [];
+	if (!cierre || !ronda || sin.length === 0) return () => {};
+	const c = relojDe(t);
+	const otras = sin.some((m) => !cierre.partidas.includes(m.id));
+	if (c && !otras && !c.pausedAt && !cumplido(c, cierre.ahora) && restante(c, cierre.ahora) <= JUSTO) {
+		throw new AvisoError('El tiempo se está cumpliendo justo ahora. Esperá unos segundos y probá de nuevo.');
+	}
+	if (!c || !cumplido(c, cierre.ahora) || otras) {
+		throw new AvisoError('El reloj o las partidas cambiaron mientras confirmabas. Fijate y probá de nuevo.');
+	}
+	ronda.matches = ronda.matches.map((m) => (m.status === 'completed' ? m : { ...m, ...DOBLE_DERROTA }));
+	return () => {
+		for (const m of sin) tx.update(doc(matchesRef(id, ronda.ref.id), m.id), DOBLE_DERROTA);
+		tx.update(ronda.ref, { pending: 0, version: (ronda.round.version ?? 0) + 1, status: 'completed' });
+	};
+}
 
 /** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
 function writeStandings(tx: Transaction, id: string, players: Player[], rounds: RoundData[]) {
@@ -240,9 +279,10 @@ export const tournamentApi = {
 
 	/**
 	 * Genera la ronda siguiente a `fromRound`, la que se está viendo en pantalla. Un doble clic u otra pestaña
-	 * encuentran el torneo ya avanzado y no generan nada.
+	 * encuentran el torneo ya avanzado y no generan nada. Con `cierre`, las partidas sin resultado se guardan como doble
+	 * derrota en el mismo paso: o se guarda todo y se avanza, o nada.
 	 */
-	advanceRound: (id: string, fromRound: number) =>
+	advanceRound: (id: string, fromRound: number, cierre?: CierrePorTiempo) =>
 		accion(async () => {
 			const needTwo = new AvisoError('Hacen falta al menos 2 jugadores activos.');
 			const moved = new AvisoError('La ronda ya había avanzado.');
@@ -262,6 +302,9 @@ export const tournamentApi = {
 				if (t.currentRound !== fromRound) throw moved;
 				if (t.status !== 'playing') throw new AvisoError('El torneo volvió a la inscripción. Probá de nuevo.');
 				const { rounds, players } = await readAll(tx, id);
+				// Otro dispositivo la armó entre que se leyó el torneo y se leyeron las rondas.
+				if (rounds.some((r) => r.round.roundNumber > fromRound)) throw moved;
+				const guardarCierre = cerrarPorTiempo(tx, id, t, rounds, cierre);
 				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
 				const active = players.filter((p) => p.status === 'active');
 				if (active.length < 2) throw needTwo;
@@ -272,9 +315,11 @@ export const tournamentApi = {
 
 				const roundRef = doc(roundsRef(id));
 				const pending = pairings.filter((p) => p.player2Id !== BYE).length;
+				guardarCierre();
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,
+					...sinReloj(t),
 					totalRounds: t.totalRounds || Math.max(calculateTotalRounds(fromRound === 0 ? active.length : players.length), fromRound + 1)
 				});
 				tx.set(roundRef, {
@@ -369,20 +414,36 @@ export const tournamentApi = {
 					currentRound: target,
 					currentRoundId: target === 0 ? '' : (kept.at(-1)?.ref.id ?? ''),
 					status: target === 0 ? 'registration' : 'playing',
+					...sinReloj(t),
 					...(target === 0 ? { totalRounds: 0 } : {})
 				});
 				writeStandings(tx, id, players, kept);
 			})
 		),
 
-	/** Finaliza el torneo. Las partidas sin resultado no suman. */
-	completeTournament: (id: string) =>
+	/**
+	 * Arranca, pausa o cambia el reloj de la ronda que se ve en pantalla. `ahora` es la hora del servidor. Va en una
+	 * transacción para que sin señal falle y avise, en lugar de quedar en cola y aplicarse minutos después.
+	 */
+	setClock: (id: string, roundId: string, orden: OrdenReloj, ahora: number) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status !== 'playing' || t.currentRoundId !== roundId) throw new AvisoError('La ronda ya había cambiado.');
+				const clock = ordenar(orden, relojDe(t), roundId, ahora, serverTimestamp());
+				if (clock !== undefined) tx.update(tournamentRef(id), { clock: clock ?? deleteField() });
+			})
+		),
+
+	/** Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. */
+	completeTournament: (id: string, cierre?: CierrePorTiempo) =>
 		accion(() =>
 			transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
-				tx.update(tournamentRef(id), { status: 'completed' });
+				cerrarPorTiempo(tx, id, t, rounds, cierre)();
+				tx.update(tournamentRef(id), { status: 'completed', ...sinReloj(t) });
 				writeStandings(tx, id, players, rounds);
 			})
 		),

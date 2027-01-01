@@ -9,12 +9,14 @@ import {
 	getDocs,
 	onSnapshot,
 	query,
+	runTransaction,
 	where,
 	type CollectionReference,
 	type QueryDocumentSnapshot,
 	type QuerySnapshot
 } from 'firebase/firestore';
-import type { Tournament, Match, Round, Player } from '$lib/types/firebase';
+import { relojDe } from '$lib/torneo/reloj';
+import type { Clock, Tournament, Match, Round, Player } from '$lib/types/firebase';
 
 const TOURNAMENTS_COLLECTION = 'tournaments';
 
@@ -94,19 +96,42 @@ export async function getTournament(id: string): Promise<Tournament | null> {
 
 /**
  * Subscribes to real-time updates of a tournament.
+ * `confirmado` es falso mientras lo que llega sale de la memoria del celular.
  * Returns an unsubscribe function to be called in onDestroy.
  */
-export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void, onError?: (e: Error) => void) {
+export function subscribeToTournament(id: string, callback: (tournament: Tournament | null, confirmado: boolean) => void, onError?: (e: Error) => void) {
 	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
 
 	// Que no esté en la memoria del celular no quiere decir que no exista: eso lo dice el servidor.
 	return onSnapshot(docRef, { includeMetadataChanges: true }, (snapshot) => {
 		if (snapshot.exists()) {
-			callback({ id, ...snapshot.data() } as Tournament);
+			callback({ id, ...snapshot.data() } as Tournament, !snapshot.metadata.fromCache);
 		} else if (!snapshot.metadata.fromCache) {
-			callback(null);
+			callback(null, true);
 		}
 	}, onError);
+}
+
+/**
+ * El reloj como está ahora en el servidor. Cuesta una lectura. Va por una transacción, que no guarda nada, porque es un
+ * pedido aparte: `getDocFromServer` comparte la conexión en vivo y, si se cortó sin que se note, da lo que ya había.
+ */
+export async function leerReloj(id: string): Promise<Clock | null> {
+	const listo = new Error('leído');
+	let t: Tournament | null = null;
+	try {
+		await runTransaction(
+			db,
+			async (tx) => {
+				t = ((await tx.get(doc(db, TOURNAMENTS_COLLECTION, id))).data() as Tournament | undefined) ?? null;
+				throw listo;
+			},
+			{ maxAttempts: 1 }
+		);
+	} catch (e) {
+		if (e !== listo) throw e;
+	}
+	return relojDe(t);
 }
 
 /**

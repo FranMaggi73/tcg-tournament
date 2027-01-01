@@ -7,13 +7,15 @@
 	import type { Match, Player, Tournament } from '$lib/types/firebase';
 
 	// Lo primero que se busca al abrir el torneo: contra quién y en qué mesa.
-	let { torneo, yo, jugadores, partida, mesa, cerradas } = $props<{
+	let { torneo, yo, jugadores, partida, mesa, porTiempo, cerradas } = $props<{
 		torneo: Tournament;
 		yo: Player;
 		jugadores: Player[];
 		/** Mi partida de esta ronda; `undefined` si no juego y `null` mientras se lee o si no hay señal. */
 		partida: Match | undefined | null;
 		mesa: number | null;
+		/** El tiempo de la ronda se cumplió: sin resultado, es doble derrota. */
+		porTiempo: boolean;
 		/** Rondas que ya cuentan en la tabla. */
 		cerradas: number | null;
 	}>();
@@ -28,7 +30,7 @@
 	const resultado = $derived.by(() => {
 		if (!partida || libre) return '';
 		const r = outcomeOf(partida);
-		if (!r) return '';
+		if (!r) return porTiempo ? 'Doble derrota por tiempo con' : '';
 		const [mios, suyos] = soyElPrimero ? [partida.player1Score, partida.player2Score] : [partida.player2Score, partida.player1Score];
 		if (r === 'double_loss') return `Doble derrota ${mios}–${suyos} con`;
 		return `${(r === 'player1') === soyElPrimero ? 'Le ganaste' : 'Perdiste'} ${mios}–${suyos} ${(r === 'player1') === soyElPrimero ? 'a' : 'con'}`;

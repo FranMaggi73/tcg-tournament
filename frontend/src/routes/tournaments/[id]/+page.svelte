@@ -4,16 +4,20 @@
 	import { escritorio } from '$lib/ancho.svelte';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getTournamentRole } from '$lib/services/roles';
+	import { RelojRonda } from '$lib/stores/relojRonda.svelte';
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
+	import AvisoTiempo from '$lib/components/tournaments/AvisoTiempo.svelte';
 	import Cruce from '$lib/components/tournaments/Cruce.svelte';
 	import EncabezadoTorneo from '$lib/components/tournaments/EncabezadoTorneo.svelte';
 	import ListaPartidas from '$lib/components/tournaments/ListaPartidas.svelte';
+	import RelojBarra from '$lib/components/tournaments/RelojBarra.svelte';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
 	import Pestanas from '$lib/components/ui/Pestanas.svelte';
 	import Vacio from '$lib/components/ui/Vacio.svelte';
 
 	const vivo = new TorneoEnVivo(page.params.id as string);
+	const reloj = new RelojRonda(vivo);
 	onMount(() => vivo.abrir());
 	onDestroy(() => vivo.cerrar());
 
@@ -40,12 +44,13 @@
 	{:else if !torneo || !vivo.jugadores}
 		<Cargando enVivo texto="Abriendo el torneo…" />
 	{:else}
-		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
-			{#snippet acciones()}{#if esJuez}<a href="/tournaments/{torneo.id}/manage" class="btn btn-ghost btn-sm toque px-2 text-marca">Administrar</a>{/if}{/snippet}
+		<EncabezadoTorneo {torneo} jugadores={jugadores.length} justo={!!(reloj.reloj && esJuez)}>
+			{#snippet acciones()}<RelojBarra ronda={reloj} />{#if esJuez}<a href="/tournaments/{torneo.id}/manage" class="btn btn-ghost btn-sm toque px-2 text-marca">Administrar</a>{/if}{/snippet}
 		</EncabezadoTorneo>
+		<AvisoTiempo ronda={reloj} partidas={vivo.partidas} />
 
 		{#if yo}
-			<Cruce {torneo} {yo} {jugadores} partida={vivo.partidas && miMesa?.partida} mesa={miMesa?.mesa ?? null} cerradas={vivo.cerradas} />
+			<Cruce {torneo} {yo} {jugadores} partida={vivo.partidas && miMesa?.partida} mesa={miMesa?.mesa ?? null} porTiempo={reloj.terminado} cerradas={vivo.cerradas} />
 		{:else if torneo.status === 'completed' && primeros.length > 0}
 			<p class="mt-1.5 mb-2 text-2xl leading-7.5 font-semibold sm:mb-5 sm:text-3xl">{primeros.length === 1 ? 'Ganó' : 'Ganaron'} {primeros.map((p) => p.name).join(' y ')}</p>
 		{/if}
@@ -79,7 +84,7 @@
 
 {#snippet ronda()}
 	{#if vivo.partidas}
-		<ListaPartidas partidas={vivo.partidas} nombre={(id: string) => vivo.nombre(id)} corto={(id: string) => vivo.corto(id)} yo={yo?.id} />
+		<ListaPartidas partidas={vivo.partidas} nombre={(id: string) => vivo.nombre(id)} corto={(id: string) => vivo.corto(id)} yo={yo?.id} porTiempo={reloj.terminado} />
 	{:else}
 		<Cargando enVivo texto="Buscando las partidas…" />
 	{/if}

@@ -1,8 +1,8 @@
+import { AvisoError } from '$lib/limite';
 import { auth, db } from '$lib/services/firebase';
 import { getDocs, runTransaction, type Query, type Transaction } from 'firebase/firestore';
 
-/** Error con un texto pensado para mostrarle a la persona. */
-export class AvisoError extends Error {}
+export { AvisoError };
 
 const TEXTOS: Record<string, string> = {
 	'permission-denied': 'No se guardó: alguien hizo otro cambio al mismo tiempo, o no tenés permiso. Probá de nuevo; si sigue, recargá la página.',

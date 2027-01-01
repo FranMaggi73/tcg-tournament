@@ -23,7 +23,7 @@ Nada de esto toca los datos reales: los emuladores usan el proyecto inventado `d
 
 ```sh
 npm --prefix frontend run check   # tipos
-npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres, toques y fotos
+npm --prefix frontend test        # tabla suiza, emparejamientos, recorrido, nombres, toques, fotos, reloj y textos
 npm run test:emulador             # permisos, recorridos completos y migración, con el emulador
 ```
 
@@ -108,6 +108,8 @@ El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. E
 | Inscripción y primera carga de cada uno | ~3.500 | ~100 |
 | 5 rondas: partidas, resultados y tabla | ~11.000 | ~400 |
 | Total | **~15.000** | **~500** |
+
+El reloj de la ronda es opcional. Cada toque del juez (arrancar, pausar, sumar minutos) son 34 lecturas y 1 escritura con 32 jugadores mirando: una por persona y una más para guardar. Arrancarlo una vez por ronda suma 34 lecturas por ronda, unas 170 en todo el torneo; con una pausa y minutos de más, 136 por ronda. Mientras corre no lee nada: cada celular hace la cuenta y le pregunta la hora a Hosting una vez por minuto, que no gasta cupo de Firestore. Que se cumpla el tiempo gasta una lectura por persona, para confirmar que el juez no lo haya cambiado: 33 por ronda, unas 165 por torneo, y una más por cada vez que alguien desbloquea el celular con el reloj en cero. Guardar las dobles derrotas cuesta lo mismo que cargarlas a mano.
 
 Cada vez que alguien recarga la página suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.
 

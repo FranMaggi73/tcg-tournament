@@ -1,22 +1,26 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
+	import { avisar, avisarError, comparteDirecto, compartir, confirmar } from '$lib/avisos.svelte';
 	import { findRound, followMatches } from '$lib/services/tournament';
-	import { AvisoError } from '$lib/services/acciones';
-	import { tournamentApi } from '$lib/services/tournament_api';
+	import { AvisoError, conLimite } from '$lib/limite';
+	import { tournamentApi, type CierrePorTiempo } from '$lib/services/tournament_api';
 	import { escritorio } from '$lib/ancho.svelte';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
+	import { RelojRonda } from '$lib/stores/relojRonda.svelte';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
-	import { plural } from '$lib/textos';
+	import { plural, textoFinalizar, textoRonda } from '$lib/textos';
 	import { calculateTotalRounds } from '$lib/torneo/suizo';
 	import type { Match, Tournament } from '$lib/types/firebase';
 	import AjustesTorneo from '$lib/components/tournaments/AjustesTorneo.svelte';
+	import AvisoTiempo from '$lib/components/tournaments/AvisoTiempo.svelte';
 	import CompartirTorneo from '$lib/components/tournaments/CompartirTorneo.svelte';
 	import EncabezadoTorneo from '$lib/components/tournaments/EncabezadoTorneo.svelte';
 	import MatchResultEditor from '$lib/components/tournaments/MatchResultEditor.svelte';
 	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
+	import RelojBarra from '$lib/components/tournaments/RelojBarra.svelte';
+	import RelojDialogo from '$lib/components/tournaments/RelojDialogo.svelte';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
 	import Icono from '$lib/components/ui/Icono.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
@@ -46,6 +50,8 @@
 		if (t.status === 'registration' && !t.deleting && !codeRequested) pedirCodigo(t);
 		if (cambioDeRonda) chooseRound(0);
 	});
+	const reloj = new RelojRonda(vivo);
+	let relojAbierto = $state(false);
 	const chosenMatches = followMatches(tournamentId, (m) => (pastMatches = m), avisarError);
 
 	onMount(() => vivo.abrir());
@@ -58,7 +64,9 @@
 	const jugadores = $derived(vivo.jugadores ?? []);
 	const activos = $derived(jugadores.filter((p) => p.status === 'active').length);
 	const yo = $derived(jugadores.find((p) => p.uid && p.uid === authStore.user?.uid)?.id);
-	const faltan = $derived(enMesas(vivo.partidas ?? []).filter(({ partida }) => partida.status === 'scheduled'));
+	const sinResultado = $derived(enMesas(vivo.partidas ?? []).filter(({ partida }) => partida.status === 'scheduled'));
+	/** Con el tiempo cumplido son doble derrota: se pueden cambiar, pero no faltan. */
+	const faltan = $derived(reloj.terminado ? [] : sinResultado);
 	const rondaVista = $derived(pastRound || torneo?.currentRound);
 	const partidas = $derived(pastRound ? pastMatches : vivo.partidas);
 	const jugadasTodas = $derived(!!torneo && torneo.totalRounds > 0 && torneo.currentRound >= torneo.totalRounds);
@@ -128,16 +136,47 @@
 		return (guardado = este);
 	}
 
+	/** Las partidas que se van a guardar como doble derrota, para decirlo antes. `null` si no hay ninguna. */
+	function quedanPorTiempo() {
+		if (!reloj.terminado || sinResultado.length === 0) return null;
+		return {
+			ids: sinResultado.map(({ partida }) => partida.id),
+			texto: sinResultado.length === 1 ? 'Esta partida queda como doble derrota por tiempo:' : `Estas ${sinResultado.length} partidas quedan como doble derrota por tiempo:`,
+			lista: sinResultado.map(({ partida, mesa }) => `Mesa ${mesa}: ${vivo.nombre(partida.player1Id)} y ${vivo.nombre(partida.player2Id)}`)
+		};
+	}
+
+	/** Sin señal o sin una hora segura no se guarda nada. */
+	async function cierre(partidas?: string[]): Promise<CierrePorTiempo | undefined> {
+		if (!partidas) return undefined;
+		const ahora = await reloj.ahoraSeguro();
+		if (ahora === null) throw new AvisoError('No hay conexión. Revisá internet y probá de nuevo.');
+		return { partidas, ahora };
+	}
+
 	async function avanzar() {
 		const t = vivo.torneo;
 		if (!t || trabajando) return;
-		if (jugadasTodas && !(await confirmar({ titulo: '¿Jugar una ronda más?', texto: `Ya se jugaron las ${t.totalRounds} rondas previstas.`, boton: `Armar la ronda ${t.currentRound + 1}` }))) return;
+		const quedan = quedanPorTiempo();
+		if (jugadasTodas || quedan) {
+			const si = await confirmar({
+				titulo: jugadasTodas ? '¿Jugar una ronda más?' : `¿Armar la ronda ${t.currentRound + 1}?`,
+				texto: [jugadasTodas ? `Ya se jugaron las ${t.totalRounds} rondas previstas.` : '', quedan?.texto].filter(Boolean).join(' '),
+				lista: quedan?.lista,
+				boton: `Armar la ronda ${t.currentRound + 1}`
+			});
+			if (!si) return;
+		}
 		// Al empezar quedan fijos el nombre y el formato: primero tienen que terminar de guardarse.
 		await hacer('avanzar', async () => {
-			await guardado?.catch(() => {
-				throw new AvisoError('El torneo no empezó, porque no se guardaron los cambios.');
-			});
-			await tournamentApi.advanceRound(t.id, t.currentRound);
+			if (guardado) {
+				const guardar = guardado.catch(() => {
+					throw new AvisoError('El torneo no empezó, porque no se guardaron los cambios.');
+				});
+				// Sin señal, Firestore deja el cambio en cola y no contesta nunca.
+				await conLimite(guardar, navigator.onLine ? 8000 : 1000, 'No hay conexión y el torneo no empezó. Los cambios se guardan solos cuando vuelva la señal: ahí tocá Empezar de nuevo.');
+			}
+			await tournamentApi.advanceRound(t.id, t.currentRound, await cierre(quedan?.ids));
 		});
 	}
 
@@ -157,13 +196,26 @@
 	async function finalizar() {
 		const t = vivo.torneo;
 		if (!t || trabajando) return;
+		const quedan = quedanPorTiempo();
 		const si = await confirmar({
 			titulo: '¿Finalizar el torneo?',
-			texto: `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
+			lista: quedan?.lista,
+			texto: quedan ? `Se suma la última ronda, así que la tabla puede cambiar. Después no se puede corregir nada más. ${quedan.texto}` : textoFinalizar(t.currentRound > 0 ? vivo.partidas : []),
 			boton: 'Finalizar',
 			peligro: true
 		});
-		if (si) await hacer('finalizar', () => tournamentApi.completeTournament(t.id));
+		if (!si) return;
+		await hacer('finalizar', async () => {
+			if (!quedan && quedanPorTiempo()) throw new AvisoError('Se cumplió el tiempo mientras confirmabas. Fijate las partidas y probá de nuevo.');
+			await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids));
+		});
+	}
+
+	function pasarRonda() {
+		const t = vivo.torneo;
+		if (!t || !vivo.partidas) return;
+		const mesas = enMesas(vivo.partidas).map(({ partida, mesa }) => ({ uno: vivo.nombre(partida.player1Id), otro: mesa === null ? null : vivo.nombre(partida.player2Id), mesa }));
+		compartir(textoRonda(t, mesas), 'Ronda copiada. Pegala en WhatsApp.');
 	}
 
 	/** Lleva a la primera mesa sin resultado. */
@@ -185,9 +237,10 @@
 	<Cargando enVivo texto="Abriendo el torneo…" />
 {:else}
 	<div class="pagina flex-1">
-		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
-			{#snippet acciones()}<a href="/tournaments/{torneo.id}" class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue max-sm:min-w-11" aria-label="Ver como jugador"><Icono nombre="ver" class="size-4" /><span class="max-sm:hidden">Ver como jugador</span></a>{/snippet}
+		<EncabezadoTorneo {torneo} jugadores={jugadores.length} justo={!!reloj.reloj}>
+			{#snippet acciones()}<RelojBarra ronda={reloj} abrir={() => (relojAbierto = true)} /><a href="/tournaments/{torneo.id}" class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue max-sm:min-w-11" aria-label="Ver como jugador"><Icono nombre="ver" class="size-4" /><span class="max-sm:hidden">Ver como jugador</span></a>{/snippet}
 		</EncabezadoTorneo>
+		<AvisoTiempo ronda={reloj} partidas={vivo.partidas} juez />
 
 		<Pestanas nombre="Secciones del torneo" opciones={pestanas} bind:elegida={() => pestana, (v) => (elegida = v)} />
 
@@ -216,12 +269,18 @@
 									</select><Icono nombre="abajo" class="pointer-events-none absolute right-1 size-3.5 text-tenue" />
 								</label>
 							{:else}<h2 class="text-base">Ronda {torneo.currentRound}</h2>{/if}
-							{#if partidas && torneo.status === 'playing'}<span class="flex items-center gap-1 text-sm text-tenue">{#if cargadas < partidas.length}Tocá quién ganó; <Icono nombre="nadie" class="size-3.5" /><span class="sr-only">el círculo tachado</span> es doble derrota{:else}Están todos los resultados{/if}</span>{/if}
+							{#if !pastRound && torneo.status === 'playing'}
+								<div class="-mr-2 flex">
+									{#if torneo.currentRoundId}<button class="btn btn-ghost btn-sm toque gap-1.5 px-2 text-marca" onclick={() => (relojAbierto = true)}><Icono nombre="reloj" class="size-4" />Reloj</button>{/if}
+									<button class="btn btn-ghost btn-sm toque gap-1.5 px-2 text-marca" disabled={!partidas} title="Los cruces y el link, para WhatsApp" onclick={pasarRonda}><Icono nombre={comparteDirecto() ? 'compartir' : 'copiar'} class="size-4" />{comparteDirecto() ? 'Compartir' : 'Copiar ronda'}<span class="sr-only"> para WhatsApp</span></button>
+								</div>
+							{/if}
 						</div>
+						{#if partidas && torneo.status === 'playing'}<p class="mb-1.5 flex items-center gap-1 text-sm text-tenue">{#if reloj.terminado && !pastRound && cargadas < partidas.length}Para cambiar una doble derrota, tocá quién ganó{:else if cargadas < partidas.length}Tocá quién ganó; <Icono nombre="nadie" class="size-3.5" /><span class="sr-only">el círculo tachado</span> es doble derrota{:else}Están todos los resultados{/if}</p>{/if}
 						{#if pastRound && torneo.status === 'playing'}<p class="mb-1.5 text-sm text-tenue">Corregir esta ronda actualiza la tabla, pero no cambia los cruces ya armados.</p>{/if}
 						{#if partidas}
 							{#key pastRound}
-								<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} corto={(id: string) => vivo.corto(id)} {yo} locked={torneo.status !== 'playing'} />
+								<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} corto={(id: string) => vivo.corto(id)} {yo} porTiempo={reloj.terminado && !pastRound} locked={torneo.status !== 'playing'} />
 							{/key}
 						{:else}
 							<Cargando enVivo texto="Buscando las partidas…" />
@@ -260,6 +319,10 @@
 			</div>
 		</div>
 	{/if}
+{/if}
+
+{#if relojAbierto && torneo?.status === 'playing' && torneo.currentRoundId}
+	{#key torneo.currentRoundId}<RelojDialogo {torneo} ronda={reloj} onClose={() => (relojAbierto = false)} />{/key}
 {/if}
 
 {#snippet tabla()}
