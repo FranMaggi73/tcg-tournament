@@ -1,157 +1,92 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { page } from '$app/stores';
-	import { subscribeToTournament, followMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
+	import { page } from '$app/state';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getTournamentRole } from '$lib/services/roles';
+	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
+	import Cruce from '$lib/components/tournaments/Cruce.svelte';
+	import EncabezadoTorneo from '$lib/components/tournaments/EncabezadoTorneo.svelte';
+	import ListaPartidas from '$lib/components/tournaments/ListaPartidas.svelte';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
-	import { outcomeOf } from '$lib/torneo/suizo';
-	import type { Tournament, Match, Player } from '$lib/types/firebase';
+	import Avatar from '$lib/components/ui/Avatar.svelte';
+	import Cargando from '$lib/components/ui/Cargando.svelte';
+	import Pestanas from '$lib/components/ui/Pestanas.svelte';
+	import Vacio from '$lib/components/ui/Vacio.svelte';
 
-	const tournamentId = $page.params.id as string;
-	let notFound = $state(false);
-	let tournament = $state<Tournament | null>(null);
-	let matches = $state<Match[]>([]);
-	let players = $state<Player[]>([]);
-	let role = $state<'judge' | 'viewer'>('viewer');
-	let unsubscribeTournament: () => void;
-	const currentMatches = followMatches(tournamentId, (updatedM) => { matches = updatedM; });
-	let unsubscribePlayers: () => void;
+	const vivo = new TorneoEnVivo(page.params.id as string);
+	onMount(() => vivo.abrir());
+	onDestroy(() => vivo.cerrar());
 
-	// FIX F1: evitar re-ejecutar findRound + re-suscripción a matches en cada
-	// snapshot del torneo cuando la ronda no cambió. Con 20 resultados cargados
-	// en una ronda, esto evitaba que findRound se ejecutara 20 veces.
-	let lastProcessedRound: string | null = null;
+	const torneo = $derived(vivo.torneo);
+	const jugadores = $derived(vivo.jugadores ?? []);
+	const yo = $derived(jugadores.find((p) => p.uid && p.uid === authStore.user?.uid));
+	const mesas = $derived(vivo.partidas && enMesas(vivo.partidas));
+	const miMesa = $derived(mesas?.find(({ partida: m }) => yo && (m.player1Id === yo.id || m.player2Id === yo.id)));
+	const primeros = $derived(jugadores.filter((p) => p.rank === 1));
+	const esJuez = $derived(torneo && getTournamentRole(authStore.user?.uid ?? null, torneo) === 'judge');
 
-	// Build a lookup map: playerId -> player name
-	let playerNames = $derived.by(() => {
-		const map: Record<string, string> = {};
-		for (const p of players) {
-			map[p.id] = p.name;
-		}
-		return map;
-	});
-
-	function getPlayerName(playerId: string): string {
-		if (playerId === 'BYE') return 'BYE';
-		return playerNames[playerId] || playerId.substring(0, 8) + '...';
-	}
-
-	onMount(() => {
-		unsubscribeTournament = subscribeToTournament(tournamentId, async (updatedT) => {
-			notFound = !updatedT;
-			if (!updatedT) return;
-			tournament = updatedT;
-			role = getTournamentRole(authStore.user?.uid ?? null, updatedT);
-
-			// El id va en la clave: volver atrás y avanzar otra vez da el mismo número con otra ronda.
-			const roundKey = `${updatedT.currentRound}|${updatedT.currentRoundId ?? ''}`;
-
-			// FIX F1: solo llamar findRound y re-suscribir matches cuando la ronda
-			// realmente cambió, no en cada snapshot de Firestore.
-			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
-				lastProcessedRound = roundKey;
-				await currentMatches.follow(() => currentRoundId(updatedT));
-			} else if (updatedT.currentRound === 0) {
-				lastProcessedRound = null;
-				currentMatches.stop();
-				matches = [];
-			}
-		});
-
-		unsubscribePlayers = subscribeToPlayers(tournamentId, (updatedP) => {
-			players = updatedP;
-		});
-	});
-
-	onDestroy(() => {
-		if (unsubscribeTournament) unsubscribeTournament();
-		currentMatches.stop();
-		if (unsubscribePlayers) unsubscribePlayers();
-	});
-
-	let activePlayerCount = $derived(players.filter(p => p.status === 'active').length);
+	let elegida = $state('');
+	const pestana = $derived(elegida || (torneo?.status === 'completed' ? 'tabla' : 'ronda'));
 </script>
 
-<div class="p-8 max-w-5xl mx-auto">
-	<header class="flex justify-between items-center mb-12">
-		<div>
-			<h1 class="text-4xl font-bold text-primary mb-2">{tournament?.name || (notFound ? 'Este torneo no existe' : 'Cargando Torneo...')}</h1>
-			<div class="flex items-center gap-3">
-				<span class="badge badge-secondary py-3 px-4">Ronda {tournament?.currentRound || 0}{tournament?.totalRounds ? ` de ${Math.max(tournament.totalRounds, tournament.currentRound)}` : ''}</span>
-				<span class="text-base-content/60">• {activePlayerCount} Participantes</span>
-			</div>
-		</div>
+<svelte:head><title>{torneo?.name ?? 'Torneo'} · YGO Hub</title></svelte:head>
 
-		{#if role === 'judge'}
-			<a href="/tournaments/{tournamentId}/manage" class="btn btn-primary btn-sm">Administrar Torneo</a>
-		{/if}
-	</header>
+<div class="pagina">
+	{#if vivo.estado === 'no-existe'}
+		<Vacio principal titulo="Este torneo no existe"><p>Puede que lo hayan eliminado o que el link esté mal escrito.</p><a href="/" class="btn btn-primary">Ir a mis torneos</a></Vacio>
+	{:else if vivo.estado === 'error'}
+		<Vacio principal titulo="No se pudo leer el torneo"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={() => vivo.abrir()}>Probar de nuevo</button></Vacio>
+	{:else if !torneo || !vivo.jugadores}
+		<Cargando texto="Abriendo el torneo…" />
+	{:else}
+		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
+			{#if esJuez}<a href="/tournaments/{torneo.id}/manage" class="btn btn-ghost -mr-2 px-2 font-normal">Administrar</a>{/if}
+		</EncabezadoTorneo>
 
-	<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-		{#each matches as match (match.id)}
-			<div class="card bg-base-200 shadow-md border border-base-300 overflow-hidden">
-				<div class="p-4 flex flex-col gap-4">
-					<div class="flex justify-between items-center opacity-50 text-xs font-mono">
-						<span>Match {match.id.substring(0, 5)}</span>
-						{#if outcomeOf(match) === 'double_loss'}
-							<span class="text-error font-bold uppercase">Doble derrota</span>
-						{:else if match.status === 'completed'}
-							<span class="text-success font-bold uppercase">Finalizado</span>
+		<div class={yo ? 'lg:grid lg:grid-cols-[22rem_1fr] lg:items-start lg:gap-8' : ''}>
+			{#if yo}
+				<Cruce {torneo} {yo} {jugadores} partida={vivo.partidas && miMesa?.partida} mesa={miMesa?.mesa ?? null} />
+			{:else if torneo.status === 'completed' && primeros.length > 0}
+				<p class="titulo mb-6 border-l-6 border-primary pl-4 text-3xl">{primeros.length === 1 ? 'Ganó' : 'Ganaron'} {primeros.map((p) => p.name).join(' y ')}</p>
+			{/if}
+
+			<div class="min-w-0">
+				{#if torneo.status === 'registration'}
+					{#if !yo && !esJuez}<p class="papeleta mb-6 p-4">Para anotarte, pedile al juez el link o el código.</p>{/if}
+					<h2 class="mb-2 text-xl text-tenue">Anotados</h2>
+					{#if jugadores.length > 0}
+						<ul class="papeleta divide-y divide-base-300">
+							{#each [...jugadores].sort((a, b) => a.name.localeCompare(b.name)) as p (p.id)}
+								<li class="flex min-h-13 items-center gap-3 px-3 py-2"><Avatar nombre={p.name} class="size-8 text-base" /><span class="titulo text-lg">{p.name}</span></li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="text-tenue">Todavía no se anotó nadie.</p>
+					{/if}
+				{:else if torneo.currentRound === 0}
+					<Vacio titulo="El juez está armando la ronda 1"><p>Aparece acá apenas esté. No hace falta recargar.</p></Vacio>
+				{:else}
+					<Pestanas
+						nombre="Ronda o tabla"
+						opciones={[{ id: 'ronda', texto: torneo.status === 'completed' ? 'Última ronda' : `Ronda ${torneo.currentRound}` }, { id: 'tabla', texto: 'Tabla' }]}
+						bind:elegida={() => pestana, (v) => (elegida = v)}
+					/>
+					<div id="panel-{pestana}" role="tabpanel" aria-labelledby="pestana-{pestana}" class="pt-4">
+						{#if pestana === 'tabla'}
+							<StandingsTable
+								tournamentId={torneo.id}
+								players={jugadores}
+								yo={yo?.id}
+								note={torneo.status === 'playing' ? 'Se actualiza cuando termina cada ronda.' : ''}
+							/>
+						{:else if vivo.partidas}
+							<ListaPartidas partidas={vivo.partidas} nombre={(id: string) => vivo.nombre(id)} yo={yo?.id} />
 						{:else}
-							<span class="text-warning font-bold uppercase">En Curso</span>
+							<Cargando texto="Buscando las partidas…" />
 						{/if}
 					</div>
-
-					{#if match.player2Id === 'BYE'}
-						<div class="text-center py-2">
-							<span class="font-bold">{getPlayerName(match.player1Id)}</span>
-							<span class="badge badge-info ml-2">BYE</span>
-						</div>
-					{:else}
-						<div class="flex flex-col gap-3">
-							<div class="flex items-center justify-between p-3 rounded-lg {match.winnerId === match.player1Id ? 'bg-success/20 ring-1 ring-success' : 'bg-base-300'}">
-								<span class="font-bold">{getPlayerName(match.player1Id)}</span>
-								{#if match.status === 'completed'}
-									<span class="text-sm opacity-60">{match.player1Score}</span>
-								{/if}
-								{#if match.winnerId === match.player1Id}
-									<span class="badge badge-success text-xs">Ganador</span>
-								{/if}
-							</div>
-
-							<div class="text-center text-xs font-bold opacity-30">VS</div>
-
-							<div class="flex items-center justify-between p-3 rounded-lg {match.winnerId === match.player2Id ? 'bg-success/20 ring-1 ring-success' : 'bg-base-300'}">
-								<span class="font-bold">{getPlayerName(match.player2Id)}</span>
-								{#if match.status === 'completed'}
-									<span class="text-sm opacity-60">{match.player2Score}</span>
-								{/if}
-								{#if match.winnerId === match.player2Id}
-									<span class="badge badge-success text-xs">Ganador</span>
-								{/if}
-							</div>
-						</div>
-					{/if}
-				</div>
+				{/if}
 			</div>
-		{/each}
-		{#if matches.length === 0}
-			<div class="col-span-full flex flex-col items-center justify-center py-20 text-center">
-				<div class="text-6xl mb-4">⏳</div>
-				<h2 class="text-2xl font-bold">Esperando Pairings</h2>
-				<p class="text-base-content/60">El juez esta preparando los enfrentamientos de esta ronda.</p>
-			</div>
-		{/if}
-	</div>
-
-	{#if tournament && tournament.status !== 'registration'}
-		<section class="mt-12">
-			<StandingsTable
-				{tournamentId}
-				{players}
-				note={tournament.status === 'playing' ? 'Se actualiza cuando termina cada ronda.' : ''}
-			/>
-		</section>
+		</div>
 	{/if}
 </div>

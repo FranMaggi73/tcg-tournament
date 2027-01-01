@@ -1,79 +1,86 @@
 <script lang="ts">
-	import { onMount, onDestroy, untrack } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { subscribeToTournament, followMatches, findRound, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
+	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
+	import { findRound, followMatches } from '$lib/services/tournament';
 	import { tournamentApi } from '$lib/services/tournament_api';
-	import type { Tournament, Match, Player } from '$lib/types/firebase';
-	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
+	import { authStore } from '$lib/stores/auth.svelte';
+	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
+	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { plural } from '$lib/textos';
+	import { calculateTotalRounds } from '$lib/torneo/suizo';
+	import type { Match, Tournament } from '$lib/types/firebase';
+	import AjustesTorneo from '$lib/components/tournaments/AjustesTorneo.svelte';
+	import CompartirTorneo from '$lib/components/tournaments/CompartirTorneo.svelte';
+	import EncabezadoTorneo from '$lib/components/tournaments/EncabezadoTorneo.svelte';
 	import MatchResultEditor from '$lib/components/tournaments/MatchResultEditor.svelte';
-	import InviteFriendsModal from '$lib/components/tournaments/InviteFriendsModal.svelte';
+	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
+	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
+	import Cargando from '$lib/components/ui/Cargando.svelte';
+	import Pestanas from '$lib/components/ui/Pestanas.svelte';
+	import Vacio from '$lib/components/ui/Vacio.svelte';
 
 	let { data } = $props<{ data: { tournamentId: string } }>();
-	let tournament = $state<Tournament | null>(null);
-	let matches = $state<Match[]>([]);
-	let players = $state<Player[]>([]);
-	let inviteCode = $state('');
-	let isRollingBack = $state(false);
-	let unsubscribeTournament: () => void;
 	const tournamentId = untrack(() => data.tournamentId);
-	const currentMatches = followMatches(tournamentId, (updatedM) => { matches = updatedM; });
+
+	let inviteCode = $state('');
+	let codigoFallo = $state(false);
+	let codeRequested = false;
 	// Ronda pasada elegida para mirar o corregir; 0 es la actual. Sus partidas se leen solo mientras está elegida.
 	let pastRound = $state(0);
 	let pastMatches = $state<Match[] | null>(null);
-	const chosenMatches = followMatches(tournamentId, (updatedM) => { pastMatches = updatedM; });
-	let unsubscribePlayers: () => void;
-	let activeTab = $state('settings');
-	let isInviteModalOpen = $state(false);
-	let isAdvancing = $state(false);
-	let isDeleting = $state(false);
-	let isFinalizing = $state(false);
+	let trabajando = $state<'' | 'avanzar' | 'volver' | 'finalizar'>('');
+	let borrando = $state(false);
 
-	// FIX F1: evitar re-ejecutar findRound en cada snapshot cuando la ronda no cambió.
-	let lastProcessedRound: string | null = null;
-	let codeRequested = false;
-
-	onMount(() => {
-		unsubscribeTournament = subscribeToTournament(data.tournamentId, async (updatedT) => {
-			if (!updatedT) {
-				if (!isDeleting) goto('/tournaments/manage');
-				return;
+	const vivo = new TorneoEnVivo(tournamentId, (t, cambioDeRonda) => {
+		if (!t) {
+			if (!borrando) {
+				olvidarMisTorneos();
+				goto('/');
 			}
-			tournament = updatedT;
-			if (updatedT.status === 'registration' && !updatedT.deleting && !codeRequested) {
-				codeRequested = true;
-				tournamentApi.ensureInviteCode(updatedT)
-					.then((code) => { inviteCode = code; })
-					.catch(() => { codeRequested = false; });
-			}
-
-			// El id va en la clave: volver atrás y avanzar otra vez da el mismo número con otra ronda.
-			const roundKey = `${updatedT.currentRound}|${updatedT.currentRoundId ?? ''}`;
-
-			// FIX F1: solo resolver el roundDocId y re-suscribir matches cuando
-			// la ronda realmente cambió, no en cada snapshot de Firestore.
-			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
-				lastProcessedRound = roundKey;
-				chooseRound(0);
-				await currentMatches.follow(() => currentRoundId(updatedT));
-			} else if (updatedT.currentRound === 0) {
-				lastProcessedRound = null;
-				currentMatches.stop();
-				chooseRound(0);
-				matches = [];
-			}
-		});
-
-		unsubscribePlayers = subscribeToPlayers(data.tournamentId, (updatedP) => {
-			players = updatedP;
-		});
+			return;
+		}
+		if (t.status === 'registration' && !t.deleting && !codeRequested) pedirCodigo(t);
+		if (cambioDeRonda) chooseRound(0);
 	});
+	const chosenMatches = followMatches(tournamentId, (m) => (pastMatches = m), avisarError);
 
+	onMount(() => vivo.abrir());
 	onDestroy(() => {
-		if (unsubscribeTournament) unsubscribeTournament();
-		currentMatches.stop();
+		vivo.cerrar();
 		chosenMatches.stop();
-		if (unsubscribePlayers) unsubscribePlayers();
 	});
+
+	const torneo = $derived(vivo.torneo);
+	const jugadores = $derived(vivo.jugadores ?? []);
+	const activos = $derived(jugadores.filter((p) => p.status === 'active').length);
+	const yo = $derived(jugadores.find((p) => p.uid && p.uid === authStore.user?.uid)?.id);
+	const faltan = $derived(enMesas(vivo.partidas ?? []).filter(({ partida }) => partida.status === 'scheduled'));
+	const rondaVista = $derived(pastRound || torneo?.currentRound);
+	const partidas = $derived(pastRound ? pastMatches : vivo.partidas);
+	const jugadasTodas = $derived(!!torneo && torneo.totalRounds > 0 && torneo.currentRound >= torneo.totalRounds);
+
+	// Cada etapa abre en lo que se hace en ese momento.
+	const pestanas = $derived(
+		torneo?.status === 'registration'
+			? [{ id: 'jugadores', texto: 'Jugadores' }, { id: 'ajustes', texto: 'Ajustes' }]
+			: [
+					...(torneo?.status === 'completed' ? [{ id: 'tabla', texto: 'Tabla' }, { id: 'partidas', texto: 'Partidas' }] : [{ id: 'partidas', texto: 'Partidas' }, { id: 'tabla', texto: 'Tabla' }]),
+					{ id: 'jugadores', texto: 'Jugadores' },
+					{ id: 'ajustes', texto: 'Ajustes' }
+				]
+	);
+	let elegida = $state('');
+	const pestana = $derived(pestanas.some((p) => p.id === elegida) ? elegida : pestanas[0].id);
+
+	function pedirCodigo(t: Tournament) {
+		codeRequested = true;
+		codigoFallo = false;
+		tournamentApi
+			.ensureInviteCode(t)
+			.then((code) => (inviteCode = code))
+			.catch(() => (codigoFallo = true));
+	}
 
 	async function chooseRound(round: number) {
 		pastRound = round;
@@ -89,345 +96,141 @@
 		} catch {
 			if (pastRound !== round) return;
 			pastRound = 0;
-			alert(`No se pudo leer la ronda ${round}. Probá de nuevo.`);
+			avisar(`No se pudo leer la ronda ${round}. Probá de nuevo.`, undefined, 'error');
 		}
 	}
 
-	async function handleUpdate(changes: { name?: string; format?: 'BO1' | 'BO3' }) {
-		if (!tournament) return;
+	async function hacer(que: typeof trabajando, accion: () => Promise<void>) {
+		if (trabajando) return;
+		trabajando = que;
 		try {
-			await tournamentApi.updateTournament(tournament.id, changes);
-		} catch (e: any) {
-			alert(`Error al guardar: ${e.message}`);
-		}
-	}
-
-	async function handleAdvanceRound() {
-		if (!tournament || isAdvancing) return;
-		if (
-			tournament.totalRounds > 0 && tournament.currentRound >= tournament.totalRounds &&
-			!confirm(`Ya se jugaron las ${tournament.totalRounds} rondas previstas. ¿Querés jugar una más?`)
-		) return;
-		isAdvancing = true;
-		try {
-			await tournamentApi.advanceRound(tournament.id, tournament.currentRound);
-		} catch (e: any) {
-			alert(`Error al avanzar ronda: ${e.message}`);
+			await accion();
+			elegida = '';
+			window.scrollTo({ top: 0 });
+		} catch (e) {
+			avisarError(e);
 		} finally {
-			isAdvancing = false;
+			trabajando = '';
 		}
 	}
 
-	async function handleRollback() {
-		if (!tournament || isRollingBack) return;
-		const round = tournament.currentRound;
-		if (!confirm(
-			round > 1
-				? `¿Volver a la ronda ${round - 1}? Se borran las partidas y los resultados de la ronda ${round}.`
-				: '¿Volver a la inscripción? Se borran las partidas y los resultados de la ronda 1.'
-		)) return;
-		isRollingBack = true;
-		try {
-			await tournamentApi.rollbackRound(tournament.id, round);
-		} catch (e: any) {
-			alert(`Error al volver atrás: ${e.message}`);
-		} finally {
-			isRollingBack = false;
-		}
+	async function avanzar() {
+		const t = vivo.torneo;
+		if (!t || trabajando) return;
+		if (jugadasTodas && !(await confirmar({ titulo: '¿Jugar una ronda más?', texto: `Ya se jugaron las ${t.totalRounds} rondas previstas.`, boton: `Armar la ronda ${t.currentRound + 1}` }))) return;
+		await hacer('avanzar', () => tournamentApi.advanceRound(t.id, t.currentRound));
 	}
 
-	async function handleDeleteTournament() {
-		if (!tournament) return;
-		if (!confirm(`¿Estás seguro de que quieres eliminar el torneo "${tournament.name}"? Esta acción no se puede deshacer.`)) return;
-		isDeleting = true;
-		try {
-			await tournamentApi.deleteTournament(tournament.id);
-			goto('/tournaments/manage');
-		} catch (e: any) {
-			alert(`Error al eliminar torneo: ${e.message}`);
-		} finally {
-			isDeleting = false;
-		}
+	async function volverAtras() {
+		const t = vivo.torneo;
+		if (!t || trabajando) return;
+		const ronda = t.currentRound;
+		const si = await confirmar({
+			titulo: ronda > 1 ? `¿Volver a la ronda ${ronda - 1}?` : '¿Volver a la inscripción?',
+			texto: `Se borran las partidas y los resultados de la ronda ${Math.max(1, ronda)}. No se puede deshacer.`,
+			boton: 'Volver atrás',
+			peligro: true
+		});
+		if (si) await hacer('volver', () => tournamentApi.rollbackRound(t.id, ronda));
 	}
 
-	async function handleFinalizeTournament() {
-		if (!tournament) return;
-		if (!confirm('¿Estás seguro de que quieres finalizar el torneo? No se podrán hacer más cambios.')) return;
-		isFinalizing = true;
-		try {
-			await tournamentApi.completeTournament(tournament.id);
-		} catch (e: any) {
-			alert(`Error al finalizar torneo: ${e.message}`);
-		} finally {
-			isFinalizing = false;
-		}
+	async function finalizar() {
+		const t = vivo.torneo;
+		if (!t || trabajando) return;
+		const si = await confirmar({
+			titulo: '¿Finalizar el torneo?',
+			texto: `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
+			boton: 'Finalizar',
+			peligro: true
+		});
+		if (si) await hacer('finalizar', () => tournamentApi.completeTournament(t.id));
 	}
 
-	let pendingMatches = $derived(matches.filter(m => m.status === 'scheduled').length);
+	/** Lleva a la primera mesa sin resultado. */
+	async function verProxima() {
+		elegida = 'partidas';
+		if (pastRound) chooseRound(0);
+		await tick();
+		const mesa = document.getElementById(`mesa-${faltan[0]?.partida.id}`);
+		mesa?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+		mesa?.focus({ preventScroll: true });
+	}
 </script>
 
-<div class="p-8 max-w-6xl mx-auto">
-	<header class="flex justify-between items-center mb-8">
-		<div class="flex flex-col gap-1">
-			<h1 class="text-3xl font-bold text-primary">Panel de Gestión</h1>
-			<p class="text-base-content/60">Administrando: <span class="text-primary font-medium">{tournament?.name || 'Cargando...'}</span></p>
-		</div>
-		<a href="/tournaments/manage" class="btn btn-outline btn-sm">Volver al Panel</a>
-	</header>
+<svelte:head><title>{torneo?.name ?? 'Torneo'} · YGO Hub</title></svelte:head>
 
-	<div class="flex flex-col md:flex-row gap-8">
-		<!-- Navigation Tabs -->
-		<div class="flex flex-col gap-2 w-full md:w-48">
-			<div class="tabs tabs-vertical bg-base-200 p-2 rounded-box border border-base-300">
-				<button
-					type="button"
-					class="tab {activeTab === 'settings' ? 'tab-active' : ''}"
-					onclick={() => activeTab = 'settings'}
-				>
-					Configuración
-				</button>
-				<button
-					type="button"
-					class="tab {activeTab === 'participants' ? 'tab-active' : ''}"
-					onclick={() => activeTab = 'participants'}
-				>
-					Participantes
-				</button>
-				<button
-					type="button"
-					class="tab {activeTab === 'matches' ? 'tab-active' : ''}"
-					onclick={() => activeTab = 'matches'}
-				>
-					Partidas
-				</button>
-			</div>
-		</div>
+{#if vivo.estado === 'error'}
+	<div class="pagina"><Vacio principal titulo="No se pudo leer el torneo"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={() => vivo.abrir()}>Probar de nuevo</button></Vacio></div>
+{:else if !torneo || !vivo.jugadores}
+	<Cargando texto="Abriendo el torneo…" />
+{:else}
+	<div class="pagina flex-1">
+		<EncabezadoTorneo {torneo} jugadores={jugadores.length}>
+			<a href="/tournaments/{torneo.id}" class="btn btn-ghost -mr-2 px-2 font-normal">Ver como jugador</a>
+		</EncabezadoTorneo>
 
-		<!-- Tab Content -->
-		<div class="flex-1 bg-base-200 p-6 rounded-box border border-base-300 shadow-inner">
-			{#if !tournament}
-				<div class="flex justify-center py-20">
-					<span class="loading loading-ring loading-lg text-primary"></span>
+		<Pestanas nombre="Secciones del torneo" opciones={pestanas} bind:elegida={() => pestana, (v) => (elegida = v)} />
+
+		<div id="panel-{pestana}" role="tabpanel" aria-labelledby="pestana-{pestana}" class="pt-4">
+			{#if pestana === 'jugadores'}
+				<div class="grid items-start gap-6 {torneo.status === 'registration' ? 'lg:grid-cols-[22rem_1fr]' : 'max-w-2xl'}">
+					{#if torneo.status === 'registration'}
+						<CompartirTorneo {torneo} codigo={inviteCode} fallo={codigoFallo} reintentar={() => vivo.torneo && pedirCodigo(vivo.torneo)} />
+					{/if}
+					<ParticipantManager tournament={torneo} players={jugadores} />
 				</div>
+			{:else if pestana === 'ajustes'}
+				<AjustesTorneo {torneo} {volverAtras} {finalizar} ocupado={!!trabajando} bind:borrando />
+			{:else if pestana === 'tabla'}
+				<StandingsTable tournamentId={torneo.id} players={jugadores} {yo} note={torneo.status === 'playing' ? 'Se actualiza cuando termina cada ronda.' : ''} />
+			{:else if torneo.currentRound === 0}
+				<Vacio titulo="Falta armar la ronda 1"><p>La inscripción ya está cerrada. Usá el botón de abajo.</p></Vacio>
 			{:else}
-				{#if activeTab === 'settings'}
-					<div class="space-y-6">
-						{#if tournament.status === 'registration'}
-							<div class="alert alert-info shadow-sm">
-								<svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-6 w-6" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-								<div>
-									<span>El torneo está en fase de registro.</span>
-								</div>
-							</div>
-						{:else if tournament.status === 'playing'}
-							<div class="alert alert-warning shadow-sm">
-								<svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-6 w-6" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
-								<div>
-									<span>El torneo está en curso. El registro está cerrado y la configuración bloqueada.</span>
-								</div>
-							</div>
-						{:else if tournament.status === 'completed'}
-							<div class="alert alert-success shadow-sm">
-								<svg xmlns="http://www.w3.org/2000/svg" class="stroke-current shrink-0 h-6 w-6" fill="none" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-								<div>
-									<span>El torneo ha finalizado.</span>
-								</div>
-							</div>
-						{/if}
-
-						<div class="form-control w-full max-w-md">
-							<label class="label" for="tournament-name">
-								<span class="label-text">Nombre del Torneo</span>
-							</label>
-							<div class="flex gap-2">
-								<input
-									id="tournament-name"
-									type="text"
-									bind:value={tournament.name}
-									class="input input-bordered w-full"
-									disabled={tournament.status !== 'registration'}
-								/>
-								<button
-									class="btn btn-primary"
-									onclick={() => { const t = tournament; if (t) handleUpdate({ name: t.name }); }}
-									disabled={tournament.status !== 'registration'}
-								>
-									Guardar
-								</button>
-							</div>
-						</div>
-
-						<div class="form-control w-full max-w-md">
-							<label class="label" for="tournament-format">
-								<span class="label-text">Formato</span>
-							</label>
-							<div class="flex gap-2">
-								<select
-									id="tournament-format"
-									bind:value={tournament.format}
-									class="select select-bordered w-full"
-									disabled={tournament.status !== 'registration'}
-								>
-									<option value="BO1">Best of 1</option>
-									<option value="BO3">Best of 3</option>
-								</select>
-								<button
-									class="btn btn-primary"
-									onclick={() => { const t = tournament; if (t) handleUpdate({ format: t.format }); }}
-									disabled={tournament.status !== 'registration'}
-								>
-									Guardar
-								</button>
-							</div>
-						</div>
-
-						{#if tournament.status === 'registration'}
-							<div class="card bg-base-300 p-4 rounded-box border border-base-300">
-								<div class="flex flex-col sm:flex-row items-center justify-between gap-4">
-									<div class="text-center sm:text-left">
-										<p class="text-sm opacity-70">Código de Invitación:</p>
-										<p class="text-2xl font-mono font-bold text-primary">{inviteCode || 'Cargando...'}</p>
-									</div>
-									<div class="flex gap-2">
-										<button class="btn btn-sm btn-outline" onclick={() => { if (inviteCode) { navigator.clipboard.writeText(inviteCode); alert('Código copiado!'); } }}>
-											Copiar Código
-										</button>
-										<button class="btn btn-sm btn-primary" disabled={!inviteCode} onclick={() => isInviteModalOpen = true}>
-											Enviar a Amigos
-										</button>
-									</div>
-								</div>
-							</div>
-						{/if}
-
-						{#if tournament.status === 'playing'}
-							<div class="card bg-warning/10 p-4 rounded-box border border-warning/30">
-								<div class="flex flex-col sm:flex-row items-center justify-between gap-4">
-									<div class="text-center sm:text-left">
-										<p class="font-medium">Torneo en curso</p>
-										<p class="text-sm opacity-70">Puedes finalizar el torneo en cualquier momento.</p>
-									</div>
-									<button
-										class="btn btn-sm btn-warning"
-										onclick={handleFinalizeTournament}
-										disabled={isFinalizing}
-									>
-										{#if isFinalizing}
-											<span class="loading loading-spinner"></span>
-										{/if}
-										Finalizar Torneo
-									</button>
-								</div>
-							</div>
-						{/if}
-
-						{#if tournament.status === 'completed'}
-							<div class="card bg-success/10 p-4 rounded-box border border-success/30">
-								<div class="flex flex-col sm:flex-row items-center justify-between gap-4">
-									<div class="text-center sm:text-left">
-										<p class="font-medium text-success">Torneo finalizado</p>
-										<p class="text-sm opacity-70">El torneo ha concluido.</p>
-									</div>
-								</div>
-							</div>
-						{/if}
-
-						{#if tournament.status !== 'playing'}
-							<div class="divider"></div>
-							<div class="flex justify-end">
-								<button
-									class="btn btn-sm btn-error btn-outline"
-									onclick={handleDeleteTournament}
-									disabled={isDeleting}
-								>
-									{#if isDeleting}
-										<span class="loading loading-spinner"></span>
-									{/if}
-									Eliminar Torneo
-								</button>
-							</div>
-						{/if}
+				{#if torneo.currentRound > 1}
+					<div class="mb-4 flex items-center gap-2 overflow-x-auto p-1" role="group" aria-label="Elegir ronda">
+						{#each { length: torneo.currentRound }, i}
+							<button class="btn shrink-0 px-3 font-normal {rondaVista === i + 1 ? 'btn-secondary' : 'btn-ghost'}" aria-pressed={rondaVista === i + 1} onclick={() => chooseRound(i + 1 === torneo.currentRound ? 0 : i + 1)}>Ronda {i + 1}</button>
+						{/each}
 					</div>
-				{:else if activeTab === 'participants'}
-					<ParticipantManager {tournament} {players} />
-				{:else if activeTab === 'matches'}
-					<div class="space-y-6">
-						{#if tournament.currentRound > 1}
-							<div class="flex flex-wrap items-center gap-3">
-								<label class="text-sm" for="round-select">Ver ronda</label>
-								<select
-									id="round-select"
-									class="select select-bordered select-sm w-auto"
-									bind:value={() => pastRound, (round) => chooseRound(round)}
-								>
-									<option value={0}>{tournament.currentRound} (actual)</option>
-									{#each Array.from({ length: tournament.currentRound - 1 }, (_, i) => tournament!.currentRound - 1 - i) as n (n)}
-										<option value={n}>{n}</option>
-									{/each}
-								</select>
-								{#if pastRound && tournament.status === 'playing'}
-									<span class="text-xs text-base-content/60">Corregir esta ronda actualiza la tabla, pero no cambia los emparejamientos siguientes.</span>
-								{/if}
-							</div>
-						{/if}
-						{#if pastRound && !pastMatches}
-							<div class="flex justify-center py-10">
-								<span class="loading loading-ring loading-lg text-primary"></span>
-							</div>
-						{:else if tournament.currentRound > 0}
-							<MatchResultEditor
-								tournamentId={tournament.id}
-								roundNumber={pastRound || tournament.currentRound}
-								locked={tournament.status !== 'playing'}
-								matches={pastRound ? (pastMatches ?? []) : matches}
-								format={tournament.format}
-								players={players}
-							/>
-						{:else}
-							<div class="text-center py-10 text-base-content/50">
-								No hay rondas generadas aún. Avanza a la siguiente ronda para generar pairings.
-							</div>
-						{/if}
-
-						<div class="flex flex-wrap justify-center gap-3 pt-6 border-t border-base-300">
-							{#if tournament.status === 'playing'}
-								<button class="btn btn-ghost" onclick={handleRollback} disabled={isRollingBack || isAdvancing}>
-									{#if isRollingBack}
-										<span class="loading loading-spinner"></span>
-									{/if}
-									{tournament.currentRound > 1 ? `Volver a la Ronda ${tournament.currentRound - 1}` : 'Volver a la Inscripción'}
-								</button>
-							{/if}
-							<button
-								class="btn btn-primary btn-wide"
-								onclick={handleAdvanceRound}
-								disabled={isAdvancing || isRollingBack || pendingMatches > 0 || tournament.status === 'completed'}
-							>
-								{#if isAdvancing}
-									<span class="loading loading-spinner"></span>
-								{/if}
-								{#if tournament.currentRound === 0}
-									Iniciar Torneo (Ronda 1)
-								{:else if tournament.status === 'completed'}
-									Torneo Finalizado
-								{:else if pendingMatches > 0}
-									{pendingMatches === 1 ? 'Falta 1 resultado' : `Faltan ${pendingMatches} resultados`}
-								{:else}
-									Avanzar a Ronda {tournament.currentRound + 1}
-								{/if}
-							</button>
-						</div>
-					</div>
+				{/if}
+				{#if pastRound && torneo.status === 'playing'}
+					<p class="mb-3 text-sm text-tenue">Corregir esta ronda actualiza la tabla, pero no cambia los cruces que ya se armaron.</p>
+				{/if}
+				{#if partidas}
+					{#key pastRound}
+						<MatchResultEditor tournamentId={torneo.id} matches={partidas} format={torneo.format} nombre={(id: string) => vivo.nombre(id)} {yo} locked={torneo.status !== 'playing'} />
+					{/key}
+				{:else}
+					<Cargando texto="Buscando las partidas…" />
 				{/if}
 			{/if}
 		</div>
 	</div>
 
-	{#if isInviteModalOpen && tournament}
-		<InviteFriendsModal
-			{tournament}
-			{inviteCode}
-			onClose={() => isInviteModalOpen = false}
-		/>
+	<!-- El paso que sigue, siempre a mano. -->
+	{#if torneo.status !== 'completed' && !torneo.deleting}
+		<div class="sticky bottom-0 z-20 border-t border-base-300 bg-base-200 pb-[env(safe-area-inset-bottom)]">
+			<div class="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:justify-end sm:px-6">
+				{#if torneo.status === 'registration'}
+					<p class="text-sm text-tenue max-sm:w-full">{activos < 2 ? 'Hacen falta al menos 2 jugadores.' : `Con ${activos} jugadores son ${plural(calculateTotalRounds(activos), 'ronda', 'rondas')}.`}</p>
+					<button class="btn btn-primary max-sm:w-full" disabled={activos < 2 || !!trabajando} onclick={avanzar}>
+						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Empezar el torneo
+					</button>
+				{:else if torneo.currentRound > 0 && !vivo.partidas}
+					<button class="btn max-sm:w-full" disabled>Cargando la ronda…</button>
+				{:else if faltan.length > 0}
+					<button class="btn btn-outline border-contorno max-sm:w-full" onclick={verProxima}>{faltan.length === 1 ? 'Falta 1 resultado' : `Faltan ${faltan.length} resultados`}: ir a la mesa {faltan[0].mesa}</button>
+				{:else if jugadasTodas}
+					<button class="btn btn-ghost flex-1 font-normal sm:flex-none" disabled={!!trabajando} onclick={avanzar}>Jugar otra ronda</button>
+					<button class="btn btn-primary flex-1 sm:flex-none" disabled={!!trabajando} onclick={finalizar}>
+						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Finalizar torneo
+					</button>
+				{:else}
+					<button class="btn btn-primary max-sm:w-full" disabled={!!trabajando} onclick={avanzar}>
+						{#if trabajando}<span class="loading loading-spinner loading-sm"></span>{/if}Armar la ronda {torneo.currentRound + 1}
+					</button>
+				{/if}
+			</div>
+		</div>
 	{/if}
-</div>
+{/if}
