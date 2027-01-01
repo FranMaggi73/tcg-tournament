@@ -1,0 +1,150 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { collection, collectionGroup, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { abrirEntorno, base, cerrarEntorno, como, sesion, sinReglas } from './entorno';
+
+const servidor = vi.hoisted(() => ({ falla: '' }));
+vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
+// Permite simular que falla la lectura de las cartas de una persona.
+vi.mock('firebase/firestore', async (original) => {
+	const real = await original<typeof import('firebase/firestore')>();
+	return {
+		...real,
+		getDocsFromServer: (q: Parameters<typeof real.getDocsFromServer>[0]) =>
+			servidor.falla && (q as { path?: string }).path?.endsWith(servidor.falla)
+				? Promise.reject(Object.assign(new Error('sin red'), { code: 'unavailable' }))
+				: real.getDocsFromServer(q)
+	};
+});
+const { pedidosApi } = await import('$lib/services/pedidos_api');
+const { friendshipApi } = await import('$lib/services/friends');
+const { invitarAPedido } = await import('$lib/services/notifications');
+type Pedido = import('$lib/types/pedidos').Pedido;
+
+beforeAll(async () => {
+	await abrirEntorno('pedido');
+	await sinReglas(async (db) => {
+		for (const uid of ['org', 'ana', 'leo', 'mia']) await setDoc(doc(db, 'users', uid), { uid, displayName: `Nombre ${uid}`, photoURL: null, updatedAt: new Date() });
+	});
+});
+afterAll(cerrarEntorno);
+
+const carta = (cantidad: number, precioUnitario: number) => ({ nombre: 'Dark Magician', imagen: 'https://images.ygoprodeck.com/x.jpg', cardId: 46986414, cantidad, precioUnitario });
+const leer = async (id: string) => (await getDoc(doc(base('org'), 'pedidos', id))).data() as Pedido;
+const avisos = async (uid: string) => (await getDocs(collection(base(uid), 'notificaciones_pedido', uid, 'items'))).docs.map((d) => d.data());
+
+describe('recorrido completo de un pedido', () => {
+	it('crear, invitar, cargar, cerrar, reabrir, despachar y entregar', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido(' Pedido Agosto ', 'Tienda');
+		await friendshipApi.addFriend('ana');
+		await expect(friendshipApi.addFriend('ana')).rejects.toThrow('Ya le mandaste');
+		await expect(friendshipApi.addFriend('nadie')).rejects.toThrow('No existe nadie');
+		como('ana');
+		await expect(friendshipApi.addFriend('org')).rejects.toThrow('ya te mandó');
+		const [solicitud] = await friendshipApi.getPendingRequests();
+		await friendshipApi.updateStatus(solicitud.id, 'accepted');
+		como('org');
+		const [amistad] = await friendshipApi.getFriends();
+		await invitarAPedido('ana', amistad.id, await leer(id), 'Org');
+		await expect(invitarAPedido('ana', amistad.id, await leer(id), 'Org')).rejects.toThrow('invitación pendiente');
+
+		como('ana');
+		const [invitacion] = await avisos('ana');
+		await pedidosApi.unirseAPedido(invitacion.pedidoId, invitacion.inviteCode);
+		await expect(pedidosApi.unirseAPedido(id, inviteCode)).rejects.toThrow('Ya participás');
+		expect((await pedidosApi.listarPedidos()).map((p) => p.nombre)).toEqual(['Pedido Agosto']);
+		for (const uid of ['leo', 'mia']) {
+			como(uid);
+			await expect(pedidosApi.unirseAPedido(id, 'aaaaaaaa')).rejects.toThrow('No se pudo entrar');
+			const publico = await pedidosApi.obtenerPorInviteCode(inviteCode);
+			expect(publico).toMatchObject({ nombre: 'Pedido Agosto', vendedor: 'Tienda', estado: 'abierto' });
+			await pedidosApi.unirseAPedido(publico.pedidoId, inviteCode);
+		}
+
+		como('ana');
+		await pedidosApi.agregarCarta(id, carta(3, 10.1));
+		await pedidosApi.agregarCarta(id, carta(1, 0.1));
+		await expect(pedidosApi.agregarCarta(id, carta(-1, 5))).rejects.toThrow('cantidad');
+		const [primera] = (await getDocs(collection(base('ana'), 'pedidos', id, 'participantes', 'ana', 'cartas'))).docs;
+		await pedidosApi.editarCarta(id, primera.id, carta(2, 50));
+		await pedidosApi.actualizarListo(id, true);
+		como('leo');
+		await pedidosApi.agregarCarta(id, carta(1, 20));
+		como('org');
+		await pedidosApi.actualizarAbono(id, 'leo', 5);
+
+		// Si falla la lectura de alguien, no se cierra, no se avisa y el pedido sigue abierto y editable.
+		servidor.falla = 'participantes/leo/cartas';
+		await expect(pedidosApi.cerrarPedido(id, 100)).rejects.toThrow('No hay conexión');
+		servidor.falla = '';
+		expect(await leer(id)).toMatchObject({ estado: 'abierto', congelado: false });
+		expect(await avisos('leo')).toEqual([]);
+
+		expect(await pedidosApi.cerrarPedido(id, 100)).toEqual({ avisosFallidos: 0 });
+		expect(await leer(id)).toMatchObject({ estado: 'cerrado', costoEnvio: 100, congelado: false });
+		// Mia no cargó cartas: sale del pedido y no paga envío.
+		expect((await getDocs(collection(base('org'), 'pedidos', id, 'participantes'))).docs.map((d) => d.id).sort()).toEqual(['ana', 'leo', 'org']);
+		expect((await avisos('leo'))[0]).toMatchObject({ tipo: 'cobro', subtotalCartas: 20, costoEnvioPropio: 50, total: 70, abono: 5, restante: 65 });
+		como('leo');
+		await expect(pedidosApi.agregarCarta(id, carta(1, 1))).rejects.toThrow('permiso');
+		await expect(pedidosApi.salirDePedido(id)).rejects.toThrow('permiso');
+		expect((await pedidosApi.obtenerPorInviteCode(inviteCode)).estado).toBe('cerrado');
+
+		como('org');
+		await pedidosApi.reabrirPedido(id);
+		como('leo');
+		await pedidosApi.salirDePedido(id);
+		expect(await pedidosApi.listarPedidos()).toEqual([]);
+		como('org');
+		await pedidosApi.cerrarPedido(id, 0);
+		await expect(pedidosApi.cerrarPedido(id, 0)).rejects.toThrow('ya no está abierto');
+		await expect(pedidosApi.actualizarTracking(id, ' ', 'OCA')).rejects.toThrow('Completá');
+		await pedidosApi.actualizarTracking(id, 'AR123', 'OCA');
+		expect(await leer(id)).toMatchObject({ estado: 'en_camino', tracking: 'AR123', courier: 'OCA' });
+		expect(await pedidosApi.marcarEntregado(id)).toEqual({ avisosFallidos: 0 });
+		expect((await avisos('ana')).map((a) => a.tipo)).toContain('llegada');
+		await expect(pedidosApi.reabrirPedido(id)).rejects.toThrow('ya había cambiado');
+	});
+
+	it('40 participantes: cerrar y entregar avisa a todos', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Grande', 'Tienda');
+		for (let i = 0; i < 40; i++) {
+			como(`u${i}`);
+			await pedidosApi.unirseAPedido(id, inviteCode);
+			if (i < 30) await pedidosApi.agregarCarta(id, carta(1, 10));
+		}
+		como('org');
+		expect(await pedidosApi.cerrarPedido(id, 30)).toEqual({ avisosFallidos: 0 });
+		expect(await pedidosApi.marcarEntregado(id)).toEqual({ avisosFallidos: 0 });
+		expect((await avisos('u29')).map((a) => a.tipo).sort()).toEqual(['cobro', 'llegada']);
+		expect(await avisos('u35')).toEqual([]);
+	}, 60_000);
+
+	it('eliminar un pedido borra todo lo de adentro', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Para borrar', 'X');
+		como('ana');
+		await pedidosApi.unirseAPedido(id, inviteCode);
+		await pedidosApi.agregarCarta(id, carta(1, 1));
+		await expect(pedidosApi.eliminarPedido(id)).rejects.toThrow('Solo el organizador');
+		como('org');
+		await pedidosApi.eliminarPedido(id);
+		const quedan = await sinReglas(async (db) => (await Promise.all(['participantes', 'cartas'].map((c) => getDocs(collectionGroup(db, c))))).flatMap((s) => s.docs).filter((d) => d.ref.path.includes(id)));
+		expect(quedan).toEqual([]);
+		await expect(pedidosApi.obtenerPorInviteCode(inviteCode)).rejects.toThrow('No encontramos');
+	});
+
+	it('un pedido viejo sin ficha del link la recupera, y sirve para entrar', async () => {
+		await sinReglas(async (db) => {
+			await setDoc(doc(db, 'pedidos', 'viejo'), { id: 'viejo', nombre: 'Viejo', vendedor: 'V', organizadorId: 'org', estado: 'abierto', costoEnvio: 0, tracking: '', courier: '', inviteCode: 'c1b2c3d4', creadoEn: new Date() });
+			await setDoc(doc(db, 'pedidos', 'viejo', 'participantes', 'org'), { uid: 'org', nombre: 'Org', email: '', fcmToken: null, abono: 0, listo: false });
+		});
+		como('org');
+		await pedidosApi.asegurarCodigo(await leer('viejo'));
+		await pedidosApi.actualizarListo('viejo', true);
+		como('leo');
+		await pedidosApi.unirseAPedido((await pedidosApi.obtenerPorInviteCode('c1b2c3d4')).pedidoId, 'c1b2c3d4');
+		expect((await pedidosApi.listarPedidos()).map((p) => p.id)).toEqual(['viejo']);
+	});
+});

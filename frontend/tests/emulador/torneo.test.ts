@@ -1,0 +1,212 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { collection, collectionGroup, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import { abrirEntorno, base, cerrarEntorno, como, email, sesion, sinReglas } from './entorno';
+
+vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
+const { tournamentApi } = await import('$lib/services/tournament_api');
+const { getTournamentsByPlayer } = await import('$lib/services/tournament');
+const { computeStandings } = await import('$lib/torneo/suizo');
+type Match = import('$lib/types/firebase').Match;
+type Player = import('$lib/types/firebase').Player;
+type Tournament = import('$lib/types/firebase').Tournament;
+
+beforeAll(() => abrirEntorno('torneo'));
+afterAll(cerrarEntorno);
+
+const leerTorneo = async (id: string) => (await getDoc(doc(base('juez'), 'tournaments', id))).data() as Tournament;
+async function leerRondas(id: string) {
+	const rondas = (await getDocs(collection(base('juez'), 'tournaments', id, 'rounds'))).docs;
+	const lista = await Promise.all(rondas.map(async (r) => ({
+		id: r.id, n: r.data().roundNumber as number, pending: r.data().pending as number,
+		partidas: (await getDocs(collection(r.ref, 'matches'))).docs.map((m) => m.data() as Match)
+	})));
+	return lista.sort((a, b) => a.n - b.n);
+}
+const leerJugadores = async (id: string) => (await getDocs(collection(base('juez'), 'tournaments', id, 'players'))).docs.map((d) => d.data() as Player);
+/** La tabla guardada tiene que ser siempre la que sale de las partidas de rondas completas. */
+async function verificarTabla(id: string) {
+	const [rondas, jugadores] = await Promise.all([leerRondas(id), leerJugadores(id)]);
+	const partidas = rondas.filter((r) => r.partidas.every((m) => m.status === 'completed')).flatMap((r) => r.partidas);
+	const esperada = computeStandings(jugadores.map((j) => j.id), partidas);
+	for (const j of jugadores) expect(j, j.name).toMatchObject(esperada[j.id]);
+}
+async function crear(jugadores: number, formato: 'BO1' | 'BO3' = 'BO3') {
+	como('juez');
+	const { id, inviteCode } = await tournamentApi.createTournament('Torneo de prueba', formato);
+	for (let i = 1; i <= jugadores; i++) {
+		como(`j${i}`);
+		await tournamentApi.joinByCode(inviteCode, `Jugador ${i}`);
+	}
+	como('juez');
+	return { id, inviteCode };
+}
+async function jugarRonda(id: string, resultado: (i: number) => [number, number] = (i) => ([[2, 0], [2, 1], [1, 1], [0, 2]] as [number, number][])[i % 4]) {
+	const ronda = (await leerRondas(id)).at(-1)!;
+	const pendientes = ronda.partidas.filter((m) => m.status === 'scheduled');
+	for (const [i, m] of pendientes.entries()) await tournamentApi.submitMatchResult(id, ronda.id, m.id, ...resultado(i));
+}
+
+describe('recorrido completo', () => {
+	it('7 jugadores: inscribir, jugar, corregir, volver atrás, finalizar y borrar', async () => {
+		const { id, inviteCode } = await crear(6);
+		await tournamentApi.addGuest(id, 'Sin Cuenta');
+		como('j1');
+		await expect(tournamentApi.joinByCode(inviteCode.toUpperCase(), 'Otra vez')).rejects.toThrow('Ya estás en este torneo');
+		await expect(tournamentApi.joinByCode('zzzzzzzz', 'X')).rejects.toThrow('El código no existe');
+		como('juez');
+
+		await tournamentApi.advanceRound(id, 0);
+		expect(await leerTorneo(id)).toMatchObject({ status: 'playing', currentRound: 1, totalRounds: 3 });
+		let rondas = await leerRondas(id);
+		expect(rondas[0].partidas).toHaveLength(4);
+		expect(rondas[0].partidas.filter((m) => m.player2Id === 'BYE')).toHaveLength(1);
+		como('j9');
+		await expect(tournamentApi.joinByCode(inviteCode, 'Tarde')).rejects.toThrow('ya cerró');
+		como('juez');
+		await expect(tournamentApi.advanceRound(id, 1)).rejects.toThrow('Faltan resultados');
+
+		await jugarRonda(id);
+		await verificarTabla(id);
+		const conBye = rondas[0].partidas.find((m) => m.player2Id === 'BYE')!.player1Id;
+		expect((await leerJugadores(id)).find((j) => j.id === conBye)).toMatchObject({ totalScore: 3, wins: 1, hadBye: true });
+
+		// Corregir: se reemplaza, no se suma.
+		const primera = rondas[0].partidas.find((m) => m.player2Id !== 'BYE')!;
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 2, 0);
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 0, 2);
+		let jugadores = await leerJugadores(id);
+		expect(jugadores.find((j) => j.id === primera.player1Id)).toMatchObject({ totalScore: 0, wins: 0, losses: 1 });
+		expect(jugadores.find((j) => j.id === primera.player2Id)).toMatchObject({ totalScore: 3, wins: 1, losses: 0 });
+		await verificarTabla(id);
+
+		const tablaRonda1 = (await leerJugadores(id)).sort((a, b) => a.id.localeCompare(b.id));
+		await tournamentApi.advanceRound(id, 1);
+		await jugarRonda(id);
+		await verificarTabla(id);
+
+		// Volver atrás deja la tabla exactamente como estaba, también el BYE.
+		await tournamentApi.rollbackRound(id, 2);
+		expect((await leerJugadores(id)).sort((a, b) => a.id.localeCompare(b.id))).toEqual(tablaRonda1);
+		expect(await leerTorneo(id)).toMatchObject({ status: 'playing', currentRound: 1, currentRoundId: rondas[0].id });
+		expect(await sinReglas(async (db) => (await getDocs(collectionGroup(db, 'matches'))).size)).toBe(4);
+
+		await tournamentApi.advanceRound(id, 1);
+		await jugarRonda(id);
+		await tournamentApi.setPlayerStatus(id, 'j3', 'dropped');
+		await tournamentApi.advanceRound(id, 2);
+		rondas = await leerRondas(id);
+		expect(rondas[2].partidas.flatMap((m) => [m.player1Id, m.player2Id])).not.toContain('j3');
+		expect(rondas[2].partidas).toHaveLength(3);
+		await jugarRonda(id);
+		// Corregir una ronda anterior recalcula la tabla y no cambia los cruces.
+		await tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 2, 1);
+		await verificarTabla(id);
+		const cruces = rondas.flatMap((r) => r.partidas).map((m) => [m.player1Id, m.player2Id].sort().join('|'));
+		expect(new Set(cruces).size).toBe(cruces.length);
+
+		await tournamentApi.completeTournament(id);
+		await verificarTabla(id);
+		await expect(tournamentApi.advanceRound(id, 3)).rejects.toThrow('ya finalizó');
+		await expect(tournamentApi.submitMatchResult(id, rondas[0].id, primera.id, 0, 2)).rejects.toThrow('no está en curso');
+		await expect(tournamentApi.rollbackRound(id, 3)).rejects.toThrow('ya finalizó');
+
+		como('j1');
+		expect((await getTournamentsByPlayer('j1')).map((t) => t.id)).toEqual([id]);
+		await expect(tournamentApi.deleteTournament(id)).rejects.toThrow('Solo el juez');
+		como('juez');
+		await tournamentApi.deleteTournament(id);
+		const restos = await sinReglas(async (db) => Promise.all(['players', 'registrations', 'rounds', 'matches', 'tournament_codes', 'tournaments'].map(async (c) => (await getDocs(collectionGroup(db, c))).size)));
+		expect(restos).toEqual([0, 0, 0, 0, 0, 0]);
+	});
+
+	it('desde la ronda 1 se vuelve a la inscripción, y el mismo código sirve', async () => {
+		const { id, inviteCode } = await crear(3, 'BO1');
+		await tournamentApi.advanceRound(id, 0);
+		await jugarRonda(id, () => [1, 0]);
+		await tournamentApi.rollbackRound(id, 1);
+		expect(await leerTorneo(id)).toMatchObject({ status: 'registration', currentRound: 0, totalRounds: 0, currentRoundId: '' });
+		expect((await leerJugadores(id)).every((j) => j.totalScore === 0 && !j.hadBye)).toBe(true);
+		como('j4');
+		await tournamentApi.joinByCode(inviteCode, 'Cuarto');
+		como('juez');
+		await tournamentApi.removeParticipant(id, 'j4');
+		expect(await leerJugadores(id)).toHaveLength(3);
+		await tournamentApi.updateTournament(id, { name: 'Otro nombre', format: 'BO3' });
+		expect(await leerTorneo(id)).toMatchObject({ name: 'Otro nombre', format: 'BO3' });
+	});
+});
+
+describe('dos pestañas a la vez', () => {
+	it('avanzar dos veces genera una sola ronda', async () => {
+		const { id } = await crear(8);
+		const intentos = await Promise.allSettled([1, 2, 3].map(() => tournamentApi.advanceRound(id, 0)));
+		expect(intentos.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+		const rondas = await leerRondas(id);
+		expect(rondas).toHaveLength(1);
+		expect(rondas[0].partidas).toHaveLength(4);
+		expect(await leerTorneo(id)).toMatchObject({ currentRound: 1 });
+	});
+	it('guardar todos los resultados juntos no pierde ninguno', async () => {
+		const { id } = await crear(8);
+		await tournamentApi.advanceRound(id, 0);
+		const [ronda] = await leerRondas(id);
+		// Una partida se manda dos veces, como en un doble clic.
+		await Promise.all([...ronda.partidas, ronda.partidas[0]].map((m) => tournamentApi.submitMatchResult(id, ronda.id, m.id, 2, 1)));
+		expect((await leerRondas(id))[0].pending).toBe(0);
+		expect((await leerJugadores(id)).map((j) => j.totalScore).sort()).toEqual([0, 0, 0, 0, 3, 3, 3, 3]);
+		await verificarTabla(id);
+	});
+});
+
+describe('torneos de antes', () => {
+	it('un torneo en curso sin los campos nuevos se puede seguir jugando', async () => {
+		const id = 'viejo';
+		await sinReglas(async (db) => {
+			await setDoc(doc(db, 'tournaments', id), { id, name: 'Viejo', createdBy: 'juez', status: 'playing', currentRound: 1, totalRounds: 0, maxPlayers: 0, format: 'BO3', inviteCode: 'a1b2c3d4', date: new Date() });
+			for (const p of ['a', 'b', 'c', 'd']) {
+				await setDoc(doc(db, 'tournaments', id, 'players', p), { id: p, name: p, email: email(p), totalScore: 9, wins: 3, losses: 0, draws: 0, omw: 0, gw: 0, ogw: 0, status: 'active', hadBye: false });
+			}
+			await setDoc(doc(db, 'tournaments', id, 'rounds', 'r1'), { id: 'r1', tournamentId: id, roundNumber: 1, status: 'playing', createdAt: new Date() });
+			for (const [m, p1, p2] of [['m1', 'a', 'b'], ['m2', 'c', 'd']]) {
+				await setDoc(doc(db, 'tournaments', id, 'rounds', 'r1', 'matches', m), { id: m, roundId: 'r1', player1Id: p1, player2Id: p2, player1Score: 0, player2Score: 0, winnerId: '', status: 'scheduled' });
+			}
+		});
+		como('juez');
+		await jugarRonda(id, () => [2, 0]);
+		await verificarTabla(id);
+		await tournamentApi.advanceRound(id, 1);
+		expect(await leerTorneo(id)).toMatchObject({ currentRound: 2, totalRounds: 2 });
+		await jugarRonda(id);
+		await tournamentApi.rollbackRound(id, 2);
+		await tournamentApi.completeTournament(id);
+		await verificarTabla(id);
+	});
+	it('un torneo viejo en inscripción pasa su código a privado', async () => {
+		await sinReglas((db) => setDoc(doc(db, 'tournaments', 'viejo2'), { id: 'viejo2', name: 'V', createdBy: 'juez', status: 'registration', currentRound: 0, totalRounds: 0, format: 'BO3', inviteCode: 'b1b2c3d4', date: new Date() }));
+		como('juez');
+		expect(await tournamentApi.ensureInviteCode(await leerTorneo('viejo2'))).toBe('b1b2c3d4');
+		expect(await leerTorneo('viejo2')).not.toHaveProperty('inviteCode');
+		como('j1');
+		expect(await tournamentApi.joinByCode('b1b2c3d4', 'Uno')).toEqual({ tournamentId: 'viejo2' });
+	});
+});
+
+describe('límites de las reglas', () => {
+	it('130 jugadores entran en una sola ronda', async () => {
+		como('juez');
+		const { id } = await tournamentApi.createTournament('Grande', 'BO1');
+		await sinReglas(async (db) => {
+			for (let i = 0; i < 130; i++) await setDoc(doc(db, 'tournaments', id, 'players', `p${i}`), { id: `p${i}`, uid: '', name: `P${i}`, totalScore: 0, wins: 0, losses: 0, draws: 0, omw: 0, gw: 0, ogw: 0, status: 'active', hadBye: false });
+		});
+		await tournamentApi.advanceRound(id, 0);
+		const [ronda] = await leerRondas(id);
+		expect(ronda.partidas).toHaveLength(65);
+		// Se adelantan las demás sin reglas; la última recalcula a los 130 en un solo envío.
+		await sinReglas(async (db) => {
+			for (const m of ronda.partidas.slice(1)) await updateDoc(doc(db, 'tournaments', id, 'rounds', ronda.id, 'matches', m.id), { player1Score: 1, winnerId: m.player1Id, status: 'completed' });
+			await updateDoc(doc(db, 'tournaments', id, 'rounds', ronda.id), { pending: 1 });
+		});
+		await tournamentApi.submitMatchResult(id, ronda.id, ronda.partidas[0].id, 0, 1);
+		await verificarTabla(id);
+	}, 60_000);
+});
