@@ -6,6 +6,7 @@ vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get a
 const { tournamentApi } = await import('$lib/services/tournament_api');
 const { findRound, followMatches, getMyTournaments, getPlayers, subscribeToEmails, subscribeToPlayers, subscribeToTournament } = await import('$lib/services/tournament');
 const { computeStandings } = await import('$lib/torneo/suizo');
+const { relojDe, restante } = await import('$lib/torneo/reloj');
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
 type Tournament = import('$lib/types/firebase').Tournament;
@@ -296,6 +297,62 @@ describe('partidas en pantalla', () => {
 		await vi.waitFor(() => expect(vistas.at(-1)).toHaveLength(2));
 		expect(vistas.every((v) => v.length === 2)).toBe(true);
 		seguidor.stop();
+	});
+});
+
+describe('reloj de la ronda', () => {
+	const MIN = 60_000;
+	const falta = async (id: string) => {
+		const c = relojDe(await leerTorneo(id));
+		return c && Math.round(restante(c, Date.now()) / MIN);
+	};
+	const dar = async (id: string, orden: import('$lib/torneo/reloj').OrdenReloj) => tournamentApi.setClock(id, (await leerTorneo(id)).currentRoundId!, orden, Date.now());
+
+	it('arranca, pausa, sigue y suma; se va al cambiar de ronda, volver atrás y finalizar', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		expect(await falta(id)).toBeNull();
+		await dar(id, { que: 'arrancar', ms: 50 * MIN });
+		await dar(id, { que: 'pausar' });
+		await dar(id, { que: 'sumar', ms: 5 * MIN });
+		expect(await falta(id)).toBe(55);
+		await dar(id, { que: 'seguir' });
+		await dar(id, { que: 'sumar', ms: -MIN });
+		expect(await falta(id)).toBe(54);
+		await dar(id, { que: 'reiniciar' });
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+
+		// Mientras corre se cargan resultados como siempre.
+		await dar(id, { que: 'arrancar', ms: 50 * MIN });
+		const primera = (await leerTorneo(id)).currentRoundId!;
+		await jugarRonda(id);
+		await tournamentApi.advanceRound(id, 1);
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+		await expect(tournamentApi.setClock(id, primera, { que: 'arrancar', ms: MIN }, Date.now())).rejects.toThrow('La ronda ya había cambiado');
+
+		await dar(id, { que: 'arrancar', ms: 50 * MIN });
+		await tournamentApi.rollbackRound(id, 2);
+		expect(await leerTorneo(id)).toMatchObject({ currentRound: 1 });
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+
+		await dar(id, { que: 'arrancar', ms: 50 * MIN });
+		como('j1');
+		await expect(dar(id, { que: 'pausar' })).rejects.toThrow('Solo el juez');
+		como('juez');
+		await tournamentApi.completeTournament(id);
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+		await expect(dar(id, { que: 'arrancar', ms: MIN })).rejects.toThrow('La ronda ya había cambiado');
+		await verificarTabla(id);
+		await tournamentApi.deleteTournament(id);
+	});
+
+	it('dos toques al mismo tiempo lo arrancan una sola vez', async () => {
+		const { id } = await crear(2);
+		await tournamentApi.advanceRound(id, 0);
+		await Promise.all([dar(id, { que: 'arrancar', ms: 50 * MIN }), dar(id, { que: 'arrancar', ms: 20 * MIN })]);
+		const c = (await leerTorneo(id)).clock!;
+		await dar(id, { que: 'arrancar', ms: 20 * MIN });
+		expect((await leerTorneo(id)).clock).toEqual(c);
 	});
 });
 

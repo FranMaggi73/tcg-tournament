@@ -1,0 +1,56 @@
+/**
+ * Reloj de la ronda. Se guarda en el torneo y solo cuando el juez toca un botón: cada celular calcula cuánto falta.
+ *
+ * Duración sugerida: 50 minutos por ronda y, si se acaba el tiempo, la partida que no terminó es doble derrota. Sale del
+ * reglamento oficial vigente, KDE-US Tournament Policy 2.5 (5/9/2025), «C. Time Limits» y «B. End of Match Procedures»:
+ * https://img.yugioh-card.com/en/downloads/penalty_guide/YGOTCG_Tournament_Policy_v_2_5.pdf
+ *
+ * A un duelo no es un formato oficial. Los 20 minutos son decisión nuestra: un poco más de un tercio de una partida de
+ * hasta 3 duelos.
+ */
+import type { Timestamp } from 'firebase/firestore';
+import type { Clock, Tournament } from '../types/firebase.ts';
+
+export const MINUTO = 60_000;
+export const MAXIMO = 180 * MINUTO;
+export const sugerido = (formato: Tournament['format']) => (formato === 'BO1' ? 20 : 50) * MINUTO;
+
+/** El reloj de la ronda en curso, o `null` si no se usa. Uno de otra ronda no cuenta. */
+export function relojDe(t: Pick<Tournament, 'status' | 'currentRoundId' | 'clock'> | null): Clock | null {
+	return t?.clock && t.status === 'playing' && t.currentRoundId && t.clock.roundId === t.currentRoundId ? t.clock : null;
+}
+
+/** Milisegundos que faltan. `ahora` es la hora del servidor y en pausa no se usa. */
+export function restante(c: Clock, ahora: number): number {
+	const hasta = c.pausedAt?.toMillis() ?? ahora;
+	// Nunca más de lo que había: la hora puede venir un instante atrasada.
+	return Math.max(0, Math.min(c.left, c.left - (hasta - c.startedAt.toMillis())));
+}
+
+export function mostrar(ms: number): string {
+	const s = Math.ceil(ms / 1000);
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export type OrdenReloj = { que: 'arrancar'; ms: number } | { que: 'pausar' | 'seguir' | 'reiniciar' } | { que: 'sumar'; ms: number };
+/** `T` es la marca de «ahora, según el servidor» que se guarda en Firestore. */
+type Guardado<T> = { roundId: string; left: number; startedAt: Timestamp | T; pausedAt: Timestamp | T | null };
+
+/** Cómo queda el reloj después de una orden. `null` lo saca y `undefined` es que no hay nada que cambiar. */
+export function ordenar<T>(orden: OrdenReloj, c: Clock | null, roundId: string, ahora: number, sello: T): Guardado<T> | null | undefined {
+	if (orden.que === 'arrancar') return c ? undefined : { roundId, left: Math.min(MAXIMO, orden.ms), startedAt: sello, pausedAt: null };
+	if (!c) return undefined;
+	const falta = restante(c, ahora);
+	switch (orden.que) {
+		case 'reiniciar':
+			return null;
+		case 'pausar':
+			return c.pausedAt ? undefined : { ...c, pausedAt: sello };
+		case 'seguir':
+			return c.pausedAt ? { roundId, left: Math.round(falta), startedAt: sello, pausedAt: null } : undefined;
+		case 'sumar':
+			// Con el tiempo ya terminado, los minutos cuentan desde ahora.
+			if (falta === 0 && orden.ms > 0) return { roundId, left: orden.ms, startedAt: sello, pausedAt: c.pausedAt ? sello : null };
+			return { ...c, left: Math.max(0, Math.min(MAXIMO, c.left + orden.ms)) };
+	}
+}

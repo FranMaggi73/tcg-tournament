@@ -18,6 +18,13 @@ export function estado(t: Pick<Tournament, 'status' | 'currentRound' | 'totalRou
 /** Link para anotarse con un toque. */
 export const linkInvitacion = (codigo: string) => `${location.origin}/unirse/${codigo}`;
 
+/** La ronda para pegar en el grupo de WhatsApp, con los nombres completos. */
+export function textoRonda(t: Pick<Tournament, 'id' | 'name' | 'status' | 'currentRound' | 'totalRounds'>, mesas: { uno: string; otro: string | null; mesa: number | null }[]): string {
+	const limpio = (s: string) => s.replace(/\s+/g, ' ').trim();
+	const cruces = mesas.map(({ uno, otro, mesa }) => (otro === null ? `Ronda libre (BYE): ${limpio(uno)}` : `Mesa ${mesa}: ${limpio(uno)} vs. ${limpio(otro)}`));
+	return [limpio(t.name), estado(t), '', ...cruces, '', `Mirala acá: ${location.origin}/tournaments/${t.id}`].join('\n');
+}
+
 /** Saca el código de lo que la persona haya pegado: el código solo, el link o el mensaje entero. */
 export function leerCodigo(texto: string): string {
 	const enLink = texto.match(/\/unirse\/([a-z0-9]{8})(?![a-z0-9])/i);

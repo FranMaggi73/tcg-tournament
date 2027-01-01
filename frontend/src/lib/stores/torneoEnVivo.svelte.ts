@@ -22,6 +22,9 @@ export class TorneoEnVivo {
 	/** Rondas que ya cuentan en la tabla, o `null` si todavía no se sabe. */
 	cerradas = $derived(this.torneo ? rondasCerradas(this.torneo, this.jugadores ?? [], this.partidas) : null);
 
+	/** El servidor confirmó lo último que se ve del torneo. Falso al abrir y sin señal. */
+	confirmado = $state(false);
+
 	#cortar: (() => void)[] = [];
 	#seguir: ReturnType<typeof followMatches>;
 	#ronda: string | null = null;
@@ -45,7 +48,11 @@ export class TorneoEnVivo {
 			this.jugadores = p;
 			actualizarMiPuesto(this.id, p);
 		};
-		this.#cortar = [subscribeToTournament(this.id, (t) => this.#recibir(t), this.#fallo), subscribeToPlayers(this.id, recibirJugadores, this.#fallo)];
+		const recibirTorneo = (t: Tournament | null, confirmado: boolean) => {
+			this.confirmado = confirmado;
+			this.#recibir(t);
+		};
+		this.#cortar = [subscribeToTournament(this.id, recibirTorneo, this.#fallo), subscribeToPlayers(this.id, recibirJugadores, this.#fallo)];
 	}
 
 	cerrar() {
@@ -53,6 +60,7 @@ export class TorneoEnVivo {
 		this.#cortar = [];
 		this.#seguir.stop();
 		this.#ronda = null;
+		this.confirmado = false;
 	}
 
 	#recibir(t: Tournament | null) {

@@ -94,17 +94,18 @@ export async function getTournament(id: string): Promise<Tournament | null> {
 
 /**
  * Subscribes to real-time updates of a tournament.
+ * `confirmado` es falso mientras lo que llega sale de la memoria del celular.
  * Returns an unsubscribe function to be called in onDestroy.
  */
-export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void, onError?: (e: Error) => void) {
+export function subscribeToTournament(id: string, callback: (tournament: Tournament | null, confirmado: boolean) => void, onError?: (e: Error) => void) {
 	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
 
 	// Que no esté en la memoria del celular no quiere decir que no exista: eso lo dice el servidor.
 	return onSnapshot(docRef, { includeMetadataChanges: true }, (snapshot) => {
 		if (snapshot.exists()) {
-			callback({ id, ...snapshot.data() } as Tournament);
+			callback({ id, ...snapshot.data() } as Tournament, !snapshot.metadata.fromCache);
 		} else if (!snapshot.metadata.fromCache) {
-			callback(null);
+			callback(null, true);
 		}
 	}, onError);
 }

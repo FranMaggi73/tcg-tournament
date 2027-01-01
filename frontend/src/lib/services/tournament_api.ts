@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
+import { ordenar, relojDe, type OrdenReloj } from '$lib/torneo/reloj';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 const tournamentRef = (id: string) => doc(db, 'tournaments', id);
@@ -29,6 +30,9 @@ const EMPTY_STATS: PlayerStats = { totalScore: 0, wins: 0, losses: 0, opponentWi
 function newPlayer(id: string, uid: string, name: string): Player {
 	return { id, uid, name: name.trim().slice(0, 60) || 'Jugador', status: 'active', ...EMPTY_STATS };
 }
+
+/** El reloj es de una ronda: al cambiar de ronda o finalizar, se va en el mismo paso. */
+const sinReloj = (t: Tournament) => (t.clock ? { clock: deleteField() } : {});
 
 async function readTournament(tx: Transaction, id: string): Promise<Tournament> {
 	const snap = await tx.get(tournamentRef(id));
@@ -275,6 +279,7 @@ export const tournamentApi = {
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,
+					...sinReloj(t),
 					totalRounds: t.totalRounds || Math.max(calculateTotalRounds(fromRound === 0 ? active.length : players.length), fromRound + 1)
 				});
 				tx.set(roundRef, {
@@ -369,9 +374,24 @@ export const tournamentApi = {
 					currentRound: target,
 					currentRoundId: target === 0 ? '' : (kept.at(-1)?.ref.id ?? ''),
 					status: target === 0 ? 'registration' : 'playing',
+					...sinReloj(t),
 					...(target === 0 ? { totalRounds: 0 } : {})
 				});
 				writeStandings(tx, id, players, kept);
+			})
+		),
+
+	/**
+	 * Arranca, pausa o cambia el reloj de la ronda que se ve en pantalla. `ahora` es la hora del servidor. Va en una
+	 * transacción para que sin señal falle y avise, en lugar de quedar en cola y aplicarse minutos después.
+	 */
+	setClock: (id: string, roundId: string, orden: OrdenReloj, ahora: number) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status !== 'playing' || t.currentRoundId !== roundId) throw new AvisoError('La ronda ya había cambiado.');
+				const clock = ordenar(orden, relojDe(t), roundId, ahora, serverTimestamp());
+				if (clock !== undefined) tx.update(tournamentRef(id), { clock: clock ?? deleteField() });
 			})
 		),
 
@@ -382,7 +402,7 @@ export const tournamentApi = {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
-				tx.update(tournamentRef(id), { status: 'completed' });
+				tx.update(tournamentRef(id), { status: 'completed', ...sinReloj(t) });
 				writeStandings(tx, id, players, rounds);
 			})
 		),
