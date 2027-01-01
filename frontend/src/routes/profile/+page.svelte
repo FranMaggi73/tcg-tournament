@@ -169,18 +169,19 @@
     finally { isAddingFriend = false; }
   }
 
-  async function handleAcceptRequest(friendshipId: string) {
+  /** Guarda la respuesta y actualiza listas y contador con lo que ya está cargado, sin volver a leer. */
+  async function responderSolicitud(request: Friendship, status: 'accepted' | 'declined') {
+    const pendiente = () => pendingRequests.some(r => r.id === request.id);
     try {
-      await friendshipApi.updateStatus(friendshipId, 'accepted');
-      await Promise.all([loadFriends(), loadPendingRequests(), refreshInvitationCount()]);
-    } catch {}
-  }
-
-  async function handleDeclineRequest(friendshipId: string) {
-    try {
-      await friendshipApi.updateStatus(friendshipId, 'declined');
-      await Promise.all([loadPendingRequests(), refreshInvitationCount()]);
-    } catch {}
+      await friendshipApi.updateStatus(request.id, status);
+      if (!pendiente()) return;
+      pendingRequests = pendingRequests.filter(r => r.id !== request.id);
+      if (status === 'accepted') friends = [...friends, { ...request, status }];
+      await refreshInvitationCount({ notifications, pendingRequestsCount: pendingRequests.length });
+    } catch (e: any) {
+      // En un doble clic, el segundo falla porque el primero ya respondió: no hay nada que avisar.
+      if (pendiente()) alert(`Error al responder la solicitud: ${e.message}`);
+    }
   }
 
   async function handleCancelRequest(friendshipId: string) {
@@ -377,8 +378,8 @@
                           </div>
                         </div>
                         <div class="flex gap-2 shrink-0">
-                          <button class="btn btn-xs btn-success" onclick={() => handleAcceptRequest(request.id)}>Aceptar</button>
-                          <button class="btn btn-xs btn-outline btn-error" onclick={() => handleDeclineRequest(request.id)}>Rechazar</button>
+                          <button class="btn btn-xs btn-success" onclick={() => responderSolicitud(request, 'accepted')}>Aceptar</button>
+                          <button class="btn btn-xs btn-outline btn-error" onclick={() => responderSolicitud(request, 'declined')}>Rechazar</button>
                         </div>
                       </div>
                     {/each}

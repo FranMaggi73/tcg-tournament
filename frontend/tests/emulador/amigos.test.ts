@@ -92,3 +92,33 @@ it('un rechazo de amistad se respeta', async () => {
 	como('leo');
 	expect(await friendshipApi.getPendingRequests()).toHaveLength(1);
 });
+
+it('responder una solicitud de amistad baja el contador sin leer de nuevo; si falla, sigue pendiente', async () => {
+	como('juez');
+	await friendshipApi.addFriend('leo');
+	como('leo');
+	const pendientes = await friendshipApi.getPendingRequests();
+	expect(pendientes.map((s) => s.user1Id).sort()).toEqual(['juez', 'mia']);
+	const de = (uid: string) => pendientes.find((s) => s.user1Id === uid)!;
+	await refreshInvitationCount({ notifications: [], pendingRequestsCount: pendientes.length });
+	expect(invitationCountStore.count).toBe(2);
+
+	// Quien la mandó no puede aceptarla por la otra persona: la respuesta falla y no cambia nada.
+	como('mia');
+	await expect(friendshipApi.updateStatus(de('mia').id, 'accepted')).rejects.toThrow('No se guardó');
+	como('leo');
+	expect(await friendshipApi.getPendingRequests()).toHaveLength(2);
+
+	await friendshipApi.updateStatus(de('mia').id, 'accepted');
+	const leer = [vi.spyOn(friendshipApi, 'getPendingRequests'), vi.spyOn(notificationService, 'getNotifications')];
+	await refreshInvitationCount({ notifications: [], pendingRequestsCount: 1 });
+	expect(invitationCountStore.count).toBe(1);
+	for (const lectura of leer) {
+		expect(lectura).not.toHaveBeenCalled();
+		lectura.mockRestore();
+	}
+
+	await friendshipApi.updateStatus(de('juez').id, 'declined');
+	expect(await friendshipApi.getPendingRequests()).toEqual([]);
+	expect((await friendshipApi.getFriends()).map((f) => f.user1Id)).toEqual(['mia']);
+});
