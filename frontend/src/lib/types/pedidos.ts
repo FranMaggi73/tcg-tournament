@@ -9,13 +9,13 @@ export interface Pedido {
   courier: string | null
   inviteCode: string
   creadoEn: Date
+  /** Encendido un instante mientras se cierra o se borra. */
+  congelado?: boolean
 }
 
 export interface Participante {
     uid: string
     nombre: string
-    email: string
-    fcmToken: string | null
     abono: number
     listo: boolean
 }
@@ -35,6 +35,7 @@ export interface NotificacionPedido {
   id: string
   pedidoId: string
   pedidoNombre: string
+  remitenteId?: string
   tipo: 'invitacion_pedido' | 'cobro' | 'llegada'
   inviteCode?: string
   organizadorNombre?: string

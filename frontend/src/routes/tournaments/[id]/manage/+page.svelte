@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { subscribeToTournament, updateTournament, subscribeToMatches, findRound, subscribeToPlayers } from '$lib/services/tournament';
-	import { advanceTournamentApi, tournamentApi } from '$lib/services/api';
-	import { authStore } from '$lib/stores/auth.svelte';
+	import { subscribeToTournament, subscribeToMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
+	import { tournamentApi } from '$lib/services/tournament_api';
 	import type { Tournament, Match, Player } from '$lib/types/firebase';
 	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
 	import MatchResultEditor from '$lib/components/tournaments/MatchResultEditor.svelte';
@@ -14,6 +13,8 @@
 	let matches = $state<Match[]>([]);
 	let players = $state<Player[]>([]);
 	let currentRoundDocId = $state<string>('');
+	let inviteCode = $state('');
+	let isRollingBack = $state(false);
 	let unsubscribeTournament: () => void;
 	let unsubscribeMatches: () => void;
 	let unsubscribePlayers: () => void;
@@ -24,26 +25,41 @@
 	let isFinalizing = $state(false);
 
 	// FIX F1: evitar re-ejecutar findRound en cada snapshot cuando la ronda no cambió.
-	let lastProcessedRound = -1;
+	let lastProcessedRound: string | null = null;
+	let codeRequested = false;
 
 	onMount(() => {
 		unsubscribeTournament = subscribeToTournament(data.tournamentId, async (updatedT) => {
+			if (!updatedT) {
+				if (!isDeleting) goto('/tournaments/manage');
+				return;
+			}
 			tournament = updatedT;
+			if (updatedT.status === 'registration' && !updatedT.deleting && !codeRequested) {
+				codeRequested = true;
+				tournamentApi.ensureInviteCode(updatedT)
+					.then((code) => { inviteCode = code; })
+					.catch(() => { codeRequested = false; });
+			}
+
+			// El id va en la clave: volver atrás y avanzar otra vez da el mismo número con otra ronda.
+			const roundKey = `${updatedT.currentRound}|${updatedT.currentRoundId ?? ''}`;
 
 			// FIX F1: solo resolver el roundDocId y re-suscribir matches cuando
 			// la ronda realmente cambió, no en cada snapshot de Firestore.
-			if (updatedT.currentRound > 0 && updatedT.currentRound !== lastProcessedRound) {
-				lastProcessedRound = updatedT.currentRound;
-				const round = await findRound(data.tournamentId, updatedT.currentRound);
-				if (round) {
+			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
+				lastProcessedRound = roundKey;
+				const roundId = await currentRoundId(updatedT);
+				if (roundId && lastProcessedRound === roundKey) {
 					if (unsubscribeMatches) unsubscribeMatches();
-					currentRoundDocId = round.id;
-					unsubscribeMatches = subscribeToMatches(data.tournamentId, round.id, (updatedM) => {
+					currentRoundDocId = roundId;
+					unsubscribeMatches = subscribeToMatches(data.tournamentId, roundId, (updatedM) => {
 						matches = updatedM;
 					});
 				}
 			} else if (updatedT.currentRound === 0) {
-				lastProcessedRound = 0;
+				lastProcessedRound = null;
+				unsubscribeMatches?.();
 				matches = [];
 				currentRoundDocId = '';
 			}
@@ -60,20 +76,46 @@
 		if (unsubscribePlayers) unsubscribePlayers();
 	});
 
-	async function handleUpdateName(newName: string) {
+	async function handleUpdate(changes: { name?: string; format?: 'BO1' | 'BO3' }) {
 		if (!tournament) return;
-		await updateTournament(tournament.id, { name: newName });
+		try {
+			await tournamentApi.updateTournament(tournament.id, changes);
+		} catch (e: any) {
+			alert(`Error al guardar: ${e.message}`);
+		}
 	}
 
 	async function handleAdvanceRound() {
-		if (!tournament) return;
+		if (!tournament || isAdvancing) return;
+		if (
+			tournament.totalRounds > 0 && tournament.currentRound >= tournament.totalRounds &&
+			!confirm(`Ya se jugaron las ${tournament.totalRounds} rondas previstas. ¿Querés jugar una más?`)
+		) return;
 		isAdvancing = true;
 		try {
-			await advanceTournamentApi(tournament.id);
+			await tournamentApi.advanceRound(tournament.id, tournament.currentRound);
 		} catch (e: any) {
 			alert(`Error al avanzar ronda: ${e.message}`);
 		} finally {
 			isAdvancing = false;
+		}
+	}
+
+	async function handleRollback() {
+		if (!tournament || isRollingBack) return;
+		const round = tournament.currentRound;
+		if (!confirm(
+			round > 1
+				? `¿Volver a la ronda ${round - 1}? Se borran las partidas y los resultados de la ronda ${round}.`
+				: '¿Volver a la inscripción? Se borran las partidas y los resultados de la ronda 1.'
+		)) return;
+		isRollingBack = true;
+		try {
+			await tournamentApi.rollbackRound(tournament.id, round);
+		} catch (e: any) {
+			alert(`Error al volver atrás: ${e.message}`);
+		} finally {
+			isRollingBack = false;
 		}
 	}
 
@@ -104,8 +146,7 @@
 		}
 	}
 
-	// Count active players
-	let activePlayerCount = $derived(players.filter(p => p.status === 'active').length);
+	let pendingMatches = $derived(matches.filter(m => m.status === 'scheduled').length);
 </script>
 
 <div class="p-8 max-w-6xl mx-auto">
@@ -191,7 +232,7 @@
 								/>
 								<button
 									class="btn btn-primary"
-									onclick={() => { const t = tournament; if (t) handleUpdateName(t.name); }}
+									onclick={() => { const t = tournament; if (t) handleUpdate({ name: t.name }); }}
 									disabled={tournament.status !== 'registration'}
 								>
 									Guardar
@@ -215,7 +256,7 @@
 								</select>
 								<button
 									class="btn btn-primary"
-									onclick={() => { const t = tournament; if (t) updateTournament(t.id, { format: t.format }); }}
+									onclick={() => { const t = tournament; if (t) handleUpdate({ format: t.format }); }}
 									disabled={tournament.status !== 'registration'}
 								>
 									Guardar
@@ -228,13 +269,13 @@
 								<div class="flex flex-col sm:flex-row items-center justify-between gap-4">
 									<div class="text-center sm:text-left">
 										<p class="text-sm opacity-70">Código de Invitación:</p>
-										<p class="text-2xl font-mono font-bold text-primary">{tournament.inviteCode || 'Cargando...'}</p>
+										<p class="text-2xl font-mono font-bold text-primary">{inviteCode || 'Cargando...'}</p>
 									</div>
 									<div class="flex gap-2">
-										<button class="btn btn-sm btn-outline" onclick={() => { const code = tournament?.inviteCode; if(code) { navigator.clipboard.writeText(code); alert('Código copiado!'); } }}>
+										<button class="btn btn-sm btn-outline" onclick={() => { if (inviteCode) { navigator.clipboard.writeText(inviteCode); alert('Código copiado!'); } }}>
 											Copiar Código
 										</button>
-										<button class="btn btn-sm btn-primary" onclick={() => isInviteModalOpen = true}>
+										<button class="btn btn-sm btn-primary" disabled={!inviteCode} onclick={() => isInviteModalOpen = true}>
 											Enviar a Amigos
 										</button>
 									</div>
@@ -297,7 +338,8 @@
 						{#if currentRoundDocId}
 							<MatchResultEditor
 								tournamentId={tournament.id}
-								roundDocId={currentRoundDocId}
+								roundNumber={tournament.currentRound}
+								locked={tournament.status !== 'playing'}
 								matches={matches}
 								format={tournament.format}
 								players={players}
@@ -308,19 +350,29 @@
 							</div>
 						{/if}
 
-						<div class="flex justify-center pt-6 border-t border-base-300">
+						<div class="flex flex-wrap justify-center gap-3 pt-6 border-t border-base-300">
+							{#if tournament.status === 'playing'}
+								<button class="btn btn-ghost" onclick={handleRollback} disabled={isRollingBack || isAdvancing}>
+									{#if isRollingBack}
+										<span class="loading loading-spinner"></span>
+									{/if}
+									{tournament.currentRound > 1 ? `Volver a la Ronda ${tournament.currentRound - 1}` : 'Volver a la Inscripción'}
+								</button>
+							{/if}
 							<button
 								class="btn btn-primary btn-wide"
 								onclick={handleAdvanceRound}
-								disabled={isAdvancing || tournament.status === 'completed'}
+								disabled={isAdvancing || isRollingBack || pendingMatches > 0 || tournament.status === 'completed'}
 							>
 								{#if isAdvancing}
 									<span class="loading loading-spinner"></span>
 								{/if}
 								{#if tournament.currentRound === 0}
 									Iniciar Torneo (Ronda 1)
-								{:else if matches.length > 0 && matches.some(m => m.status === 'scheduled')}
-									Finalizar Partidas Pendientes
+								{:else if tournament.status === 'completed'}
+									Torneo Finalizado
+								{:else if pendingMatches > 0}
+									{pendingMatches === 1 ? 'Falta 1 resultado' : `Faltan ${pendingMatches} resultados`}
 								{:else}
 									Avanzar a Ronda {tournament.currentRound + 1}
 								{/if}
@@ -335,6 +387,7 @@
 	{#if isInviteModalOpen && tournament}
 		<InviteFriendsModal
 			{tournament}
+			{inviteCode}
 			onClose={() => isInviteModalOpen = false}
 		/>
 	{/if}

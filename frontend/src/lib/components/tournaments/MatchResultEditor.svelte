@@ -1,10 +1,13 @@
 <script lang="ts">
-	import { tournamentApi } from '$lib/services/api';
+	import { untrack } from 'svelte';
+	import { tournamentApi } from '$lib/services/tournament_api';
+	import { isValidScore } from '$lib/torneo/suizo';
 	import type { Match, Player } from '$lib/types/firebase';
 
-	let { tournamentId, roundDocId, matches, format, players } = $props<{
+	let { tournamentId, roundNumber, matches, format, players, locked = false } = $props<{
 		tournamentId: string;
-		roundDocId: string;
+		roundNumber: number;
+		locked?: boolean;
 		matches: Match[];
 		format: 'BO1' | 'BO3';
 		players: Player[];
@@ -12,6 +15,10 @@
 
 	let scores = $state<Record<string, { s1: number, s2: number }>>({});
 	let loadingMatches = $state<Record<string, boolean>>({});
+	// Partidas ya cargadas que el juez está corrigiendo.
+	let editing = $state<Record<string, boolean>>({});
+
+	const isLocked = (m: Match) => locked || (m.status === 'completed' && !editing[m.id]);
 
 	// Build player name lookup
 	let playerNames = $derived.by(() => {
@@ -30,21 +37,12 @@
 	// Initialize scores
 	$effect(() => {
 		matches.forEach((m: Match) => {
-			if (!scores[m.id]) {
+			// Lo ya guardado sigue a Firestore, por si se cargó desde otra pestaña.
+			if (!untrack(() => scores[m.id]) || (m.status === 'completed' && !editing[m.id])) {
 				scores[m.id] = { s1: m.player1Score || 0, s2: m.player2Score || 0 };
 			}
 		});
 	});
-
-	function isValidScore(format: 'BO1' | 'BO3', s1: number, s2: number): boolean {
-		if (format === 'BO3') {
-			const isVictory = (s1 === 2 && s2 < 2) || (s2 === 2 && s1 < 2);
-			const isDraw = s1 === 1 && s2 === 1;
-			return isVictory || isDraw;
-		} else {
-			return (s1 === 1 && s2 === 0) || (s2 === 1 && s1 === 0);
-		}
-	}
 
 	async function handleSetResult(match: Match) {
 		const { s1, s2 } = scores[match.id];
@@ -52,7 +50,8 @@
 
 		loadingMatches[match.id] = true;
 		try {
-			await tournamentApi.submitMatchResult(tournamentId, match.id, match.roundId, s1, s2);
+			await tournamentApi.submitMatchResult(tournamentId, match.roundId, match.id, s1, s2);
+			editing[match.id] = false;
 		} catch (e: any) {
 			alert(`Error: ${e.message}`);
 		} finally {
@@ -63,14 +62,14 @@
 
 <div class="space-y-6">
 	<div class="flex justify-between items-center mb-4">
-		<h3 class="text-lg font-semibold">Pairings - Round</h3>
+		<h3 class="text-lg font-semibold">Pairings - Ronda {roundNumber}</h3>
 		<div class="badge badge-outline">
 			{matches.filter((m: Match) => m.status === 'completed').length} / {matches.length} Completadas
 		</div>
 	</div>
 
 	<div class="grid grid-cols-1 gap-4">
-		{#each matches as match}
+		{#each matches as match (match.id)}
 			<div class="card bg-base-300 shadow-sm border border-base-300 p-4 flex flex-col gap-4">
 				<div class="flex justify-between items-center">
 					<span class="text-xs font-mono text-base-content/50">Match {match.id.substring(0, 5)}</span>
@@ -95,7 +94,7 @@
 								<select
 									class="select select-bordered h-8 w-16 text-center text-sm"
 									bind:value={scores[match.id].s1}
-									disabled={match.status === 'completed'}
+									disabled={isLocked(match)}
 								>
 									{#if format === 'BO3'}
 										<option value={0}>0</option>
@@ -119,7 +118,7 @@
 								<select
 									class="select select-bordered h-8 w-16 text-center text-sm"
 									bind:value={scores[match.id].s2}
-									disabled={match.status === 'completed'}
+									disabled={isLocked(match)}
 								>
 									{#if format === 'BO3'}
 										<option value={0}>0</option>
@@ -135,10 +134,20 @@
 						</div>
 					</div>
 
-					<div class="flex justify-center mt-2">
+					{#if match.status === 'completed' && !editing[match.id]}
+						{#if !locked}
+							<div class="flex justify-center mt-2">
+								<button class="btn btn-ghost btn-xs" onclick={() => editing[match.id] = true}>Corregir resultado</button>
+							</div>
+						{/if}
+					{:else}
+					<div class="flex justify-center gap-2 mt-2">
+						{#if editing[match.id]}
+							<button class="btn btn-ghost btn-xs" disabled={loadingMatches[match.id]} onclick={() => editing[match.id] = false}>Cancelar</button>
+						{/if}
 						<button
 							class="btn btn-primary btn-xs"
-							disabled={match.status === 'completed' || loadingMatches[match.id] || !isValidScore(format, scores[match.id]?.s1, scores[match.id]?.s2)}
+							disabled={isLocked(match) || loadingMatches[match.id] || !isValidScore(format, scores[match.id]?.s1, scores[match.id]?.s2)}
 							onclick={() => handleSetResult(match)}
 						>
 							{#if loadingMatches[match.id]}
@@ -147,6 +156,7 @@
 							Guardar Resultado
 						</button>
 					</div>
+					{/if}
 				{/if}
 			</div>
 		{/each}

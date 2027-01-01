@@ -48,8 +48,7 @@
     try {
       await waitForAuth()
       if (!authStore.user) return
-      const result = await pedidosApi.listarPedidos()
-      allPedidos = Array.isArray(result) ? (result as Pedido[]) : []
+      allPedidos = await pedidosApi.listarPedidos()
     } catch (e: any) {
       errorMessage = e.message
     } finally {

@@ -4,7 +4,8 @@
   import { goto } from '$app/navigation'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
-  import { suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { suscribirseAPedido, suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { resumir } from '$lib/pedidos/calculos'
   import { db } from '$lib/services/firebase'
   import { getDocs, collection } from 'firebase/firestore'
   import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
@@ -34,38 +35,17 @@
   // Track saving state per participant abono
   let abonoSaving = $state<Record<string, boolean>>({})
 
+  const cargandoCartas = new Set<string>()
+  let unsubscribePedido: (() => void) | null = null
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-  let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
-    const resumen: ResumenParticipante[] = []
-    if (!pedido || participantes.length === 0) return resumen
-
-    // Dividir envío solo entre quienes tienen cartas (igual que el backend)
-    const subtotalDe = (uid: string) =>
-      (cartasParticipantes[uid] || []).reduce((sum, c) => sum + c.subtotal, 0)
-
-    const cantConCartas = participantes.filter(p => subtotalDe(p.uid) > 0).length
-    const divisorEnvio = cantConCartas > 0 ? cantConCartas : 1
-
-    for (const p of participantes) {
-      const subtotalCartas = subtotalDe(p.uid)
-      const tieneCartas = subtotalCartas > 0
-      const costoEnvioPropio =
-        pedido.estado !== 'abierto' && tieneCartas
-          ? (pedido.costoEnvio ?? 0) / divisorEnvio
-          : 0
-      const total = subtotalCartas + costoEnvioPropio
-      const abono = p.abono ?? 0
-      const restante = Math.max(0, total - abono)
-      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total, abono, restante })
-    }
-
-    return resumen
-  })
+  let resumenParticipantes: ResumenParticipante[] = $derived(
+    pedido ? resumir(pedido, participantes, cartasParticipantes) : []
+  )
 
   function mostrarSnackbar(mensaje: string, tipo: 'success' | 'error') {
     clearTimeout(snackbarTimer)
@@ -73,15 +53,42 @@
     snackbarTimer = setTimeout(() => { snackbar = null }, 3000)
   }
 
-  async function loadPedido() {
-    try {
-      isLoading = true
-      const result = await pedidosApi.obtenerPedido(id) as { pedido: Pedido; participantes: Participante[] }
-      pedido = result.pedido
-    } catch (e: any) {
-      errorMessage = e.message
-    } finally {
+  /** Lee las cartas de los demás. Las propias llegan solas por la suscripción. */
+  async function cargarCartasAjenas(lista: Participante[]) {
+    const uid = authStore.user?.uid
+    await Promise.all(lista.filter(p => p.uid !== uid).map(async (p) => {
+      if (cargandoCartas.has(p.uid)) return
+      cargandoCartas.add(p.uid)
+      try {
+        const snap = await getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
+        cartasParticipantes[p.uid] = snap.docs.map(d => ({ ...d.data(), id: d.id } as Carta))
+      } catch {
+        actionError = `No se pudieron leer las cartas de ${p.nombre}. Los totales pueden estar incompletos: recargá la página.`
+      } finally {
+        cargandoCartas.delete(p.uid)
+      }
+    }))
+  }
+
+  function recibirPedido(nuevo: Pedido | null) {
+    if (!nuevo) {
+      pedido = null
+      errorMessage = 'Este pedido ya no existe.'
       isLoading = false
+      return
+    }
+    const estadoAnterior = pedido?.estado
+    const primeraVez = pedido === null
+    pedido = nuevo
+    isLoading = false
+
+    // Al cerrarse, los montos tienen que salir de las cartas definitivas.
+    if (estadoAnterior && estadoAnterior !== nuevo.estado) cargarCartasAjenas(participantes)
+
+    if (primeraVez && nuevo.organizadorId === authStore.user?.uid) {
+      // Quedó trabado si la página se cerró en medio de un cierre.
+      if (nuevo.congelado) pedidosApi.descongelar(id).catch(() => {})
+      if (nuevo.estado === 'abierto') pedidosApi.asegurarCodigo(nuevo).catch(() => {})
     }
   }
 
@@ -92,33 +99,27 @@
       return
     }
 
-    await loadPedido()
+    unsubscribePedido = suscribirseAPedido(id, recibirPedido, () => {
+      pedido = null
+      errorMessage = 'No participás en este pedido, o ya no existe.'
+      isLoading = false
+    })
 
-    if (pedido) {
-      unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
-        participantes = nuevosParticipantes
+    unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
+      participantes = nuevosParticipantes
+      cargarCartasAjenas(nuevosParticipantes.filter(p => cartasParticipantes[p.uid] === undefined))
+    })
 
-        for (const p of nuevosParticipantes) {
-          if (p.uid === authStore.user?.uid) continue
-          if (cartasParticipantes[p.uid] !== undefined) continue
-          getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
-            .then(snap => {
-              cartasParticipantes[p.uid] = snap.docs.map(d => ({ id: d.id, ...d.data() } as Carta))
-            })
-            .catch(() => { cartasParticipantes[p.uid] = [] })
-        }
-      })
-
-      unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
-        misCartas = cartas
-        if (authStore.user?.uid) {
-          cartasParticipantes[authStore.user.uid] = cartas
-        }
-      })
-    }
+    unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
+      misCartas = cartas
+      if (authStore.user?.uid) {
+        cartasParticipantes[authStore.user.uid] = cartas
+      }
+    })
   })
 
   onDestroy(() => {
+    unsubscribePedido?.()
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
   })
@@ -182,7 +183,6 @@
       await pedidosApi.actualizarTracking(id, tracking, courier)
       tracking = ''
       courier = ''
-      loadPedido()
     } catch (e: any) {
       actionError = e.message
     }
@@ -201,8 +201,8 @@
   async function handleMarcarEntregado() {
     actionError = ''
     try {
-      await pedidosApi.marcarEntregado(id)
-      loadPedido()
+      const { avisosFallidos } = await pedidosApi.marcarEntregado(id)
+      if (avisosFallidos > 0) actionError = `Quedó entregado, pero no se pudo avisar a ${avisosFallidos} participante(s). Avisales vos.`
     } catch (e: any) {
       actionError = e.message
     }
@@ -214,7 +214,6 @@
     actionError = ''
     try {
       await pedidosApi.reabrirPedido(id)
-      loadPedido()
     } catch (e: any) {
       actionError = e.message
     } finally {
@@ -257,7 +256,7 @@
     abonoSaving[uid] = true
     try {
       await pedidosApi.actualizarAbono(id, uid, valor)
-      mostrarSnackbar('actualizado', 'success')
+      mostrarSnackbar('Abono actualizado', 'success')
     } catch (e: any) {
       mostrarSnackbar(e.message ?? 'Error al actualizar el abono', 'error')
     } finally {
@@ -522,7 +521,7 @@
       <section class="mb-6 sm:mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
 
-        {#if esOrganizador && !pedido.tracking}
+        {#if esOrganizador && !pedido.tracking && pedido.estado !== 'entregado'}
           <div class="card bg-base-300 mb-6 border border-base-300">
             <div class="card-body py-4 px-3 sm:px-6">
               <h3 class="font-bold mb-3">Cargar Tracking</h3>
@@ -683,7 +682,7 @@
 
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
-        <mod.default pedidoId={id} {participantes} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
+        <mod.default pedidoId={id} {participantes} onClose={() => { isCerrarModalOpen = false }} />
       {/await}
     {/if}
 

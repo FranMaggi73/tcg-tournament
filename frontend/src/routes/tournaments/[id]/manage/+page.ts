@@ -16,7 +16,7 @@ export async function load({ params }) {
 
 	const tournament = await getTournament(id);
 	if (!tournament) {
-		throw redirect(302, '/tournaments');
+		throw redirect(302, '/tournaments/manage');
 	}
 
 	// Role check: must be the judge

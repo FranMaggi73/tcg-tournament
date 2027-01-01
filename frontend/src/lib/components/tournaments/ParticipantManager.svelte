@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { tournamentApi } from '$lib/services/api';
+	import { onMount } from 'svelte';
+	import { tournamentApi } from '$lib/services/tournament_api';
+	import { subscribeToEmails } from '$lib/services/tournament';
+	import { getUserProfile } from '$lib/services/user';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import type { Tournament, Player } from '$lib/types/firebase';
 
@@ -11,26 +14,42 @@
 	let isDropping = $state<Record<string, boolean>>({});
 	let isRestoring = $state<Record<string, boolean>>({});
 	let isJoining = $state(false);
+	let guestName = $state('');
+	let isAddingGuest = $state(false);
+	let emails = $state<Record<string, string>>({});
+
+	// Solo se leen con esta pestaña abierta, y solo los ve el juez.
+	onMount(() => subscribeToEmails(tournament.id, (e) => { emails = e; }));
 
 	const isJudge = $derived(authStore.user?.uid === tournament.createdBy);
 	const judgeAlreadyJoined = $derived(
-		isJudge && players.some((p: Player) => p.email === authStore.user?.email)
+		isJudge && players.some((p: Player) => p.uid === authStore.user?.uid)
 	);
 
 	async function handleJoinTournament() {
 		if (!authStore.user) return;
 		isJoining = true;
 		try {
-			await tournamentApi.joinByCode(
-				tournament.inviteCode,
-				authStore.user.email || '',
-				authStore.user.displayName || 'Jugador'
-			);
+			const profile = await getUserProfile(authStore.user.uid).catch(() => null);
+			await tournamentApi.joinOwnTournament(tournament.id, profile?.displayName || authStore.user.displayName || 'Jugador');
 			alert('¡Te has unido al torneo!');
 		} catch (e: any) {
 			alert(`Error: ${e.message}`);
 		} finally {
 			isJoining = false;
+		}
+	}
+
+	async function handleAddGuest() {
+		if (!guestName.trim() || isAddingGuest) return;
+		isAddingGuest = true;
+		try {
+			await tournamentApi.addGuest(tournament.id, guestName);
+			guestName = '';
+		} catch (e: any) {
+			alert(`Error: ${e.message}`);
+		} finally {
+			isAddingGuest = false;
 		}
 	}
 
@@ -58,7 +77,7 @@
 
 		isDropping[playerId] = true;
 		try {
-			await tournamentApi.dropParticipant(tournament.id, playerId);
+			await tournamentApi.setPlayerStatus(tournament.id, playerId, 'dropped');
 		} catch (e: any) {
 			alert(`Error: ${e.message}`);
 		} finally {
@@ -69,7 +88,7 @@
 	async function handleRestorePlayer(playerId: string) {
 		isRestoring[playerId] = true;
 		try {
-			await tournamentApi.restoreParticipant(tournament.id, playerId);
+			await tournamentApi.setPlayerStatus(tournament.id, playerId, 'active');
 		} catch (e: any) {
 			alert(`Error: ${e.message}`);
 		} finally {
@@ -98,8 +117,25 @@
 		{/if}
 	</div>
 
+	{#if isJudge && tournament.status === 'registration'}
+		<div class="flex gap-2">
+			<input
+				type="text"
+				bind:value={guestName}
+				maxlength="60"
+				placeholder="Agregar a alguien sin cuenta"
+				aria-label="Nombre del jugador sin cuenta"
+				class="input input-bordered input-sm flex-1 min-w-0"
+				onkeydown={(e) => e.key === 'Enter' && handleAddGuest()}
+			/>
+			<button class="btn btn-outline btn-sm" disabled={isAddingGuest || !guestName.trim()} onclick={handleAddGuest}>
+				Agregar
+			</button>
+		</div>
+	{/if}
+
 	<div class="grid grid-cols-1 gap-3">
-		{#each players as p}
+		{#each players as p (p.id)}
 			<div class="card bg-base-300 p-3 rounded-box border border-base-300 flex justify-between items-center {p.status === 'dropped' ? 'opacity-50' : ''}">
 				<div class="flex items-center gap-3">
 					<div class="avatar">
@@ -109,7 +145,7 @@
 					</div>
 					<div>
 						<p class="font-bold">{p.name}</p>
-						<p class="text-xs opacity-60">{p.email}</p>
+						<p class="text-xs opacity-60">{emails[p.id] || (p.uid === '' ? 'Sin cuenta' : '')}</p>
 					</div>
 				</div>
 				<div class="flex items-center gap-2">
@@ -140,6 +176,7 @@
 					{:else if p.status === 'dropped'}
 						<div class="flex items-center gap-2">
 							<span class="badge badge-ghost">Dropeado</span>
+							{#if tournament.status !== 'completed'}
 							<button
 								class="btn btn-sm btn-outline btn-success"
 								disabled={!!isRestoring[p.id]}
@@ -150,6 +187,7 @@
 								{/if}
 								Restaurar
 							</button>
+							{/if}
 						</div>
 					{/if}
 				</div>

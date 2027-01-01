@@ -1,71 +1,312 @@
-import { apiRequest } from './api'
+import { db } from '$lib/services/firebase';
+import {
+	collection,
+	collectionGroup,
+	doc,
+	getDoc,
+	getDocs,
+	getDocsFromServer,
+	query,
+	serverTimestamp,
+	setDoc,
+	deleteDoc,
+	updateDoc,
+	where,
+	writeBatch,
+	type DocumentReference
+} from 'firebase/firestore';
+import { AvisoError, accion, codigoDeError, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
+import { cartaValida, montoValido, resumir } from '$lib/pedidos/calculos';
+import { getUserProfile } from '$lib/services/user';
+import type { Carta, Participante, Pedido } from '$lib/types/pedidos';
+
+type DatosCarta = Pick<Carta, 'nombre' | 'imagen' | 'cardId' | 'cantidad' | 'precioUnitario'> & { rareza?: string };
+
+export interface PedidoPublico {
+	pedidoId: string;
+	nombre: string;
+	vendedor: string;
+	estado: Pedido['estado'];
+}
+
+const pedidoRef = (id: string) => doc(db, 'pedidos', id);
+const participantesRef = (id: string) => collection(db, 'pedidos', id, 'participantes');
+const cartasRef = (id: string, uid: string) => collection(db, 'pedidos', id, 'participantes', uid, 'cartas');
+const codigoRef = (codigo: string) => doc(db, 'pedido_codes', codigo);
+
+// Cada aviso le hace comprobar a las reglas un participante distinto, y por envío admiten 20 documentos.
+const AVISOS_POR_ENVIO = 12;
+
+function aPedido(id: string, data: Record<string, any>): Pedido {
+	return { ...data, id, creadoEn: data.creadoEn?.toDate?.() ?? new Date() } as Pedido;
+}
+
+async function miNombre(): Promise<string> {
+	const user = usuarioActual();
+	const perfil = await getUserProfile(user.uid).catch(() => null);
+	return (perfil?.displayName || user.displayName || 'Jugador').slice(0, 100);
+}
+
+function participanteNuevo(uid: string, nombre: string, codigo: string) {
+	return { uid, nombre, abono: 0, listo: false, codigo };
+}
+
+function datosDelCodigo(p: Pedido, estado: Pedido['estado'] = p.estado) {
+	return { pedidoId: p.id, organizadorId: p.organizadorId, nombre: p.nombre, vendedor: p.vendedor, estado };
+}
+
+async function leerMio(id: string): Promise<Pedido> {
+	const snap = await getDoc(pedidoRef(id));
+	if (!snap.exists()) throw new AvisoError('El pedido ya no existe.');
+	const p = aPedido(id, snap.data());
+	if (p.organizadorId !== usuarioActual().uid) throw new AvisoError('Solo el organizador puede hacer esto.');
+	return p;
+}
+
+/** Lee todo desde el servidor. Si falla una sola lectura, falla entera: nunca se cobra con datos a medias. */
+async function leerParticipantesYCartas(id: string) {
+	const participantes = (await getDocsFromServer(participantesRef(id))).docs.map(
+		(d) => ({ ...d.data(), uid: d.id, abono: d.data().abono ?? 0 }) as Participante
+	);
+	const listas = await Promise.all(
+		participantes.map(async (p) =>
+			(await getDocsFromServer(cartasRef(id, p.uid))).docs.map((d) => ({ ...d.data(), id: d.id }) as Carta)
+		)
+	);
+	return { participantes, cartas: Object.fromEntries(participantes.map((p, i) => [p.uid, listas[i]])) };
+}
+
+/** Cambia el estado del pedido y lo que muestra su link, juntos. */
+async function cambiarEstado(id: string, desde: Pedido['estado'][], estado: Pedido['estado'], extra: Partial<Pedido> = {}) {
+	return transaccion(async (tx) => {
+		const snap = await tx.get(pedidoRef(id));
+		if (!snap.exists()) throw new AvisoError('El pedido ya no existe.');
+		const p = aPedido(id, snap.data());
+		if (p.organizadorId !== usuarioActual().uid) throw new AvisoError('Solo el organizador puede hacer esto.');
+		if (!desde.includes(p.estado)) throw new AvisoError('El pedido ya había cambiado de estado. Recargá la página.');
+		tx.update(pedidoRef(id), { estado, ...extra });
+		// `set` también lo crea si el pedido es viejo y todavía no tenía.
+		tx.set(codigoRef(p.inviteCode), datosDelCodigo(p, estado));
+		return p;
+	});
+}
+
+/** Manda avisos de a grupos. Devuelve cuántos no salieron. */
+async function avisar(avisos: { uid: string; datos: Record<string, unknown> }[]): Promise<number> {
+	let fallaron = 0;
+	for (const grupo of enGrupos(avisos, AVISOS_POR_ENVIO)) {
+		const batch = writeBatch(db);
+		for (const { uid, datos } of grupo) batch.set(doc(collection(db, 'notificaciones_pedido', uid, 'items')), datos);
+		await batch.commit().catch((e) => {
+			console.error('No se pudieron mandar avisos:', e);
+			fallaron += grupo.length;
+		});
+	}
+	return fallaron;
+}
+
+const avisoBase = (p: Pedido, tipo: 'cobro' | 'llegada') => ({
+	pedidoId: p.id,
+	pedidoNombre: p.nombre,
+	remitenteId: usuarioActual().uid,
+	tipo,
+	leida: false,
+	creadaEn: serverTimestamp()
+});
+
+async function borrarTodo(refs: DocumentReference[]) {
+	for (const grupo of enGrupos(refs, 400)) {
+		const batch = writeBatch(db);
+		grupo.forEach((ref) => batch.delete(ref));
+		await batch.commit();
+	}
+}
 
 export const pedidosApi = {
-  crearPedido: (nombre: string, vendedor: string) =>
-    apiRequest('/pedidos', { method: 'POST', body: JSON.stringify({ nombre, vendedor }) }),
+	crearPedido: (nombre: string, vendedor: string) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const ref = doc(collection(db, 'pedidos'));
+			const pedido = {
+				id: ref.id,
+				nombre: nombre.trim().slice(0, 100),
+				vendedor: vendedor.trim().slice(0, 100),
+				organizadorId: uid,
+				estado: 'abierto' as const,
+				costoEnvio: 0,
+				tracking: '',
+				courier: '',
+				inviteCode: nuevoCodigo()
+			};
+			const miembro = participanteNuevo(uid, await miNombre(), pedido.inviteCode);
+			const batch = writeBatch(db);
+			batch.set(ref, { ...pedido, creadoEn: serverTimestamp() });
+			batch.set(doc(participantesRef(ref.id), uid), miembro);
+			batch.set(codigoRef(pedido.inviteCode), datosDelCodigo({ ...pedido, creadoEn: new Date() }));
+			await batch.commit();
+			return { id: ref.id, inviteCode: pedido.inviteCode };
+		}),
 
-  obtenerPorInviteCode: (inviteCode: string) =>
-    apiRequest(`/pedidos/join/${inviteCode}`),
+	/** Los pedidos viejos no tenían ficha para el link: la crea el organizador al abrirlos. */
+	asegurarCodigo: (p: Pedido) =>
+		accion(async () => {
+			if (!(await getDoc(codigoRef(p.inviteCode))).exists()) await setDoc(codigoRef(p.inviteCode), datosDelCodigo(p));
+		}),
 
-  listarPedidos: () =>
-    apiRequest('/pedidos'),
+	obtenerPorInviteCode: (codigo: string) =>
+		accion(async () => {
+			const limpio = codigo.trim().toLowerCase();
+			const snap = /^[a-z0-9]{8}$/.test(limpio) ? await getDoc(codigoRef(limpio)) : null;
+			if (!snap?.exists()) throw new AvisoError('No encontramos ese pedido.');
+			return snap.data() as PedidoPublico;
+		}),
 
-  obtenerPedido: (id: string) =>
-    apiRequest(`/pedidos/${id}`),
+	listarPedidos: () =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const [propios, participaciones] = await Promise.all([
+				getDocs(query(collection(db, 'pedidos'), where('organizadorId', '==', uid))),
+				getDocs(query(collectionGroup(db, 'participantes'), where('uid', '==', uid)))
+			]);
+			const lista = new Map(propios.docs.map((d) => [d.id, aPedido(d.id, d.data())]));
+			const faltan = participaciones.docs.map((d) => d.ref.parent.parent!.id).filter((id) => !lista.has(id));
+			const otros = await Promise.all(faltan.map((id) => getDoc(pedidoRef(id)).catch(() => null)));
+			for (const d of otros) if (d?.exists()) lista.set(d.id, aPedido(d.id, d.data()));
+			return [...lista.values()].sort((a, b) => b.creadoEn.getTime() - a.creadoEn.getTime());
+		}),
 
-  unirseAPedido: (id: string, inviteCode: string) =>
-    apiRequest(`/pedidos/${id}/join`, { method: 'POST', body: JSON.stringify({ inviteCode }) }),
+	unirseAPedido: (id: string, codigo: string) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const limpio = codigo.trim().toLowerCase();
+			try {
+				await setDoc(doc(participantesRef(id), uid), participanteNuevo(uid, await miNombre(), limpio));
+			} catch (e) {
+				if (codigoDeError(e) !== 'permission-denied') throw e;
+				// Quien ya participa puede leer su ficha; el resto, no.
+				const yo = await getDoc(doc(participantesRef(id), uid)).catch(() => null);
+				throw new AvisoError(
+					yo?.exists() ? 'Ya participás en este pedido.' : 'No se pudo entrar: el pedido ya no está abierto o el código cambió.'
+				);
+			}
+		}),
 
-  agregarCarta: (id: string, carta: {
-    nombre: string
-    imagen: string
-    cardId: number
-    cantidad: number
-    precioUnitario: number
-    rareza?: string
-  }) =>
-    apiRequest(`/pedidos/${id}/cartas`, { method: 'POST', body: JSON.stringify(carta) }),
+	agregarCarta: (id: string, carta: DatosCarta) => {
+		const ref = doc(cartasRef(id, usuarioActual().uid));
+		return pedidosApi.editarCarta(id, ref.id, carta);
+	},
 
-  editarCarta: (id: string, cartaId: string, carta: {
-    nombre?: string
-    imagen?: string
-    cardId?: number
-    cantidad: number
-    precioUnitario: number
-    rareza?: string
-  }) =>
-    apiRequest(`/pedidos/${id}/cartas/${cartaId}`, { method: 'PUT', body: JSON.stringify(carta) }),
+	editarCarta: (id: string, cartaId: string, carta: DatosCarta) =>
+		accion(async () => {
+			if (!cartaValida(carta)) throw new AvisoError('La cantidad tiene que ser un número entero desde 1, y el precio no puede ser negativo.');
+			await setDoc(doc(cartasRef(id, usuarioActual().uid), cartaId), {
+				id: cartaId,
+				nombre: carta.nombre,
+				imagen: carta.imagen,
+				cardId: carta.cardId,
+				cantidad: carta.cantidad,
+				precioUnitario: carta.precioUnitario,
+				subtotal: carta.cantidad * carta.precioUnitario,
+				rareza: carta.rareza || 'Sin especificar'
+			});
+		}),
 
-  eliminarCarta: (id: string, cartaId: string) =>
-    apiRequest(`/pedidos/${id}/cartas/${cartaId}`, { method: 'DELETE' }),
+	eliminarCarta: (id: string, cartaId: string) => accion(() => deleteDoc(doc(cartasRef(id, usuarioActual().uid), cartaId))),
 
-  cerrarPedido: (id: string, costoEnvio: number) =>
-    apiRequest(`/pedidos/${id}/cerrar`, { method: 'PATCH', body: JSON.stringify({ costoEnvio }) }),
+	/**
+	 * Cierra el pedido. Primero lo congela para que nadie cambie cartas a mitad de la cuenta; si algo falla, lo descongela
+	 * y queda abierto. Devuelve cuántos avisos de cobro no salieron.
+	 */
+	cerrarPedido: (id: string, costoEnvio: number) =>
+		accion(async () => {
+			if (!montoValido(costoEnvio)) throw new AvisoError('El costo de envío no puede ser negativo.');
+			const p = await leerMio(id);
+			if (p.estado !== 'abierto') throw new AvisoError('El pedido ya no está abierto.');
+			await updateDoc(pedidoRef(id), { congelado: true });
+			try {
+				const { participantes, cartas } = await leerParticipantesYCartas(id);
+				for (const q of participantes) {
+					if (!cartas[q.uid].every(cartaValida)) {
+						throw new AvisoError(`${q.nombre} tiene una carta con cantidad o precio inválido. Tiene que corregirla antes de cerrar.`);
+					}
+				}
+				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && q.uid !== p.organizadorId);
+				const quedan = participantes.filter((q) => !sinCartas.includes(q));
+				if (!quedan.some((q) => cartas[q.uid].length > 0)) throw new AvisoError('Ningún participante tiene cartas cargadas.');
 
-  /** Reabre un pedido cerrado. Solo funciona desde estado "cerrado". */
-  reabrirPedido: (id: string) =>
-    apiRequest(`/pedidos/${id}/reabrir`, { method: 'PATCH' }),
+				const batch = writeBatch(db);
+				batch.update(pedidoRef(id), { estado: 'cerrado', costoEnvio, congelado: false });
+				batch.set(codigoRef(p.inviteCode), datosDelCodigo(p, 'cerrado'));
+				for (const q of sinCartas) batch.delete(doc(participantesRef(id), q.uid));
+				await batch.commit();
 
-  actualizarTracking: (id: string, tracking: string, courier: string) =>
-    apiRequest(`/pedidos/${id}/tracking`, { method: 'PATCH', body: JSON.stringify({ tracking, courier }) }),
+				const cobros = resumir({ estado: 'cerrado', costoEnvio }, quedan, cartas)
+					.filter((r) => r.uid !== p.organizadorId && r.restante > 0)
+					.map(({ uid, subtotalCartas, costoEnvioPropio, total, abono, restante }) => ({
+						uid,
+						datos: { ...avisoBase(p, 'cobro'), subtotalCartas, costoEnvioPropio, total, abono, restante }
+					}));
+				return { avisosFallidos: await avisar(cobros) };
+			} catch (e) {
+				// Si el cierre llegó a guardarse, esto se rechaza y no cambia nada.
+				await updateDoc(pedidoRef(id), { congelado: false }).catch(() => {});
+				throw e;
+			}
+		}),
 
-  marcarEntregado: (id: string) =>
-    apiRequest(`/pedidos/${id}/entregado`, { method: 'PATCH' }),
+	/** Si un cierre o un borrado quedó por la mitad, el pedido sigue congelado: lo destraba el organizador al entrar. */
+	descongelar: (id: string) => accion(() => updateDoc(pedidoRef(id), { congelado: false })),
 
-  eliminarPedido: (id: string) =>
-    apiRequest(`/pedidos/${id}`, { method: 'DELETE' }),
+	reabrirPedido: (id: string) =>
+		accion(async () => {
+			await cambiarEstado(id, ['cerrado'], 'abierto', { costoEnvio: 0 });
+		}),
 
-  salirDePedido: (id: string) =>
-    apiRequest(`/pedidos/${id}/salir`, { method: 'DELETE' }),
+	actualizarTracking: (id: string, tracking: string, courier: string) =>
+		accion(async () => {
+			if (!tracking.trim() || !courier) throw new AvisoError('Completá el número de tracking y el courier.');
+			await cambiarEstado(id, ['cerrado', 'en_camino'], 'en_camino', { tracking: tracking.trim().slice(0, 100), courier });
+		}),
 
-  actualizarAbono: (id: string, uid: string, abono: number) =>
-    apiRequest(`/pedidos/${id}/participantes/${uid}/abono`, {
-      method: 'PATCH',
-      body: JSON.stringify({ abono })
-    }),
-  actualizarListo: (id: string, listo: boolean) =>
-    apiRequest(`/pedidos/${id}/participantes/listo`, {
-        method: 'PATCH',
-        body: JSON.stringify({ listo })
-    }),
-}
+	/** Devuelve cuántos avisos de llegada no salieron. */
+	marcarEntregado: (id: string) =>
+		accion(async () => {
+			const p = await cambiarEstado(id, ['cerrado', 'en_camino'], 'entregado');
+			const participantes = await getDocsFromServer(participantesRef(id));
+			const avisos = participantes.docs
+				.filter((d) => d.id !== p.organizadorId)
+				.map((d) => ({ uid: d.id, datos: avisoBase(p, 'llegada') }));
+			return { avisosFallidos: await avisar(avisos) };
+		}),
+
+	/** Borra un pedido abierto con todo lo que tiene adentro. Si se corta, se puede repetir. */
+	eliminarPedido: (id: string) =>
+		accion(async () => {
+			const p = await leerMio(id);
+			if (p.estado !== 'abierto') throw new AvisoError('Solo se pueden eliminar pedidos abiertos.');
+			await updateDoc(pedidoRef(id), { congelado: true });
+			const { participantes, cartas } = await leerParticipantesYCartas(id);
+			for (const q of participantes) {
+				await borrarTodo([doc(participantesRef(id), q.uid), ...cartas[q.uid].map((c) => doc(cartasRef(id, q.uid), c.id))]);
+			}
+			await borrarTodo([codigoRef(p.inviteCode)]).catch(() => {});
+			await deleteDoc(pedidoRef(id));
+		}),
+
+	salirDePedido: (id: string) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const cartas = await getDocsFromServer(cartasRef(id, uid));
+			// Las cartas van primero en la lista: si hubiera más de un envío, la ficha se borra al final.
+			await borrarTodo([...cartas.docs.map((d) => d.ref), doc(participantesRef(id), uid)]);
+		}),
+
+	actualizarAbono: (id: string, uid: string, abono: number) =>
+		accion(async () => {
+			if (!montoValido(abono)) throw new AvisoError('El abono no puede ser negativo.');
+			await updateDoc(doc(participantesRef(id), uid), { abono });
+		}),
+
+	actualizarListo: (id: string, listo: boolean) =>
+		accion(() => updateDoc(doc(participantesRef(id), usuarioActual().uid), { listo }))
+};

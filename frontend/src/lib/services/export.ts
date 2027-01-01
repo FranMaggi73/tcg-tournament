@@ -1,10 +1,18 @@
+import type { Player } from '$lib/types/firebase';
+
+/** Comillas para nombres con comas, y un apóstrofo para que una planilla no los tome como fórmula. */
+function csvText(text: string): string {
+	const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+	return `"${safe.replaceAll('"', '""')}"`;
+}
+
 /**
  * Generates a CSV string from the tournament standings.
  */
-export function generateStandingsCSV(tournament: any, standings: any[]): string {
+export function generateStandingsCSV(standings: (Omit<Player, 'id' | 'status' | 'hadBye'> & { rank: number })[]): string {
 	const header = 'Rank,Player Name,Points,Wins,Losses,OMW%,GW%,OGW%\n';
 	const rows = standings.map(s => {
-		const name = s.name || 'Unknown';
+		const name = csvText(s.name || 'Unknown');
 		const omwPct = ((s.omw || 0) * 100).toFixed(1);
 		const gwPct = ((s.gw || 0) * 100).toFixed(1);
 		const ogwPct = ((s.ogw || 0) * 100).toFixed(1);

@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { friendshipApi } from '$lib/services/api'
+  import { friendshipApi } from '$lib/services/friends'
   import { authStore } from '$lib/stores/auth.svelte'
   import { resolveUserProfiles } from '$lib/services/user'
-  import { db } from '$lib/services/firebase'
-  import { collection, addDoc } from 'firebase/firestore'
+  import { invitarAPedido } from '$lib/services/notifications'
   import type { Friendship } from '$lib/types/firebase'
   import type { Pedido } from '$lib/types/pedidos'
 
@@ -59,23 +58,22 @@
       if (!senderId) throw new Error('Usuario no autenticado')
       const organizadorNombre = authStore.user?.displayName || 'Organizador'
 
-      await Promise.all(
-        selectedFriendIds.map(friendId =>
-          addDoc(collection(db, `notificaciones_pedido/${friendId}/items`), {
-            pedidoId: pedido.id,
-            pedidoNombre: pedido.nombre,
-            tipo: 'invitacion_pedido',
-            inviteCode: pedido.inviteCode,
-            organizadorNombre,
-            leida: false,
-            creadaEn: new Date()
-          })
-        )
+      const elegidos = friends.filter(f => selectedFriendIds.includes(getFriendUid(f)))
+      const resultados = await Promise.allSettled(
+        elegidos.map(f => invitarAPedido(getFriendUid(f), f.id, pedido, organizadorNombre))
       )
-      successCount = selectedFriendIds.length
+      const fallidos = elegidos.filter((_, i) => resultados[i].status === 'rejected')
+      if (fallidos.length > 0) {
+        // Quedan marcados solo los que fallaron.
+        selectedFriendIds = fallidos.map(getFriendUid)
+        const motivo = resultados.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason
+        const nombres = fallidos.map(f => friendProfiles[getFriendUid(f)]?.displayName || 'Usuario').join(', ')
+        throw new Error(`${nombres}: ${motivo?.message}`)
+      }
+      successCount = elegidos.length
       setTimeout(onClose, 1200)
     } catch (e: any) {
-      errorMessage = 'Error al enviar: ' + e.message
+      errorMessage = 'No se pudo invitar a ' + e.message
     } finally {
       isSending = false
     }

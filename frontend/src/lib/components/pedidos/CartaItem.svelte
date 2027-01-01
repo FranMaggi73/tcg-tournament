@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Carta } from '$lib/types/pedidos'
+  import { cartaValida } from '$lib/pedidos/calculos'
   import { YGO_RAREZAS } from '$lib/types/pedidos'
 
   let { carta, puedeEditar, onEliminar, onGuardar } = $props<{
@@ -168,7 +169,7 @@
           <button
             class="btn btn-primary btn-xs"
             onclick={handleGuardar}
-            disabled={guardando || editPrecio <= 0 || editCantidad < 1}
+            disabled={guardando || editPrecio <= 0 || !cartaValida({ cantidad: editCantidad, precioUnitario: editPrecio })}
           >
             {#if guardando}
               <span class="loading loading-spinner loading-xs"></span>

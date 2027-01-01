@@ -2,12 +2,13 @@
   import { onMount, onDestroy } from 'svelte';
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
   import { getUserProfile, updateUserProfile, resolveUserProfiles } from '$lib/services/user';
-  import { friendshipApi, tournamentApi } from '$lib/services/api';
+  import { friendshipApi } from '$lib/services/friends';
+  import { tournamentApi } from '$lib/services/tournament_api';
   import { pedidosApi } from '$lib/services/pedidos_api';
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
   import { db } from '$lib/services/firebase';
-  import { collection, onSnapshot, updateDoc, doc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
+  import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
   import { goto } from '$app/navigation';
   import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
   import type { NotificacionPedido } from '$lib/types/pedidos';
@@ -128,20 +129,7 @@
 
   async function loadPendingRequests() {
     try {
-      const result = await friendshipApi.getPendingRequests();
-      const now = new Date();
-      const valid: Friendship[] = [];
-      for (const r of result ?? []) {
-        const exp = (r as any).expiresAt;
-        const expDate = exp?.toDate?.() ?? (exp ? new Date(exp) : null);
-        if (expDate && expDate < now) {
-          // Expirada — borrar silenciosamente
-          friendshipApi.cancelRequest(r.id).catch(() => {});
-        } else {
-          valid.push(r);
-        }
-      }
-      pendingRequests = valid;
+      pendingRequests = await friendshipApi.getPendingRequests();
       await resolveFriendUids();
     } catch {}
   }
@@ -149,26 +137,9 @@
   async function loadOutgoingRequests() {
     if (!authStore.user) return;
     try {
-      const q = query(
-        collection(db, 'friendships'),
-        where('user1Id', '==', authStore.user.uid),
-        where('status', '==', 'pending')
-      );
-      const snap = await getDocs(q);
-      const now = new Date();
-      const valid: Friendship[] = [];
-      for (const d of snap.docs) {
-        const f = { id: d.id, ...d.data() } as Friendship;
-        const exp = (f as any).expiresAt?.toDate?.() ?? null;
-        if (exp && exp < now) {
-          friendshipApi.cancelRequest(f.id).catch(() => {});
-        } else {
-          valid.push(f);
-        }
-      }
-      outgoingRequests = valid;
+      outgoingRequests = await friendshipApi.getOutgoingRequests();
       // Resolver perfiles de los destinatarios
-      const uids = valid.map(f => f.user2Id).filter(uid => !friendProfiles[uid]);
+      const uids = outgoingRequests.map(f => f.user2Id).filter(uid => !friendProfiles[uid]);
       if (uids.length > 0) {
         const resolved = await resolveUserProfiles(uids);
         friendProfiles = { ...friendProfiles, ...resolved };
@@ -201,7 +172,7 @@
   async function handleJoinTournament(notification: Notification) {
     try {
       const playerName = profile?.displayName || authStore.user?.displayName || 'Jugador';
-      await tournamentApi.joinByCode(notification.inviteCode, authStore.user?.email || '', playerName);
+      await tournamentApi.joinByCode(notification.inviteCode, playerName);
       await notificationService.markAsReadAndDelete(notification.id);
       await loadNotifications();
       await refreshInvitationCount();

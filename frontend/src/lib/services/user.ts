@@ -1,6 +1,6 @@
 import { db } from '$lib/services/firebase';
 import { auth } from '$lib/services/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import type { UserProfile } from '$lib/types/firebase';
 import { setCachedProfile, getCachedProfile, userCache } from '$lib/stores/users.svelte';
@@ -22,7 +22,6 @@ export async function ensureUserProfile(uid: string, displayName: string | null,
 			uid,
 			displayName: displayName || email?.split('@')[0] || 'Jugador',
 			photoURL: null,
-			email: email ?? undefined,
 			updatedAt: new Date()
 		};
 		await setDoc(docRef, profile);
@@ -31,7 +30,12 @@ export async function ensureUserProfile(uid: string, displayName: string | null,
 	}
 
 	// If profile exists but displayName is missing, update it
-	const existing = docSnap.data() as UserProfile;
+	const existing = docSnap.data() as UserProfile & { email?: string };
+	if (existing.email !== undefined) {
+		// Los perfiles viejos guardaban el email a la vista de todos.
+		await updateDoc(docRef, { email: deleteField() });
+		delete existing.email;
+	}
 	if (!existing.displayName && displayName) {
 		await setDoc(docRef, { displayName }, { merge: true });
 		existing.displayName = displayName;

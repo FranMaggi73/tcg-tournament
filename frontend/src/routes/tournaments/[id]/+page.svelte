@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { subscribeToTournament, subscribeToMatches, findRound, subscribeToPlayers } from '$lib/services/tournament';
+	import { page } from '$app/stores';
+	import { subscribeToTournament, subscribeToMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getTournamentRole } from '$lib/services/roles';
+	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
 	import type { Tournament, Match, Player } from '$lib/types/firebase';
 
-	let { data } = $props<{ data: { tournamentId: string } }>();
+	const tournamentId = $page.params.id as string;
+	let notFound = $state(false);
 	let tournament = $state<Tournament | null>(null);
 	let matches = $state<Match[]>([]);
 	let players = $state<Player[]>([]);
@@ -17,7 +20,7 @@
 	// FIX F1: evitar re-ejecutar findRound + re-suscripción a matches en cada
 	// snapshot del torneo cuando la ronda no cambió. Con 20 resultados cargados
 	// en una ronda, esto evitaba que findRound se ejecutara 20 veces.
-	let lastProcessedRound = -1;
+	let lastProcessedRound: string | null = null;
 
 	// Build a lookup map: playerId -> player name
 	let playerNames = $derived.by(() => {
@@ -34,28 +37,34 @@
 	}
 
 	onMount(() => {
-		unsubscribeTournament = subscribeToTournament(data.tournamentId, async (updatedT) => {
+		unsubscribeTournament = subscribeToTournament(tournamentId, async (updatedT) => {
+			notFound = !updatedT;
+			if (!updatedT) return;
 			tournament = updatedT;
 			role = getTournamentRole(authStore.user?.uid ?? null, updatedT);
 
+			// El id va en la clave: volver atrás y avanzar otra vez da el mismo número con otra ronda.
+			const roundKey = `${updatedT.currentRound}|${updatedT.currentRoundId ?? ''}`;
+
 			// FIX F1: solo llamar findRound y re-suscribir matches cuando la ronda
 			// realmente cambió, no en cada snapshot de Firestore.
-			if (updatedT.currentRound > 0 && updatedT.currentRound !== lastProcessedRound) {
-				lastProcessedRound = updatedT.currentRound;
-				const round = await findRound(data.tournamentId, updatedT.currentRound);
-				if (round) {
+			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
+				lastProcessedRound = roundKey;
+				const roundId = await currentRoundId(updatedT);
+				if (roundId && lastProcessedRound === roundKey) {
 					if (unsubscribeMatches) unsubscribeMatches();
-					unsubscribeMatches = subscribeToMatches(data.tournamentId, round.id, (updatedM) => {
+					unsubscribeMatches = subscribeToMatches(tournamentId, roundId, (updatedM) => {
 						matches = updatedM;
 					});
 				}
 			} else if (updatedT.currentRound === 0) {
-				lastProcessedRound = 0;
+				lastProcessedRound = null;
+				unsubscribeMatches?.();
 				matches = [];
 			}
 		});
 
-		unsubscribePlayers = subscribeToPlayers(data.tournamentId, (updatedP) => {
+		unsubscribePlayers = subscribeToPlayers(tournamentId, (updatedP) => {
 			players = updatedP;
 		});
 	});
@@ -72,20 +81,20 @@
 <div class="p-8 max-w-5xl mx-auto">
 	<header class="flex justify-between items-center mb-12">
 		<div>
-			<h1 class="text-4xl font-bold text-primary mb-2">{tournament?.name || 'Cargando Torneo...'}</h1>
+			<h1 class="text-4xl font-bold text-primary mb-2">{tournament?.name || (notFound ? 'Este torneo no existe' : 'Cargando Torneo...')}</h1>
 			<div class="flex items-center gap-3">
-				<span class="badge badge-secondary py-3 px-4">Ronda {tournament?.currentRound || 0}</span>
+				<span class="badge badge-secondary py-3 px-4">Ronda {tournament?.currentRound || 0}{tournament?.totalRounds ? ` de ${Math.max(tournament.totalRounds, tournament.currentRound)}` : ''}</span>
 				<span class="text-base-content/60">• {activePlayerCount} Participantes</span>
 			</div>
 		</div>
 
 		{#if role === 'judge'}
-			<a href="/tournaments/{data.tournamentId}/manage" class="btn btn-primary btn-sm">Administrar Torneo</a>
+			<a href="/tournaments/{tournamentId}/manage" class="btn btn-primary btn-sm">Administrar Torneo</a>
 		{/if}
 	</header>
 
 	<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-		{#each matches as match}
+		{#each matches as match (match.id)}
 			<div class="card bg-base-200 shadow-md border border-base-300 overflow-hidden">
 				<div class="p-4 flex flex-col gap-4">
 					<div class="flex justify-between items-center opacity-50 text-xs font-mono">
@@ -138,4 +147,14 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if tournament && tournament.status !== 'registration'}
+		<section class="mt-12">
+			<StandingsTable
+				{tournamentId}
+				{players}
+				note={tournament.status === 'playing' ? 'Se actualiza cuando termina cada ronda.' : ''}
+			/>
+		</section>
+	{/if}
 </div>

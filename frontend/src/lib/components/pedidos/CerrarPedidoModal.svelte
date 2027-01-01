@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Participante } from '$lib/types/pedidos'
   import { pedidosApi } from '$lib/services/pedidos_api'
+  import { montoValido } from '$lib/pedidos/calculos'
 
   let { pedidoId, participantes, onClose } = $props<{
     pedidoId: string
@@ -15,8 +16,8 @@
 
 
   async function handleCerrar() {
-    if (costoEnvio < 0) {
-      errorMessage = 'El costo de envío no puede ser negativo'
+    if (!montoValido(costoEnvio)) {
+      errorMessage = 'Poné un costo de envío válido: 0 o más'
       return
     }
 
@@ -24,7 +25,8 @@
     errorMessage = ''
 
     try {
-      await pedidosApi.cerrarPedido(pedidoId, costoEnvio)
+      const { avisosFallidos } = await pedidosApi.cerrarPedido(pedidoId, costoEnvio)
+      if (avisosFallidos > 0) alert(`El pedido se cerró, pero no se pudo avisar a ${avisosFallidos} participante(s). Avisales vos.`)
       onClose()
     } catch (e: any) {
       errorMessage = e.message

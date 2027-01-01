@@ -3,7 +3,8 @@
   import { page } from '$app/stores'
   import { db } from '$lib/services/firebase'
   import { doc, getDoc, collectionGroup, query, where, getDocs } from 'firebase/firestore'
-  import { apiRequest } from '$lib/services/api'
+  import { getPlayers } from '$lib/services/tournament'
+  import { compareStandings } from '$lib/torneo/suizo'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import type { UserProfile, Player } from '$lib/types/firebase'
 
@@ -21,7 +22,7 @@
   }
 
   let uid = $derived($page.params.uid as string)
-  let profile = $state<(UserProfile & { email?: string }) | null>(null)
+  let profile = $state<UserProfile | null>(null)
   let tournaments = $state<TournamentEntry[]>([])
   let isLoading = $state(true)
   let notFound = $state(false)
@@ -50,11 +51,8 @@
         notFound = true
         return
       }
-      profile = { uid, ...userDoc.data() } as UserProfile & { email?: string }
-
-      if (profile.email) {
-        await loadTournaments(profile.email)
-      }
+      profile = { ...userDoc.data(), uid } as UserProfile
+      await loadTournaments()
     } catch {
       notFound = true
     } finally {
@@ -62,9 +60,9 @@
     }
   }
 
-    async function loadTournaments(email: string) {
+    async function loadTournaments() {
         try {
-        const q = query(collectionGroup(db, 'players'), where('email', '==', email))
+        const q = query(collectionGroup(db, 'players'), where('uid', '==', uid))
         const snap = await getDocs(q)
         if (snap.empty) return
 
@@ -117,7 +115,7 @@
         if (completedEntries.length > 0) {
             const standingsResults = await Promise.all(
             completedEntries.map(entry =>
-                apiRequest<Player[]>(`/tournaments/${entry.id}/standings`).catch(() => null)
+                getPlayers(entry.id).catch(() => null)
             )
             )
 
@@ -129,13 +127,8 @@
             if (!entry) continue
 
             entry.totalPlayers = standings.length
-            const sorted = [...standings].sort((a, b) => {
-                if (a.totalScore !== b.totalScore) return b.totalScore - a.totalScore
-                if (a.omw !== b.omw) return b.omw - a.omw
-                if (a.gw !== b.gw) return b.gw - a.gw
-                return b.ogw - a.ogw
-            })
-            const idx = sorted.findIndex(p => p.email === email)
+            const sorted = [...standings].sort(compareStandings)
+            const idx = sorted.findIndex(p => p.uid === uid)
             if (idx !== -1) entry.position = idx + 1
             }
         }

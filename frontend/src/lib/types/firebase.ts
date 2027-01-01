@@ -14,13 +14,19 @@ export interface Tournament {
 	currentRound: number;
 	totalRounds: number;
 	format: 'BO1' | 'BO3';
-	inviteCode: string;
+	/** Ronda en curso. Los torneos viejos no lo tienen: se busca por número. */
+	currentRoundId?: string;
+	/** Encendido mientras se borra. */
+	deleting?: boolean;
+	/** Solo en torneos viejos. Ahora el código vive en `tournament_codes`. */
+	inviteCode?: string;
 }
 
 export interface Player {
 	id: string;
+	/** UID de la cuenta; vacío si la agregó el juez. En torneos viejos puede faltar. */
+	uid?: string;
 	name: string;
-	email: string;
 	totalScore: number;
 	wins: number;
 	losses: number;
@@ -38,6 +44,10 @@ export interface Round {
 	roundNumber: number;
 	status: 'pairing' | 'playing' | 'completed';
 	createdAt: Date;
+	/** Partidas sin resultado. Las rondas viejas no lo tienen. */
+	pending?: number;
+	/** Sube con cada resultado, para que dos pestañas no se pisen. */
+	version?: number;
 }
 
 export interface Match {
@@ -55,7 +65,6 @@ export interface UserProfile {
 	uid: string;
 	displayName: string;
 	photoURL: string | null;
-	email?: string;
 	bio?: string;
 	updatedAt: Date;
 }
@@ -66,6 +75,7 @@ export interface Friendship {
 	user2Id: string;
 	status: 'pending' | 'accepted' | 'declined';
 	createdAt: Date;
+	expiresAt?: Date | null;
 }
 
 export interface Notification {
@@ -73,6 +83,7 @@ export interface Notification {
 	type: 'tournament_invite';
 	recipientId: string;
 	senderId: string;
+	friendshipId?: string;
 	tournamentId: string;
 	inviteCode: string;
 	tournamentName: string;

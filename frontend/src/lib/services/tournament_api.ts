@@ -1,0 +1,358 @@
+import { db } from '$lib/services/firebase';
+import {
+	collection,
+	deleteField,
+	doc,
+	getDoc,
+	getDocs,
+	getDocsFromServer,
+	query,
+	serverTimestamp,
+	updateDoc,
+	where,
+	writeBatch,
+	type DocumentReference,
+	type Transaction
+} from 'firebase/firestore';
+import { AvisoError, accion, enGrupos, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
+import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidScore, type PlayerStats } from '$lib/torneo/suizo';
+import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
+
+const tournamentRef = (id: string) => doc(db, 'tournaments', id);
+const playersRef = (id: string) => collection(db, 'tournaments', id, 'players');
+const roundsRef = (id: string) => collection(db, 'tournaments', id, 'rounds');
+const matchesRef = (id: string, roundId: string) => collection(db, 'tournaments', id, 'rounds', roundId, 'matches');
+const codesRef = () => collection(db, 'tournament_codes');
+
+const EMPTY_STATS: PlayerStats = { totalScore: 0, wins: 0, losses: 0, draws: 0, omw: 0, gw: 0, ogw: 0, hadBye: false };
+
+function newPlayer(id: string, uid: string, name: string): Player {
+	return { id, uid, name: name.trim().slice(0, 60) || 'Jugador', status: 'active', ...EMPTY_STATS };
+}
+
+async function readTournament(tx: Transaction, id: string): Promise<Tournament> {
+	const snap = await tx.get(tournamentRef(id));
+	if (!snap.exists()) throw new AvisoError('El torneo ya no existe.');
+	const t = { ...snap.data(), id } as Tournament;
+	if (t.createdBy !== usuarioActual().uid) throw new AvisoError('Solo el juez puede hacer esto.');
+	return t;
+}
+
+interface RoundData {
+	ref: DocumentReference;
+	round: Round;
+	matches: Match[];
+}
+
+/**
+ * Lee rondas, partidas y jugadores desde el servidor. Leer cada ronda dentro de la transacción alcanza para
+ * bloquear sus partidas: todo resultado guardado también sube la versión de la ronda.
+ */
+async function readAll(tx: Transaction, id: string): Promise<{ rounds: RoundData[]; players: Player[] }> {
+	const [roundDocs, playerDocs] = await Promise.all([getDocsFromServer(roundsRef(id)), getDocsFromServer(playersRef(id))]);
+	const locked = await Promise.all(roundDocs.docs.map((d) => tx.get(d.ref)));
+	const rounds = await Promise.all(
+		locked.filter((snap) => snap.exists()).map(async (snap) => ({
+			ref: snap.ref,
+			round: { ...snap.data(), id: snap.id } as Round,
+			matches: (await getDocsFromServer(matchesRef(id, snap.id))).docs.map((d) => ({ ...d.data(), id: d.id }) as Match)
+		}))
+	);
+	rounds.sort((a, b) => a.round.roundNumber - b.round.roundNumber);
+	return { rounds, players: playerDocs.docs.map((d) => ({ ...d.data(), id: d.id }) as Player) };
+}
+
+const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
+
+/** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
+function writeStandings(tx: Transaction, id: string, players: Player[], matches: Match[]) {
+	const table = computeStandings(players.map((p) => p.id), matches);
+	for (const p of players) {
+		const stats = table[p.id];
+		const changed = (Object.keys(stats) as (keyof PlayerStats)[]).some((k) => stats[k] !== p[k]);
+		if (changed) tx.update(doc(playersRef(id), p.id), { ...stats });
+	}
+}
+
+export const tournamentApi = {
+	createTournament: (name: string, format: 'BO1' | 'BO3') =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const ref = doc(collection(db, 'tournaments'));
+			const code = nuevoCodigo();
+			const batch = writeBatch(db);
+			batch.set(ref, {
+				id: ref.id,
+				name: name.trim().slice(0, 100),
+				createdBy: uid,
+				date: serverTimestamp(),
+				status: 'registration',
+				currentRound: 0,
+				currentRoundId: '',
+				totalRounds: 0,
+				format
+			});
+			batch.set(doc(codesRef(), code), { tournamentId: ref.id, createdBy: uid });
+			await batch.commit();
+			return { id: ref.id, inviteCode: code };
+		}),
+
+	/** Cambia nombre o formato. Solo durante la inscripción. */
+	updateTournament: (id: string, data: Partial<Pick<Tournament, 'name' | 'format'>>) =>
+		accion(async () => {
+			if (data.name !== undefined && !data.name.trim()) throw new AvisoError('El nombre del torneo es obligatorio.');
+			await updateDoc(tournamentRef(id), data.name === undefined ? data : { ...data, name: data.name.trim().slice(0, 100) });
+		}),
+
+	/** Códigos de mis torneos, por id de torneo. */
+	getInviteCodes: () =>
+		accion(async () => {
+			const snap = await getDocs(query(codesRef(), where('createdBy', '==', usuarioActual().uid)));
+			return Object.fromEntries(snap.docs.map((d) => [d.data().tournamentId as string, d.id]));
+		}),
+
+	/** Código de un torneo mío. Si es un torneo viejo y no tiene, lo crea. */
+	ensureInviteCode: (t: Tournament) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const snap = await getDocs(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', t.id)));
+			if (!snap.empty) return snap.docs[0].id;
+			const save = async (code: string) => {
+				const batch = writeBatch(db);
+				batch.set(doc(codesRef(), code), { tournamentId: t.id, createdBy: uid });
+				// El código viejo estaba en el torneo, a la vista de todos.
+				if (t.inviteCode) batch.update(tournamentRef(t.id), { inviteCode: deleteField() });
+				await batch.commit();
+				return code;
+			};
+			return t.inviteCode ? save(t.inviteCode).catch(() => save(nuevoCodigo())) : save(nuevoCodigo());
+		}),
+
+	joinByCode: (rawCode: string, name: string) =>
+		accion(async () => {
+			const user = usuarioActual();
+			const code = rawCode.trim().toLowerCase();
+			const wrong = new AvisoError('El código no existe. Revisalo y probá de nuevo.');
+			if (!/^[a-z0-9]{8}$/.test(code)) throw wrong;
+			const codeDoc = await getDoc(doc(codesRef(), code));
+			if (!codeDoc.exists()) throw wrong;
+			const id = codeDoc.data().tournamentId as string;
+			const t = await getDoc(tournamentRef(id));
+			if (!t.exists()) throw wrong;
+			if (t.data().status !== 'registration' || t.data().deleting) throw new AvisoError('La inscripción de este torneo ya cerró.');
+			const mine = await getDocs(query(playersRef(id), where('uid', '==', user.uid)));
+			if (!mine.empty) throw new AvisoError('Ya estás en este torneo.');
+
+			const batch = writeBatch(db);
+			batch.set(doc(playersRef(id), user.uid), newPlayer(user.uid, user.uid, name));
+			batch.set(doc(db, 'tournaments', id, 'registrations', user.uid), {
+				uid: user.uid,
+				email: user.email ?? '',
+				code,
+				createdAt: serverTimestamp()
+			});
+			await batch.commit();
+			return { tournamentId: id };
+		}),
+
+	/** El juez se anota a sí mismo. */
+	joinOwnTournament: (id: string, name: string) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			const batch = writeBatch(db);
+			batch.set(doc(playersRef(id), uid), newPlayer(uid, uid, name));
+			await batch.commit();
+		}),
+
+	/** El juez agrega a alguien que no tiene cuenta. */
+	addGuest: (id: string, name: string) =>
+		accion(async () => {
+			if (!name.trim()) throw new AvisoError('Escribí el nombre del jugador.');
+			const ref = doc(playersRef(id));
+			const batch = writeBatch(db);
+			batch.set(ref, newPlayer(ref.id, '', name));
+			await batch.commit();
+		}),
+
+	setPlayerStatus: (id: string, playerId: string, status: Player['status']) =>
+		accion(() => updateDoc(doc(playersRef(id), playerId), { status })),
+
+	/** Borra a un jugador. Solo durante la inscripción. */
+	removeParticipant: (id: string, playerId: string) =>
+		accion(async () => {
+			const batch = writeBatch(db);
+			batch.delete(doc(playersRef(id), playerId));
+			batch.delete(doc(db, 'tournaments', id, 'registrations', playerId));
+			await batch.commit();
+		}),
+
+	/**
+	 * Genera la ronda siguiente a `fromRound`, la que se está viendo en pantalla. Un doble clic u otra pestaña
+	 * encuentran el torneo ya avanzado y no generan nada.
+	 */
+	advanceRound: (id: string, fromRound: number) =>
+		accion(async () => {
+			const needTwo = new AvisoError('Hacen falta al menos 2 jugadores activos.');
+			const moved = new AvisoError('La ronda ya había avanzado.');
+			if (fromRound === 0) {
+				// Primero se cierra la inscripción: así nadie entra entre que se leen los jugadores y se arma la ronda.
+				const players = await getDocsFromServer(playersRef(id));
+				if (players.docs.filter((d) => d.data().status === 'active').length < 2) throw needTwo;
+				await transaccion(async (tx) => {
+					const t = await readTournament(tx, id);
+					if (t.deleting) throw new AvisoError('Este torneo se está borrando.');
+					if (t.status === 'registration') tx.update(tournamentRef(id), { status: 'playing' });
+				});
+			}
+			await transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status === 'completed') throw new AvisoError('El torneo ya finalizó.');
+				if (t.currentRound !== fromRound) throw moved;
+				if (t.status !== 'playing') throw new AvisoError('El torneo volvió a la inscripción. Probá de nuevo.');
+				const { rounds, players } = await readAll(tx, id);
+				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
+				const active = players.filter((p) => p.status === 'active');
+				if (active.length < 2) throw needTwo;
+
+				const history = rounds.flatMap((r) => r.matches);
+				const table = computeStandings(players.map((p) => p.id), history);
+				const pairings = generatePairings(active.map((p) => ({ id: p.id, points: table[p.id].totalScore })), history);
+
+				const roundRef = doc(roundsRef(id));
+				const pending = pairings.filter((p) => p.player2Id !== BYE).length;
+				tx.update(tournamentRef(id), {
+					currentRound: fromRound + 1,
+					currentRoundId: roundRef.id,
+					totalRounds: t.totalRounds || Math.max(calculateTotalRounds(players.length), fromRound + 1)
+				});
+				tx.set(roundRef, {
+					id: roundRef.id,
+					tournamentId: id,
+					roundNumber: fromRound + 1,
+					status: 'playing',
+					createdAt: serverTimestamp(),
+					pending,
+					version: 0
+				});
+				for (const pairing of pairings) {
+					const ref = doc(matchesRef(id, roundRef.id));
+					const bye = pairing.player2Id === BYE;
+					tx.set(ref, {
+						id: ref.id,
+						roundId: roundRef.id,
+						...pairing,
+						player1Score: 0,
+						player2Score: 0,
+						winnerId: bye ? pairing.player1Id : '',
+						status: bye ? 'completed' : 'scheduled'
+					});
+				}
+				writeStandings(tx, id, players, history);
+			});
+		}),
+
+	/** Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. */
+	submitMatchResult: (id: string, roundId: string, matchId: string, s1: number, s2: number) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status !== 'playing') throw new AvisoError('El torneo no está en curso.');
+				if (!isValidScore(t.format, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
+				const roundRef = doc(roundsRef(id), roundId);
+				const matchRef = doc(matchesRef(id, roundId), matchId);
+				const [roundSnap, matchSnap] = await Promise.all([tx.get(roundRef), tx.get(matchRef)]);
+				if (!roundSnap.exists() || !matchSnap.exists()) throw new AvisoError('Esta partida ya no existe.');
+				const round = roundSnap.data() as Round;
+				const match = matchSnap.data() as Match;
+				if (match.player2Id === BYE) throw new AvisoError('Un BYE no lleva resultado.');
+				const result = {
+					player1Score: s1,
+					player2Score: s2,
+					winnerId: s1 > s2 ? match.player1Id : s2 > s1 ? match.player2Id : '',
+					status: 'completed' as const
+				};
+
+				// Las rondas viejas no llevaban la cuenta de pendientes: se arma acá.
+				const before =
+					round.pending ??
+					(await getDocsFromServer(matchesRef(id, roundId))).docs.filter((d) => d.data().status !== 'completed').length;
+				const pending = before - (match.status === 'completed' ? 0 : 1);
+				const all = pending === 0 ? await readAll(tx, id) : null;
+
+				tx.update(matchRef, result);
+				tx.update(roundRef, { pending, version: (round.version ?? 0) + 1, status: pending === 0 ? 'completed' : 'playing' });
+				if (all) {
+					for (const r of all.rounds) {
+						if (r.ref.id === roundId) r.matches = r.matches.map((m) => (m.id === matchId ? { ...m, ...result } : m));
+					}
+					writeStandings(tx, id, all.players, all.rounds.filter(isClosed).flatMap((r) => r.matches));
+				}
+			})
+		),
+
+	/** Borra la ronda en curso y deja la tabla como estaba antes de ella. Desde la ronda 1 vuelve a la inscripción. */
+	rollbackRound: (id: string, fromRound: number) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status === 'completed') throw new AvisoError('El torneo ya finalizó.');
+				if (t.currentRound !== fromRound) throw new AvisoError('La ronda ya había cambiado.');
+				if (t.status !== 'playing') throw new AvisoError('Todavía no hay rondas para volver atrás.');
+				const { rounds, players } = await readAll(tx, id);
+				const target = Math.max(0, fromRound - 1);
+				const kept = rounds.filter((r) => r.round.roundNumber <= target);
+				for (const r of rounds) {
+					if (kept.includes(r)) continue;
+					for (const m of r.matches) tx.delete(doc(matchesRef(id, r.ref.id), m.id));
+					tx.delete(r.ref);
+				}
+				tx.update(tournamentRef(id), {
+					currentRound: target,
+					currentRoundId: target === 0 ? '' : (kept.at(-1)?.ref.id ?? ''),
+					status: target === 0 ? 'registration' : 'playing',
+					...(target === 0 ? { totalRounds: 0 } : {})
+				});
+				writeStandings(tx, id, players, kept.flatMap((r) => r.matches));
+			})
+		),
+
+	/** Finaliza el torneo. Las partidas sin resultado no suman. */
+	completeTournament: (id: string) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
+				const { rounds, players } = await readAll(tx, id);
+				tx.update(tournamentRef(id), { status: 'completed' });
+				writeStandings(tx, id, players, rounds.flatMap((r) => r.matches));
+			})
+		),
+
+	/** Borra el torneo con todo lo que tiene adentro. Si se corta, se puede repetir. */
+	deleteTournament: (id: string) =>
+		accion(async () => {
+			const { uid } = usuarioActual();
+			await transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status === 'playing') throw new AvisoError('No se puede borrar un torneo en curso. Finalizalo primero.');
+				if (!t.deleting) tx.update(tournamentRef(id), { deleting: true });
+			});
+			const [rounds, players, registrations, codes] = await Promise.all([
+				getDocsFromServer(roundsRef(id)),
+				getDocsFromServer(playersRef(id)),
+				getDocsFromServer(collection(db, 'tournaments', id, 'registrations')),
+				getDocsFromServer(query(codesRef(), where('createdBy', '==', uid), where('tournamentId', '==', id)))
+			]);
+			const matches = await Promise.all(rounds.docs.map((r) => getDocsFromServer(matchesRef(id, r.id))));
+			const refs = [...matches, rounds, players, registrations, codes].flatMap((s) => s.docs.map((d) => d.ref));
+			for (const group of enGrupos(refs, 400)) {
+				const batch = writeBatch(db);
+				group.forEach((ref) => batch.delete(ref));
+				await batch.commit();
+			}
+			const last = writeBatch(db);
+			last.delete(tournamentRef(id));
+			await last.commit();
+		})
+};
+
