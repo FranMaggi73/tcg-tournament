@@ -371,6 +371,173 @@ describe('reloj de la ronda', () => {
 	});
 });
 
+describe('tiempo cumplido: doble derrota', () => {
+	const MIN = 60_000;
+	/** Arranca el reloj de la ronda en curso y lo deja en cero hace un minuto, sin esperar. */
+	async function cumplir(id: string) {
+		const t = await leerTorneo(id);
+		if (!relojDe(t)) await tournamentApi.setClock(id, t.currentRoundId!, { que: 'arrancar', ms: 50 * MIN }, Date.now());
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', id), { 'clock.left': 50 * MIN, 'clock.startedAt': new Date(Date.now() - 51 * MIN), 'clock.pausedAt': null }));
+	}
+	const pendientes = async (id: string) => (await leerRondas(id)).at(-1)!.partidas.filter((m) => m.status === 'scheduled');
+	const cierre = async (id: string) => ({ partidas: (await pendientes(id)).map((m) => m.id), ahora: Date.now() });
+	const resultado = (m: Match) => [m.status, m.player1Score, m.player2Score, m.winnerId];
+	const DOBLE = ['completed', 0, 0, ''];
+
+	it.each(['BO1', 'BO3'] as const)('%s con BYE: se guardan juntas al avanzar, la cargada queda y la tabla es la de una doble derrota a mano', async (formato) => {
+		const { id } = await crear(7, formato);
+		await tournamentApi.advanceRound(id, 0);
+		const [primera] = await pendientes(id);
+		const ronda = (await leerRondas(id))[0];
+		await tournamentApi.submitMatchResult(id, ronda.id, primera.id, 'player1', formato === 'BO1' ? 1 : 2, 0);
+		await cumplir(id);
+		// Mirar no guarda nada.
+		expect(await pendientes(id)).toHaveLength(2);
+		await expect(tournamentApi.advanceRound(id, 1)).rejects.toThrow('Faltan resultados');
+		const c = await cierre(id);
+		await tournamentApi.advanceRound(id, 1, c);
+		const [r1, r2] = await leerRondas(id);
+		expect(await leerTorneo(id)).toMatchObject({ currentRound: 2, currentRoundId: r2.id });
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+		expect(r1.pending).toBe(0);
+		expect(resultado(r1.partidas.find((m) => m.id === primera.id)!)).toEqual(['completed', formato === 'BO1' ? 1 : 2, 0, primera.player1Id]);
+		for (const m of r1.partidas.filter((m) => c.partidas.includes(m.id))) expect(resultado(m)).toEqual(DOBLE);
+		const bye = r1.partidas.find((m) => m.player2Id === 'BYE')!;
+		expect(bye.winnerId).toBe(bye.player1Id);
+		await verificarTabla(id);
+		expect((await leerJugadores(id)).filter((j) => j.totalScore === 3)).toHaveLength(2);
+
+		// Guardada, se corrige como cualquiera.
+		const cambiar = r1.partidas.find((m) => m.id === c.partidas[0])!;
+		await tournamentApi.submitMatchResult(id, r1.id, cambiar.id, 'player2', 0, formato === 'BO1' ? 1 : 2);
+		await verificarTabla(id);
+		expect((await leerJugadores(id)).find((j) => j.id === cambiar.player2Id)!.totalScore).toBe(3);
+	});
+
+	it('la tabla sale idéntica a la de cargar las dobles derrotas a mano', async () => {
+		const { id } = await crear(6);
+		await tournamentApi.advanceRound(id, 0);
+		const ronda = (await leerRondas(id))[0];
+		await tournamentApi.submitMatchResult(id, ronda.id, ronda.partidas[0].id, 'player1', 2, 1);
+		const faltan = await pendientes(id);
+		await cumplir(id);
+		await tournamentApi.advanceRound(id, 1, await cierre(id));
+		const porTiempo = await leerJugadores(id);
+		await tournamentApi.rollbackRound(id, 2);
+		for (const m of faltan) await tournamentApi.submitMatchResult(id, ronda.id, m.id, 'double_loss', 0, 0);
+		expect(await leerJugadores(id)).toEqual(porTiempo);
+	});
+
+	it('todas sin resultado, y finalizar en la última ronda', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		await cumplir(id);
+		await tournamentApi.advanceRound(id, 1, await cierre(id));
+		expect((await leerRondas(id))[0].partidas.map(resultado)).toEqual([DOBLE, DOBLE]);
+		await cumplir(id);
+		await tournamentApi.completeTournament(id, await cierre(id));
+		expect(await leerTorneo(id)).toMatchObject({ status: 'completed' });
+		expect((await leerRondas(id))[1]).toMatchObject({ pending: 0 });
+		expect((await leerRondas(id))[1].partidas.map(resultado)).toEqual([DOBLE, DOBLE]);
+		for (const j of await leerJugadores(id)) expect(j).toMatchObject({ totalScore: 0, losses: 2 });
+		await verificarTabla(id);
+	});
+
+	it('ninguna sin resultado: avanza como siempre', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		await jugarRonda(id);
+		const antes = (await leerRondas(id))[0].partidas;
+		await cumplir(id);
+		await tournamentApi.advanceRound(id, 1, { partidas: [], ahora: Date.now() });
+		expect((await leerRondas(id))[0].partidas).toEqual(antes);
+		await verificarTabla(id);
+	});
+
+	it('si otro dispositivo cargó un resultado en el medio, gana ese', async () => {
+		const { id } = await crear(6);
+		await tournamentApi.advanceRound(id, 0);
+		await cumplir(id);
+		const c = await cierre(id);
+		const ronda = (await leerRondas(id))[0];
+		const m = ronda.partidas.find((p) => p.id === c.partidas[1])!;
+		await tournamentApi.submitMatchResult(id, ronda.id, m.id, 'player2', 1, 2);
+		await tournamentApi.advanceRound(id, 1, c);
+		const [r1] = await leerRondas(id);
+		expect(resultado(r1.partidas.find((p) => p.id === m.id)!)).toEqual(['completed', 1, 2, m.player2Id]);
+		expect(r1.partidas.filter((p) => resultado(p).join() === DOBLE.join())).toHaveLength(2);
+		await verificarTabla(id);
+	});
+
+	it('dos sesiones en el mismo instante: o gana el resultado, o avisa; nunca queda a medias', async () => {
+		for (let vuelta = 0; vuelta < 4; vuelta++) {
+			const { id } = await crear(6);
+			await tournamentApi.advanceRound(id, 0);
+			await cumplir(id);
+			const c = await cierre(id);
+			const ronda = (await leerRondas(id))[0];
+			const m = ronda.partidas.find((p) => p.id === c.partidas[0])!;
+			const [avance, carga] = await Promise.allSettled([tournamentApi.advanceRound(id, 1, c), tournamentApi.submitMatchResult(id, ronda.id, m.id, 'player1', 2, 0, m), tournamentApi.advanceRound(id, 1, c)]);
+			const rondas = await leerRondas(id);
+			expect(rondas).toHaveLength(2);
+			expect(rondas[0]).toMatchObject({ pending: 0 });
+			expect(rondas[0].partidas.every((p) => p.status === 'completed')).toBe(true);
+			const quedo = resultado(rondas[0].partidas.find((p) => p.id === m.id)!);
+			expect(quedo).toEqual(carga.status === 'fulfilled' ? ['completed', 2, 0, m.player1Id] : DOBLE);
+			if (carga.status === 'rejected') expect(carga.reason.message).toContain('Otro dispositivo ya cargó');
+			if (avance.status === 'rejected') expect(avance.reason.message).toContain('ya había avanzado');
+			await verificarTabla(id);
+		}
+	});
+
+	it('sin reloj, en pausa, con minutos de más o con otra partida, no guarda nada', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		const c = await cierre(id);
+		const igual = async () => {
+			expect(await leerTorneo(id)).toMatchObject({ status: 'playing', currentRound: 1 });
+			expect(await pendientes(id)).toHaveLength(2);
+			expect(await leerRondas(id)).toHaveLength(1);
+		};
+		const falla = async (con = c) => {
+			await expect(tournamentApi.advanceRound(id, 1, con)).rejects.toThrow('mientras confirmabas');
+			await expect(tournamentApi.completeTournament(id, con)).rejects.toThrow('mientras confirmabas');
+			await igual();
+		};
+		await falla();
+		await cumplir(id);
+		// Solo las que se confirmaron.
+		await falla({ ...c, partidas: c.partidas.slice(1) });
+		const ronda = (await leerTorneo(id)).currentRoundId!;
+		await tournamentApi.setClock(id, ronda, { que: 'sumar', ms: 5 * MIN }, Date.now());
+		await falla();
+		await tournamentApi.setClock(id, ronda, { que: 'pausar' }, Date.now());
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', id), { 'clock.startedAt': new Date(Date.now() - 90 * MIN) }));
+		await falla();
+		await tournamentApi.setClock(id, ronda, { que: 'reiniciar' }, Date.now());
+		await falla();
+		// La app cree que ya se cumplió, pero el servidor sabe que no.
+		await tournamentApi.setClock(id, ronda, { que: 'arrancar', ms: 50 * MIN }, Date.now());
+		await expect(tournamentApi.advanceRound(id, 1, { ...c, ahora: Date.now() + 60 * MIN })).rejects.toThrow('No se guardó');
+		await igual();
+		await expect(tournamentApi.completeTournament(id, { ...c, ahora: Date.now() + 60 * MIN })).rejects.toThrow('No se guardó');
+		await igual();
+	});
+
+	it('volver atrás con el tiempo cumplido no guarda dobles derrotas', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		await jugarRonda(id);
+		const antes = await leerJugadores(id);
+		await tournamentApi.advanceRound(id, 1);
+		await cumplir(id);
+		await tournamentApi.rollbackRound(id, 2);
+		expect(await leerJugadores(id)).toEqual(antes);
+		expect(await leerRondas(id)).toHaveLength(1);
+		expect((await leerTorneo(id)).clock).toBeUndefined();
+	});
+});
+
 describe('torneos de antes', () => {
 	it('un torneo en curso sin los campos nuevos se puede seguir jugando', async () => {
 		const id = 'viejo';
@@ -420,6 +587,17 @@ describe('límites de las reglas', () => {
 			await updateDoc(doc(db, 'tournaments', id, 'rounds', ronda.id), { pending: 1 });
 		});
 		await tournamentApi.submitMatchResult(id, ronda.id, ronda.partidas[0].id, 'player2', 0, 1);
+		await verificarTabla(id);
+
+		// Las 65 por tiempo, la ronda siguiente y la tabla de los 130: también en un solo envío.
+		await tournamentApi.advanceRound(id, 1);
+		const segunda = (await leerRondas(id))[1];
+		const pendientes = segunda.partidas.filter((m) => m.status === 'scheduled').map((m) => m.id);
+		expect(pendientes).toHaveLength(65);
+		await tournamentApi.setClock(id, segunda.id, { que: 'arrancar', ms: 60_000 }, Date.now());
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', id), { 'clock.startedAt': new Date(Date.now() - 120_000) }));
+		await tournamentApi.advanceRound(id, 2, { partidas: pendientes, ahora: Date.now() });
+		expect((await leerRondas(id)).map((r) => r.pending)).toEqual([0, 0, 65]);
 		await verificarTabla(id);
 	}, 60_000);
 });

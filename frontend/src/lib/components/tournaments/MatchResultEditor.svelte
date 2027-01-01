@@ -11,7 +11,7 @@
 
 	// Un renglón por mesa. Dos toques: quién ganó y cómo; a un duelo alcanza con el primero, salvo al corregir. Todo pasa
 	// en el mismo renglón, sin abrir nada.
-	let { tournamentId, matches, format, nombre, corto, yo = '', locked = false } = $props<{
+	let { tournamentId, matches, format, nombre, corto, yo = '', porTiempo = false, locked = false } = $props<{
 		tournamentId: string;
 		matches: Match[];
 		format: 'BO1' | 'BO3';
@@ -20,6 +20,8 @@
 		corto: (id: string) => string;
 		/** Mi id, si el juez también juega. */
 		yo?: string;
+		/** El tiempo se cumplió: lo que no tiene resultado es doble derrota, y se carga con los mismos toques. */
+		porTiempo?: boolean;
 		locked?: boolean;
 	}>();
 
@@ -46,7 +48,7 @@
 	const mesas = $derived(
 		enMesas(matches).map(({ partida, mesa }) => {
 			const cargada = partida.status === 'completed';
-			return { m: partida, mesa, cargada, final: outcomeOf(partida), abierta: !locked && mesa !== null && (!cargada || !!corrigiendo[partida.id]), r: elegido[partida.id] };
+			return { m: partida, mesa, cargada, final: outcomeOf(partida), abierta: !locked && mesa !== null && (!cargada || !!corrigiendo[partida.id]), vencida: porTiempo && !cargada, r: elegido[partida.id] };
 		})
 	);
 
@@ -54,7 +56,7 @@
 	$effect(() => {
 		for (const { m, abierta, r } of mesas) {
 			const resultado = [m.status, m.player1Score, m.player2Score, m.winnerId].join();
-			const vista = [resultado, abierta, r, !!guardando[m.id]].join();
+			const vista = [resultado, abierta, r, !!guardando[m.id], porTiempo].join();
 			const previo = antes[m.id];
 			if (previo?.vista === vista) continue;
 			antes[m.id] = { vista, resultado };
@@ -121,7 +123,7 @@
 {/snippet}
 
 <ul class="grid gap-1">
-	{#each mesas as { m, mesa, final, abierta, r } (m.id)}
+	{#each mesas as { m, mesa, final, abierta, vencida, r } (m.id)}
 		<li id="mesa-{m.id}" tabindex="-1" class="flex min-h-11 scroll-mt-16 scroll-mb-20 items-center gap-1.5 rounded-box {ignorado[m.id] ? 'outline-2 outline-marca' : ''}">
 			{#if mesa === null}
 				<span class="w-4"></span><Nombre completo={nombre(m.player1Id)} corto={corto(m.player1Id)} /> <span class="text-sm text-tenue">ronda libre (BYE)</span>
@@ -140,9 +142,9 @@
 					{/each}
 					<button class="boton-icono" aria-label="Cancelar" onclick={(e) => vale(m, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>
 				{:else if abierta}
-					<div class="grid min-w-0 flex-1 grid-cols-[1fr_2.75rem_1fr] gap-px">
+					<div class="grid min-w-0 flex-1 {vencida ? 'grid-cols-[1fr_5.25rem_1fr]' : 'grid-cols-[1fr_2.75rem_1fr]'} gap-px">
 						{@render tocar(m, 'player1', m.player1Id)}
-						<button class="flex min-h-11 cursor-pointer items-center justify-center bg-suave text-tenue hover:bg-suave-2 hover:text-base-content active:bg-suave-2" aria-label="Doble derrota en la mesa {mesa}" title="Doble derrota" onclick={(e) => vale(m, e) && elegir(m, 'double_loss')}><Icono nombre="nadie" class="size-4" /></button>
+						<button class="flex min-h-11 cursor-pointer items-center justify-center bg-suave text-tenue hover:bg-suave-2 hover:text-base-content active:bg-suave-2" aria-label="Doble derrota{vencida ? ' por tiempo' : ''} en la mesa {mesa}" title="Doble derrota{vencida ? ' por tiempo' : ''}" onclick={(e) => vale(m, e) && elegir(m, 'double_loss')}>{#if vencida}<span class="text-xs leading-4 font-medium">Doble derrota por tiempo</span>{:else}<Icono nombre="nadie" class="size-4" />{/if}</button>
 						{@render tocar(m, 'player2', m.player2Id)}
 					</div>
 					{#if corrigiendo[m.id]}<button class="boton-icono" aria-label="Cancelar" onclick={(e) => vale(m, e) && cancelar(m)}><Icono nombre="cerrar" class="size-4" /></button>{/if}

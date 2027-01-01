@@ -1,6 +1,6 @@
 import { Timestamp } from 'firebase/firestore';
 import { describe, expect, it } from 'vitest';
-import { MAXIMO, MINUTO, mostrar, ordenar, relojDe, restante, sugerido } from '../../src/lib/torneo/reloj';
+import { cumplido, MAXIMO, MINUTO, mostrar, ordenar, relojDe, restante, sugerido } from '../../src/lib/torneo/reloj';
 import type { Clock } from '../../src/lib/types/firebase';
 
 const T = 1_800_000_000_000;
@@ -28,6 +28,19 @@ describe('cuánto falta', () => {
 		expect(relojDe(t)).toBe(t.clock);
 		for (const otro of [{ currentRoundId: 'r2' }, { currentRoundId: '' }, { currentRoundId: undefined }, { status: 'completed' as const }, { clock: undefined }]) expect(relojDe({ ...t, ...otro })).toBeNull();
 		expect(relojDe(null)).toBeNull();
+	});
+});
+
+describe('tiempo cumplido', () => {
+	it('solo en marcha y al llegar a cero; sumar tiempo lo deshace', () => {
+		expect(cumplido(reloj(), en(49))).toBe(false);
+		expect(cumplido(reloj(), en(50))).toBe(true);
+		expect(cumplido(reloj({ pausedAt: marca(10) }), en(300))).toBe(false);
+		expect(cumplido(reloj({ pausedAt: marca(51) }), en(300))).toBe(false);
+		expect(cumplido(dar({ que: 'sumar', ms: 5 * MINUTO }, reloj(), 55), en(56))).toBe(false);
+	});
+	it('ya cumplido no se puede pausar', () => {
+		expect(dar({ que: 'pausar' }, reloj(), 51)).toBeUndefined();
 	});
 });
 

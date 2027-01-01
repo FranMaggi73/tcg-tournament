@@ -10,6 +10,8 @@ export interface Aviso {
 export interface Pregunta {
 	titulo: string;
 	texto: string;
+	/** Renglones aparte, debajo del texto. */
+	lista?: string[];
 	/** Lo que dice el botón que confirma: la acción, no «Sí». */
 	boton: string;
 	/** No se puede deshacer. */

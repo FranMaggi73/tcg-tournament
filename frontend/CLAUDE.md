@@ -42,7 +42,7 @@ src/
 │   │       ├── AjustesTorneo.svelte         # Nombre, formato, volver atrás, finalizar, eliminar
 │   │       ├── RelojBarra.svelte            # Cuánto falta, en la barra de arriba
 │   │       ├── RelojDialogo.svelte          # Botones del reloj, solo para el juez
-│   │       ├── AvisoTiempo.svelte           # Aviso de que terminó el tiempo
+│   │       ├── AvisoTiempo.svelte           # Aviso de que terminó el tiempo y cómo quedan las partidas
 │   │       ├── CreateTournamentModal.svelte, ElegirFormato.svelte, InviteFriendsModal.svelte
 │   │       └── EncabezadoTorneo.svelte, FilaTorneo.svelte
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
@@ -135,11 +135,11 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `addGuest(id, name)` | El juez suma a alguien sin cuenta |
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
-| `advanceRound(id, fromRound)` | Crea la ronda siguiente a la que se ve en pantalla |
+| `advanceRound(id, fromRound, cierre?)` | Crea la ronda siguiente a la que se ve en pantalla. Con `cierre`, guarda en el mismo paso las dobles derrotas por tiempo que confirmó el juez |
 | `submitMatchResult(id, roundId, matchId, outcome, s1, s2, visto?)` | Carga o corrige un resultado; con `visto`, no pisa el de otro dispositivo |
 | `setClock(id, roundId, orden, ahora)` | Arranca, pausa, sigue, suma minutos o saca el reloj de la ronda |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
-| `completeTournament(id)` / `deleteTournament(id)` | Finalizar / borrar con todo lo de adentro |
+| `completeTournament(id, cierre?)` / `deleteTournament(id)` | Finalizar, también con las dobles derrotas por tiempo / borrar con todo lo de adentro |
 
 ### `friendshipApi`
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
@@ -180,6 +180,8 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - `RelojRonda` se crea al armar la página, como `TorneoEnVivo`. Si el torneo no usa el reloj, no cuenta ni pide nada.
 - **No usar `Date.now()` para saber cuánto falta:** puede estar mal. `horaServidor` toma la hora del encabezado `Date` de Hosting, la confirma cada minuto y la vuelve a pedir al despertar el celular o si le cambian la hora. Una respuesta que quedó en camino con el celular dormido se descarta y se pide otra. Dos celulares difieren como mucho en un segundo, más lo que tarde la red.
 - Sin señal el número sigue, pero dice «sin señal», y no se anuncia el final: el juez pudo cambiarlo. Si hay wifi sin internet tarda más en notarse: hasta 68 segundos, los 60 entre una consulta de la hora y otra más los 8 que se espera la respuesta. En ese rato el celular no se entera de una pausa.
+- `RelojRonda.terminado` es lo único que mira la pantalla para mostrar «Doble derrota por tiempo»: las partidas no se modifican en memoria, así que la tabla y el recorrido siguen saliendo de lo guardado.
+- Para guardar por tiempo se vuelve a preguntar la hora (`ahoraSeguro`), y las reglas lo comprueban con la del servidor.
 - Las órdenes van en una transacción: sin señal fallan y avisan. Con una escritura común quedarían en cola y el reloj cambiaría solo más tarde.
 
 ## Notas de implementación importantes

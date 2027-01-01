@@ -26,6 +26,9 @@ export function restante(c: Clock, ahora: number): number {
 	return Math.max(0, Math.min(c.left, c.left - (hasta - c.startedAt.toMillis())));
 }
 
+/** El tiempo se cumplió: las partidas de la ronda sin resultado pasan a ser doble derrota. En pausa, nunca. */
+export const cumplido = (c: Clock, ahora: number) => !c.pausedAt && restante(c, ahora) === 0;
+
 export function mostrar(ms: number): string {
 	const s = Math.ceil(ms / 1000);
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -44,7 +47,7 @@ export function ordenar<T>(orden: OrdenReloj, c: Clock | null, roundId: string, 
 		case 'reiniciar':
 			return null;
 		case 'pausar':
-			return c.pausedAt ? undefined : { ...c, pausedAt: sello };
+			return c.pausedAt || falta === 0 ? undefined : { ...c, pausedAt: sello };
 		case 'seguir':
 			return c.pausedAt ? { roundId, left: Math.round(falta), startedAt: sello, pausedAt: null } : undefined;
 		case 'sumar':

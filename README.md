@@ -109,7 +109,7 @@ El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. E
 | 5 rondas: partidas, resultados y tabla | ~11.000 | ~400 |
 | Total | **~15.000** | **~500** |
 
-El reloj de la ronda es opcional. Cada toque del juez (arrancar, pausar, sumar minutos) son 34 lecturas y 1 escritura con 32 jugadores mirando: una por persona y una más para guardar. Arrancarlo una vez por ronda suma 34 lecturas por ronda, unas 170 en todo el torneo; con una pausa y minutos de más, 136 por ronda. Mientras corre no lee nada: cada celular hace la cuenta y le pregunta la hora a Hosting una vez por minuto, que no gasta cupo de Firestore.
+El reloj de la ronda es opcional. Cada toque del juez (arrancar, pausar, sumar minutos) son 34 lecturas y 1 escritura con 32 jugadores mirando: una por persona y una más para guardar. Arrancarlo una vez por ronda suma 34 lecturas por ronda, unas 170 en todo el torneo; con una pausa y minutos de más, 136 por ronda. Mientras corre no lee nada: cada celular hace la cuenta y le pregunta la hora a Hosting una vez por minuto, que no gasta cupo de Firestore. Que se cumpla el tiempo tampoco gasta nada; guardar las dobles derrotas cuesta lo mismo que cargarlas a mano.
 
 Cada vez que alguien recarga la página suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.
 

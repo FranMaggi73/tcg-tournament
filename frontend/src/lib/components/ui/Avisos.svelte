@@ -25,6 +25,7 @@
 	{#key avisos.pregunta}
 		<Dialogo titulo={avisos.pregunta.titulo} onClose={() => avisos.pregunta?.responder(false)}>
 			<p>{avisos.pregunta.texto}</p>
+			{#if avisos.pregunta.lista?.length}<ul class="mt-2 grid gap-1 font-medium wrap-anywhere">{#each avisos.pregunta.lista as renglon, i (i)}<li>{renglon}</li>{/each}</ul>{/if}
 			{#snippet acciones()}
 				<button class="btn {avisos.pregunta?.peligro ? 'btn-error' : 'btn-primary'}" onclick={() => avisos.pregunta?.responder(true)}>{avisos.pregunta?.boton}</button>
 				<button class="btn btn-ghost" onclick={() => avisos.pregunta?.responder(false)}>Cancelar</button>

@@ -19,8 +19,8 @@ export class RelojRonda {
 	/** No se puede asegurar que lo que se ve sea lo último: el juez pudo cambiarlo. */
 	sinSenal = $state(false);
 	pausado = $derived(!!this.reloj?.pausedAt);
-	/** Se acabó el tiempo, y es seguro. */
-	terminado = $derived(!!this.reloj && this.falta === 0 && !this.sinSenal);
+	/** Se acabó el tiempo, y es seguro. Las partidas sin resultado pasan a verse como doble derrota. */
+	terminado = $derived(!!this.reloj && !this.pausado && this.falta === 0 && !this.sinSenal);
 
 	#horaFallo = false;
 	#ultimoIntento = -Infinity;
@@ -72,6 +72,11 @@ export class RelojRonda {
 		// Mientras se vuelve a preguntar la hora, mejor ningún número que uno que puede estar mal.
 		const ahora = c.pausedAt ? 0 : hora.dudosa && !this.#horaFallo ? null : hora.ahora();
 		this.falta = ahora === null ? null : Math.ceil(restante(c, ahora) / 1000) * 1000;
+	}
+
+	/** La hora del servidor, preguntada en el momento, o `null` si no contesta. Para lo que se guarda por el reloj. */
+	async ahoraSeguro(): Promise<number | null> {
+		return (await hora.sincronizar()) ? hora.ahora() : null;
 	}
 
 	/** La hora del servidor para dar una orden. */
