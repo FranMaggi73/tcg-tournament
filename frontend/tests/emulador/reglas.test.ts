@@ -234,7 +234,7 @@ describe('rondas y resultados', () => {
 		b.set(doc(db, 'tournaments/t/rounds', id, 'matches/x'), partida('x', 'ana', 'mia', { roundId: id, ...extra.partida }));
 		return b.commit();
 	}
-	it('solo el juez carga resultados, y solo los que valen para el formato', async () => {
+	it('el juez carga solo resultados que valen para el formato', async () => {
 		await enJuego();
 		await no(resultado(ana(), 2, 0));
 		for (const [a, b] of [[3, 0], [2, 2], [-1, 2], [1.5, 1]]) await no(resultado(juez(), a, b));

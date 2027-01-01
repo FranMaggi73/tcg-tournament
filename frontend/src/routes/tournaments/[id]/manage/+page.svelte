@@ -9,6 +9,8 @@
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { enMesas, TorneoEnVivo } from '$lib/stores/torneoEnVivo.svelte';
 	import { RelojRonda } from '$lib/stores/relojRonda.svelte';
+	import { mantenerTabla } from '$lib/stores/tablaAlDia.svelte';
+	import { noCoinciden } from '$lib/torneo/carga';
 	import { olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
 	import { plural, textoRonda } from '$lib/textos';
 	import { calculateTotalRounds } from '$lib/torneo/suizo';
@@ -54,6 +56,7 @@
 	let relojAbierto = $state(false);
 	const chosenMatches = followMatches(tournamentId, (m) => (pastMatches = m), avisarError);
 
+	mantenerTabla(vivo, () => true);
 	onMount(() => vivo.abrir());
 	onDestroy(() => {
 		vivo.cerrar();
@@ -67,6 +70,8 @@
 	const sinResultado = $derived(enMesas(vivo.partidas ?? []).filter(({ partida }) => partida.status === 'scheduled'));
 	/** Con el tiempo cumplido son doble derrota: se pueden cambiar, pero no faltan. */
 	const faltan = $derived(reloj.terminado ? [] : sinResultado);
+	/** Cada jugador cargó algo distinto: vale lo último hasta que el juez elija o coincidan. */
+	const sinAcuerdo = $derived(torneo?.status === 'playing' ? enMesas(vivo.partidas ?? []).filter(({ partida }) => noCoinciden(partida)) : []);
 	const rondaVista = $derived(pastRound || torneo?.currentRound);
 	const partidas = $derived(pastRound ? pastMatches : vivo.partidas);
 	const jugadasTodas = $derived(!!torneo && torneo.totalRounds > 0 && torneo.currentRound >= torneo.totalRounds);
@@ -136,14 +141,25 @@
 		return (guardado = este);
 	}
 
+	const cruce = ({ partida, mesa }: ReturnType<typeof enMesas>[number]) => `Mesa ${mesa}: ${vivo.nombre(partida.player1Id)} y ${vivo.nombre(partida.player2Id)}`;
+
 	/** Las partidas que se van a guardar como doble derrota, para decirlo antes. `null` si no hay ninguna. */
 	function quedanPorTiempo() {
 		if (!reloj.terminado || sinResultado.length === 0) return null;
 		return {
 			ids: sinResultado.map(({ partida }) => partida.id),
 			texto: sinResultado.length === 1 ? 'Esta partida queda como doble derrota por tiempo:' : `Estas ${sinResultado.length} partidas quedan como doble derrota por tiempo:`,
-			lista: sinResultado.map(({ partida, mesa }) => `Mesa ${mesa}: ${vivo.nombre(partida.player1Id)} y ${vivo.nombre(partida.player2Id)}`)
+			lista: sinResultado.map(cruce)
 		};
+	}
+
+	/** Lo que el juez tiene que saber antes de cerrar la ronda. `null` si no hay nada. */
+	function paraRevisar(quedan: ReturnType<typeof quedanPorTiempo>) {
+		if (sinAcuerdo.length === 0) return quedan;
+		const distintas = sinAcuerdo.map((c) => `${cruce(c)}, queda ${c.partida.player1Score}–${c.partida.player2Score}`);
+		const texto = 'Los jugadores no coinciden, y queda lo último que cargaron:';
+		if (!quedan) return { texto, lista: distintas };
+		return { texto: 'Hay partidas para revisar:', lista: [...distintas.map((c) => `${c} (no coinciden)`), ...quedan.lista.map((c) => `${c}, doble derrota por tiempo`)] };
 	}
 
 	/** Sin señal o sin una hora segura no se guarda nada. */
@@ -158,11 +174,13 @@
 		const t = vivo.torneo;
 		if (!t || trabajando) return;
 		const quedan = quedanPorTiempo();
-		if (jugadasTodas || quedan) {
+		const revisar = paraRevisar(quedan);
+		const vistas = vivo.partidas ?? undefined;
+		if (jugadasTodas || revisar) {
 			const si = await confirmar({
 				titulo: jugadasTodas ? '¿Jugar una ronda más?' : `¿Armar la ronda ${t.currentRound + 1}?`,
-				texto: [jugadasTodas ? `Ya se jugaron las ${t.totalRounds} rondas previstas.` : '', quedan?.texto].filter(Boolean).join(' '),
-				lista: quedan?.lista,
+				texto: [jugadasTodas ? `Ya se jugaron las ${t.totalRounds} rondas previstas.` : '', revisar?.texto].filter(Boolean).join(' '),
+				lista: revisar?.lista,
 				boton: `Armar la ronda ${t.currentRound + 1}`
 			});
 			if (!si) return;
@@ -176,7 +194,7 @@
 				// Sin señal, Firestore deja el cambio en cola y no contesta nunca.
 				await conLimite(guardar, navigator.onLine ? 8000 : 1000, 'No hay conexión y el torneo no empezó. Los cambios se guardan solos cuando vuelva la señal: ahí tocá Empezar de nuevo.');
 			}
-			await tournamentApi.advanceRound(t.id, t.currentRound, await cierre(quedan?.ids));
+			await tournamentApi.advanceRound(t.id, t.currentRound, await cierre(quedan?.ids), vistas);
 		});
 	}
 
@@ -197,17 +215,19 @@
 		const t = vivo.torneo;
 		if (!t || trabajando) return;
 		const quedan = quedanPorTiempo();
+		const revisar = paraRevisar(quedan);
+		const vistas = vivo.partidas ?? undefined;
 		const si = await confirmar({
 			titulo: '¿Finalizar el torneo?',
-			lista: quedan?.lista,
-			texto: quedan ? `La tabla queda como está y no se puede cambiar nada más. ${quedan.texto}` : `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.`,
+			lista: revisar?.lista,
+			texto: `${faltan.length > 0 ? `${faltan.length === 1 ? 'Hay 1 partida sin resultado, que no va' : `Hay ${faltan.length} partidas sin resultado, que no van`} a sumar. ` : ''}La tabla queda como está y no se puede cambiar nada más.${revisar ? ` ${revisar.texto}` : ''}`,
 			boton: 'Finalizar',
 			peligro: true
 		});
 		if (!si) return;
 		await hacer('finalizar', async () => {
 			if (!quedan && quedanPorTiempo()) throw new AvisoError('Se cumplió el tiempo mientras confirmabas. Fijate las partidas y probá de nuevo.');
-			await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids));
+			await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids), vistas);
 		});
 	}
 
@@ -276,7 +296,7 @@
 								</div>
 							{/if}
 						</div>
-						{#if partidas && torneo.status === 'playing'}<p class="mb-1.5 flex items-center gap-1 text-sm text-tenue">{#if reloj.terminado && !pastRound && cargadas < partidas.length}Para cambiar una doble derrota, tocá quién ganó{:else if cargadas < partidas.length}Tocá quién ganó; <Icono nombre="nadie" class="size-3.5" /><span class="sr-only">el círculo tachado</span> es doble derrota{:else}Están todos los resultados{/if}</p>{/if}
+						{#if partidas && torneo.status === 'playing'}<p class="mb-1.5 flex items-center gap-1 text-sm text-tenue">{#if !pastRound && sinAcuerdo.length > 0}{sinAcuerdo.length === 1 ? `En la mesa ${sinAcuerdo[0].mesa} no coinciden: tocá cuál vale` : `En ${sinAcuerdo.length} mesas no coinciden: tocá cuál vale`}{:else if reloj.terminado && !pastRound && cargadas < partidas.length}Para cambiar una doble derrota, tocá quién ganó{:else if cargadas < partidas.length}Tocá quién ganó; <Icono nombre="nadie" class="size-3.5" /><span class="sr-only">el círculo tachado</span> es doble derrota{:else}Están todos los resultados{/if}</p>{/if}
 						{#if pastRound && torneo.status === 'playing'}<p class="mb-1.5 text-sm text-tenue">Corregir esta ronda actualiza la tabla, pero no cambia los cruces ya armados.</p>{/if}
 						{#if partidas}
 							{#key pastRound}
@@ -326,5 +346,5 @@
 {/if}
 
 {#snippet tabla()}
-	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} note={torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
+	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
 {/snippet}

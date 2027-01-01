@@ -33,9 +33,10 @@ src/
 │   │   ├── Barra.svelte                    # La única barra: la marca lleva al inicio y la foto, con los pendientes, al perfil
 │   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca, Nombre, Recorrido
 │   │   └── tournaments/
-│   │       ├── Cruce.svelte                 # «Tu partida»: contra quién, en qué mesa y cómo salió
+│   │       ├── Cruce.svelte                 # «Tu partida»: contra quién, en qué mesa, y cargar cómo salió
 │   │       ├── ListaPartidas.svelte         # Partidas de la ronda, para mirar
-│   │       ├── MatchResultEditor.svelte     # Carga de resultados en dos toques
+│   │       ├── CargadoPor.svelte            # Quién cargó un resultado, en letra chica
+│   │       ├── MatchResultEditor.svelte     # Carga de resultados en dos toques: el juez, todas; el jugador, la suya (`propia`)
 │   │       ├── StandingsTable.svelte        # Tabla, explicación de los desempates y CSV
 │   │       ├── ParticipantManager.svelte    # Jugadores: agregar, sacar, retirar, volver a sumar
 │   │       ├── CompartirTorneo.svelte       # Link, WhatsApp, código e invitar amigos
@@ -49,7 +50,8 @@ src/
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
 │   ├── torneo/desempate.ts   # Explica por qué alguien quedó arriba de otro (no calcula nada)
 │   ├── torneo/reloj.ts       # Cuánto falta y cómo queda el reloj después de cada botón
-│   ├── torneo/recorrido.ts   # Qué rondas ganó y perdió cada uno, solo si es seguro
+│   ├── torneo/recorrido.ts   # Qué rondas ganó y perdió cada uno, solo si es seguro, y si la tabla está al día
+│   ├── torneo/carga.ts       # Quién cargó un resultado, si es del juez y si los jugadores no coinciden
 │   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
@@ -67,6 +69,7 @@ src/
 │   ├── stores/
 │   │   ├── misTorneos.svelte.ts   # Lista de inicio, guardada mientras la app está abierta
 │   │   ├── torneoEnVivo.svelte.ts # Torneo, jugadores y partidas en vivo, para la vista del juez y la del jugador
+│   │   ├── tablaAlDia.svelte.ts   # `mantenerTabla`: el celular del juez rehace la tabla si la ronda la cerró un jugador
 │   │   ├── relojRonda.svelte.ts   # El reloj de un torneo abierto: cuenta, avisa sin señal
 │   │   ├── auth.svelte.ts         # Auth state reactivo + initAuthObserver + waitForAuth
 │   │   ├── notifications.svelte.ts # Badge counter de invitaciones (invitationCountStore, refreshInvitationCount)
@@ -96,7 +99,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 
 ## Roles & Seguridad
 - `judge`: Crea torneos, gestiona participantes (remove/drop/restore), registra resultados, avanza rondas, rollback, finaliza, elimina torneos.
-- `viewer`: Consulta el torneo, pairings y standings en tiempo real (read-only).
+- `viewer`: Consulta el torneo, pairings y standings en tiempo real. Si juega, carga el resultado de su partida.
 - El rol se deriva del campo `createdBy` del torneo (`getTournamentRole(uid, tournament)`).
 - **Acceso**: La ruta `/tournaments/[id]/manage` está protegida por `+page.ts` que valida `UID == createdBy`. Redirige a `/tournaments/[id]` si no es judge.
 - **Auth guard global**: `+layout.svelte` manda a `/login?volver=…` si no hay sesión, y después de ingresar se vuelve ahí (solo a rutas propias: `destinoSeguro`).
@@ -135,11 +138,13 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `addGuest(id, name)` | El juez suma a alguien sin cuenta |
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
-| `advanceRound(id, fromRound, cierre?)` | Crea la ronda siguiente a la que se ve en pantalla. Con `cierre`, guarda en el mismo paso las dobles derrotas por tiempo que confirmó el juez |
-| `submitMatchResult(id, roundId, matchId, outcome, s1, s2, visto?)` | Carga o corrige un resultado; con `visto`, no pisa el de otro dispositivo |
+| `advanceRound(id, fromRound, cierre?, vistas?)` | Crea la ronda siguiente a la que se ve en pantalla. Con `cierre`, guarda en el mismo paso las dobles derrotas por tiempo que confirmó el juez. Con `vistas`, las partidas en pantalla, no avanza si un jugador cambió alguna en el medio |
+| `submitMatchResult(id, roundId, matchId, outcome, s1, s2, visto?)` | Carga o corrige un resultado; con `visto`, no pisa el de otro dispositivo. Queda firme como del juez |
+| `submitMyResult(id, roundId, matchId, lugar, outcome, s1, s2, visto)` | Un jugador carga o cambia su partida. No toca la tabla |
+| `refreshStandings(id)` | El juez rehace la tabla después de lo que cargaron los jugadores |
 | `setClock(id, roundId, orden, ahora)` | Arranca, pausa, sigue, suma minutos o saca el reloj de la ronda |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
-| `completeTournament(id, cierre?)` / `deleteTournament(id)` | Finalizar, también con las dobles derrotas por tiempo / borrar con todo lo de adentro |
+| `completeTournament(id, cierre?, vistas?)` / `deleteTournament(id)` | Finalizar, también con las dobles derrotas por tiempo / borrar con todo lo de adentro |
 
 ### `friendshipApi`
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
@@ -173,6 +178,9 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - Un toque doble o rápido nunca cambia lo cargado: todo botón de una mesa pasa por `Toques.vale()`, que pide 350 ms de quietud. La única excepción es el marcador de una partida **sin** resultado: vale de corrido si el dedo se movió desde el nombre. El toque que no vale marca la mesa un momento. Si el resultado cambia desde otro dispositivo, la corrección abierta se cierra, y `submitMatchResult` recibe la partida como se veía para no pisar lo que cargó el otro.
 - Los nombres no se cortan con puntos suspensivos: dos personas parecidas tienen que poder distinguirse. Una doble derrota lo dice con palabras, porque un «1–1» solo parece un empate.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
+- El jugador carga con los mismos toques y las mismas protecciones, arriba, en `Cruce.svelte`, y ve sus duelos primero. Va por una transacción: sin señal avisa y no queda nada en cola.
+- Debajo de cada resultado dice quién lo cargó: «cargó» en el nombre, «juez» o «ambos» en el marcador. «No coinciden» le da al juez un botón por cada versión. Los de antes y los que cerró el tiempo no dicen nada.
+- `vivo.tablaAlDia` en `false` es que a la tabla le faltan resultados de la ronda: lo dice al pie y no se dibujan los recorridos.
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 
 ## Reloj de la ronda

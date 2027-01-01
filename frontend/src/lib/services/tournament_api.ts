@@ -4,8 +4,10 @@ import {
 	deleteField,
 	doc,
 	getDoc,
+	getDocFromServer,
 	getDocs,
 	getDocsFromServer,
+	increment,
 	query,
 	serverTimestamp,
 	updateDoc,
@@ -14,9 +16,11 @@ import {
 	type DocumentReference,
 	type Transaction
 } from 'firebase/firestore';
-import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, transaccion, usuarioActual } from '$lib/services/acciones';
+import { AvisoError, accion, codigoDeError, enGrupos, leerLista, nuevoCodigo, sinConexion, transaccion, usuarioActual } from '$lib/services/acciones';
 import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidResult, type Outcome, type PlayerStats } from '$lib/torneo/suizo';
 import { cumplido, ordenar, relojDe, type OrdenReloj } from '$lib/torneo/reloj';
+import { esDelJuez, MAX_CARGAS, mismoResultado, quienCargo, reporteDe, type Lugar } from '$lib/torneo/carga';
+import { horaServidor } from '$lib/services/hora';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 const tournamentRef = (id: string) => doc(db, 'tournaments', id);
@@ -34,10 +38,14 @@ function newPlayer(id: string, uid: string, name: string): Player {
 /** El reloj es de una ronda: al cambiar de ronda o finalizar, se va en el mismo paso. */
 const sinReloj = (t: Tournament) => (t.clock ? { clock: deleteField() } : {});
 
-async function readTournament(tx: Transaction, id: string): Promise<Tournament> {
+async function readAnyTournament(tx: Transaction, id: string): Promise<Tournament> {
 	const snap = await tx.get(tournamentRef(id));
 	if (!snap.exists()) throw new AvisoError('El torneo ya no existe.');
-	const t = { ...snap.data(), id } as Tournament;
+	return { ...snap.data(), id } as Tournament;
+}
+
+async function readTournament(tx: Transaction, id: string): Promise<Tournament> {
+	const t = await readAnyTournament(tx, id);
 	if (t.createdBy !== usuarioActual().uid) throw new AvisoError('Solo el juez puede hacer esto.');
 	return t;
 }
@@ -67,9 +75,48 @@ async function readAll(tx: Transaction, id: string): Promise<{ rounds: RoundData
 }
 
 const asPlayed = (rounds: RoundData[]) => rounds.map((r) => ({ roundNumber: r.round.roundNumber, matches: r.matches }));
-type Resultado = Pick<Match, 'status' | 'player1Score' | 'player2Score' | 'winnerId'>;
-const mismoResultado = (a: Resultado, b: Resultado) =>
-	a.status === b.status && a.player1Score === b.player1Score && a.player2Score === b.player2Score && (a.winnerId ?? '') === (b.winnerId ?? '');
+type Resultado = Parameters<typeof mismoResultado>[0];
+
+/** Con `sinTrabar`, la ronda se lee aparte: la transacción no se repite si otra mesa carga en el medio. */
+async function readMatch(tx: Transaction, id: string, roundId: string, matchId: string, sinTrabar = false) {
+	const roundRef = doc(roundsRef(id), roundId);
+	const matchRef = doc(matchesRef(id, roundId), matchId);
+	const [roundSnap, matchSnap] = await Promise.all([sinTrabar ? getDocFromServer(roundRef) : tx.get(roundRef), tx.get(matchRef)]);
+	if (!roundSnap.exists() || !matchSnap.exists()) throw new AvisoError('Esta partida ya no existe.');
+	const match = { ...matchSnap.data(), id: matchId } as Match;
+	if (match.player2Id === BYE) throw new AvisoError('Un BYE no lleva resultado.');
+	return { roundRef, matchRef, round: roundSnap.data() as Round, match };
+}
+
+const armarResultado = (m: Match, outcome: Outcome, s1: number, s2: number) => ({
+	player1Score: s1,
+	player2Score: s2,
+	winnerId: outcome === 'player1' ? m.player1Id : outcome === 'player2' ? m.player2Id : '',
+	status: 'completed' as const
+});
+
+/** Al sonar el final de la ronda pueden cargar todos juntos, y cada carga cambia la misma cuenta de pendientes. */
+const INTENTOS_JUGADOR = 15;
+
+/** El servidor manda: acá solo se usa para explicar, y con un margen porque la hora puede errar en un segundo. */
+function tiempoCumplido(t: Tournament): boolean {
+	const c = relojDe(t);
+	const ahora = horaServidor.ahora();
+	return !!c && ahora !== null && cumplido(c, ahora - 1500);
+}
+
+/**
+ * Entre que el juez miró la pantalla y tocó el botón, un jugador pudo cambiar un resultado: no se cierra la ronda con algo
+ * que el juez no vio. Lo que haya cargado él mismo en otro dispositivo sí vale.
+ */
+function revisarVistas(t: Tournament, rounds: RoundData[], vistas?: Match[]) {
+	const ahora = rounds.find((r) => r.ref.id === t.currentRoundId)?.matches ?? [];
+	const cambio = (m: Match) => {
+		const vista = vistas?.find((v) => v.id === m.id);
+		return !!vista && !esDelJuez(m) && !mismoResultado(vista, m);
+	};
+	if (ahora.some(cambio)) throw new AvisoError('Un jugador acaba de cambiar un resultado. Fijate cómo quedó y probá de nuevo.');
+}
 const isClosed = (r: RoundData) => r.matches.every((m) => m.status === 'completed');
 
 /** Lo que confirmó el juez al cerrar una ronda con el tiempo cumplido. */
@@ -274,9 +321,9 @@ export const tournamentApi = {
 	/**
 	 * Genera la ronda siguiente a `fromRound`, la que se está viendo en pantalla. Un doble clic u otra pestaña
 	 * encuentran el torneo ya avanzado y no generan nada. Con `cierre`, las partidas sin resultado se guardan como doble
-	 * derrota en el mismo paso: o se guarda todo y se avanza, o nada.
+	 * derrota en el mismo paso: o se guarda todo y se avanza, o nada. `vistas` son las partidas como se ven en pantalla.
 	 */
-	advanceRound: (id: string, fromRound: number, cierre?: CierrePorTiempo) =>
+	advanceRound: (id: string, fromRound: number, cierre?: CierrePorTiempo, vistas?: Match[]) =>
 		accion(async () => {
 			const needTwo = new AvisoError('Hacen falta al menos 2 jugadores activos.');
 			const moved = new AvisoError('La ronda ya había avanzado.');
@@ -296,6 +343,7 @@ export const tournamentApi = {
 				if (t.currentRound !== fromRound) throw moved;
 				if (t.status !== 'playing') throw new AvisoError('El torneo volvió a la inscripción. Probá de nuevo.');
 				const { rounds, players } = await readAll(tx, id);
+				revisarVistas(t, rounds, vistas);
 				const guardarCierre = cerrarPorTiempo(tx, id, t, rounds, cierre);
 				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
 				const active = players.filter((p) => p.status === 'active');
@@ -341,7 +389,7 @@ export const tournamentApi = {
 		}),
 
 	/**
-	 * Carga o corrige un resultado. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. Con `visto`, la
+	 * El juez carga o corrige un resultado, y queda firme. Al completarse la ronda, la tabla se recalcula entera en el mismo paso. Con `visto`, la
 	 * partida como estaba en pantalla, no pisa lo que otro dispositivo haya cargado mientras tanto.
 	 */
 	submitMatchResult: (id: string, roundId: string, matchId: string, outcome: Outcome, s1: number, s2: number, visto?: Resultado) =>
@@ -350,22 +398,12 @@ export const tournamentApi = {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('El torneo no está en curso.');
 				if (!isValidResult(t.format, outcome, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
-				const roundRef = doc(roundsRef(id), roundId);
-				const matchRef = doc(matchesRef(id, roundId), matchId);
-				const [roundSnap, matchSnap] = await Promise.all([tx.get(roundRef), tx.get(matchRef)]);
-				if (!roundSnap.exists() || !matchSnap.exists()) throw new AvisoError('Esta partida ya no existe.');
-				const round = roundSnap.data() as Round;
-				const match = matchSnap.data() as Match;
-				if (match.player2Id === BYE) throw new AvisoError('Un BYE no lleva resultado.');
-				const result = {
-					player1Score: s1,
-					player2Score: s2,
-					winnerId: outcome === 'player1' ? match.player1Id : outcome === 'player2' ? match.player2Id : '',
-					status: 'completed' as const
-				};
+				const { roundRef, matchRef, round, match } = await readMatch(tx, id, roundId, matchId);
+				const result = { ...armarResultado(match, outcome, s1, s2), loadedBy: 'judge' as const };
 				if (visto && !mismoResultado(match, visto)) {
-					if (mismoResultado(match, result)) return;
-					throw new AvisoError('Otro dispositivo ya cargó esta partida. Fijate el resultado antes de cambiarlo.');
+					// Si lo cargó un jugador, igual se guarda: así queda firme.
+					if (mismoResultado(match, result) && esDelJuez(match)) return;
+					if (!mismoResultado(match, result)) throw new AvisoError('Otro dispositivo ya cargó esta partida. Fijate el resultado antes de cambiarlo.');
 				}
 
 				// Las rondas viejas no llevaban la cuenta de pendientes: se arma acá.
@@ -383,6 +421,63 @@ export const tournamentApi = {
 					}
 					writeStandings(tx, id, all.players, all.rounds.filter(isClosed));
 				}
+			})
+		),
+
+	/**
+	 * Un jugador carga o cambia el resultado de su partida, en la ronda en curso. Entra enseguida, como lo del juez, pero no
+	 * toca la tabla: la rehace `refreshStandings`. Las reglas comprueban todo lo de acá, y la hora.
+	 */
+	submitMyResult: (id: string, roundId: string, matchId: string, lugar: Lugar, outcome: Outcome, s1: number, s2: number, visto: Match) =>
+		accion(async () => {
+			if (navigator.onLine === false) throw sinConexion();
+			const tarde = () => new AvisoError('Se cumplió el tiempo de la ronda: ahora el resultado lo cambia solo el juez.');
+			let t: Tournament | undefined;
+			try {
+				await transaccion(async (tx) => {
+					t = await readAnyTournament(tx, id);
+					if (t.status !== 'playing' || t.currentRoundId !== roundId) throw new AvisoError('Esta ronda ya cerró. Si hay un error, avisale al juez.');
+					if (tiempoCumplido(t)) throw tarde();
+					if (!isValidResult(t.format, outcome, s1, s2)) throw new AvisoError('Ese resultado no vale para el formato del torneo.');
+					const { roundRef, matchRef, round, match } = await readMatch(tx, id, roundId, matchId, true);
+					if (esDelJuez(match)) throw new AvisoError('Este resultado lo cargó el juez. Si hay un error, avisale.');
+					if (round.pending === undefined) throw new AvisoError('En este torneo los resultados los carga el juez.');
+					const result = armarResultado(match, outcome, s1, s2);
+					const { status: _, ...marcador } = result;
+					const mio = reporteDe(match, lugar);
+					if (mismoResultado(match, result) && mio && mismoResultado({ ...mio, status: 'completed' }, result)) return;
+					if (!mismoResultado(match, visto) && !mismoResultado(match, result)) {
+						throw new AvisoError(
+							quienCargo(match) === lugar ? 'Ya cargaste esta partida desde otro dispositivo. Fijate el resultado.' : 'Tu rival cargó otro resultado recién. Fijate cuál es antes de cambiarlo.'
+						);
+					}
+					const times = (mio?.times ?? 0) + 1;
+					if (times > MAX_CARGAS) throw new AvisoError(`Ya cargaste esta partida ${MAX_CARGAS} veces. Para cambiarla, avisale al juez.`);
+					const baja = match.status === 'completed' ? 0 : 1;
+					// Las mesas que cargan a la vez se suman una atrás de otra en el servidor. Si con eso cambió cuál es la última, las
+					// reglas lo rechazan y se vuelve a leer.
+					const status = round.pending - baja === 0 ? 'completed' : 'playing';
+					tx.update(matchRef, { ...result, loadedBy: lugar, [lugar === 'player1' ? 'report1' : 'report2']: { ...marcador, times } });
+					tx.update(roundRef, { pending: increment(-baja), version: increment(1), status, lastMatch: matchId });
+				}, INTENTOS_JUGADOR);
+			} catch (e) {
+				// Lo rechazó el servidor: lo más común es que el tiempo se haya cumplido en el camino.
+				if (codigoDeError(e) === 'permission-denied' && t && relojDe(t) && (await horaServidor.sincronizar()) && tiempoCumplido(t)) throw tarde();
+				throw e;
+			}
+		}),
+
+	/**
+	 * Rehace la tabla cuando un jugador cerró la ronda o cambió un resultado después. Lo hace solo el juez: un jugador no
+	 * puede escribir puntos. Si no cambió nada, no escribe.
+	 */
+	refreshStandings: (id: string) =>
+		accion(() =>
+			transaccion(async (tx) => {
+				const t = await readTournament(tx, id);
+				if (t.status !== 'playing') return;
+				const { rounds, players } = await readAll(tx, id);
+				writeStandings(tx, id, players, rounds.filter(isClosed));
 			})
 		),
 
@@ -428,12 +523,13 @@ export const tournamentApi = {
 		),
 
 	/** Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. */
-	completeTournament: (id: string, cierre?: CierrePorTiempo) =>
+	completeTournament: (id: string, cierre?: CierrePorTiempo, vistas?: Match[]) =>
 		accion(() =>
 			transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
+				revisarVistas(t, rounds, vistas);
 				cerrarPorTiempo(tx, id, t, rounds, cierre)();
 				tx.update(tournamentRef(id), { status: 'completed', ...sinReloj(t) });
 				writeStandings(tx, id, players, rounds);

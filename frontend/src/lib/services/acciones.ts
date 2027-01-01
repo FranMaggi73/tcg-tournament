@@ -53,13 +53,13 @@ const INTENTOS = 7;
  * Transacción que vuelve a leer si choca con otra: cuando se guardan varias cosas a la vez, las que llegan tarde
  * reciben «sin permiso» de las reglas y Firestore no lo reintenta. Al releer, o entra, o sale el motivo verdadero.
  */
-export async function transaccion<T>(hacer: (tx: Transaction) => Promise<T>): Promise<T> {
+export async function transaccion<T>(hacer: (tx: Transaction) => Promise<T>, intentos = INTENTOS): Promise<T> {
 	for (let intento = 1; ; intento++) {
 		try {
 			return await runTransaction(db, hacer);
 		} catch (e) {
-			if (intento >= INTENTOS || !CHOQUES.includes(codigoDeError(e))) throw e;
-			await new Promise((listo) => setTimeout(listo, intento * 150 * (0.5 + Math.random())));
+			if (intento >= intentos || !CHOQUES.includes(codigoDeError(e))) throw e;
+			await new Promise((listo) => setTimeout(listo, Math.min(intento, 8) * 150 * (0.5 + Math.random())));
 		}
 	}
 }

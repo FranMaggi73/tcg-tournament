@@ -67,6 +67,8 @@ export interface Round {
 	pending?: number;
 	/** Sube con cada resultado, para que dos pestañas no se pisen. */
 	version?: number;
+	/** La última partida que cargó un jugador: con eso las reglas comprueban la cuenta de pendientes. */
+	lastMatch?: string;
 }
 
 export interface Match {
@@ -78,6 +80,20 @@ export interface Match {
 	player2Score: number;
 	winnerId: string | null; // Ganador; vacío en una partida completa es doble derrota
 	status: 'scheduled' | 'completed';
+	// Faltan en los resultados de antes y en los que cerró el tiempo. Leerlos con `torneo/carga.ts`.
+	/** Quién cargó el resultado. */
+	loadedBy?: 'player1' | 'player2' | 'judge';
+	/** Lo último que cargó cada jugador. */
+	report1?: Report;
+	report2?: Report;
+}
+
+export interface Report {
+	player1Score: number;
+	player2Score: number;
+	winnerId: string;
+	/** Cuántas veces cargó. */
+	times: number;
 }
 
 export interface UserProfile {
