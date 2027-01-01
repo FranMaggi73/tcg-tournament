@@ -1,12 +1,13 @@
-import { AvisoError, accion, transaccion, usuarioActual } from '$lib/services/acciones';
+import { AvisoError, accion, sinConexion, transaccion, usuarioActual } from '$lib/services/acciones';
 import { db } from '$lib/services/firebase';
-import { anotados, MAX_TORNEOS, miembros, PUNTOS, puestosFinales, RESTO } from '$lib/liga/tabla';
+import { currentRoundId, getTournament } from '$lib/services/tournament';
+import { anotados, conResultado, entra, leerLiga, MAX_TORNEOS, miembros, PUNTOS, puestosFinales, RESTO } from '$lib/liga/tabla';
 import {
 	collection,
 	deleteDoc,
 	deleteField,
 	doc,
-	getDoc,
+	FieldPath,
 	getDocs,
 	getDocsFromServer,
 	onSnapshot,
@@ -17,33 +18,60 @@ import {
 	type DocumentSnapshot,
 	type Transaction
 } from 'firebase/firestore';
-import type { League, LeaguePlayer, Player, Tournament } from '$lib/types/firebase';
+import type { League, LeaguePlayer, Match, Player, Tournament } from '$lib/types/firebase';
 
 export const ligaRef = (id: string) => doc(db, 'leagues', id);
 const torneoRef = (id: string) => doc(db, 'tournaments', id);
 
-const aLiga = (d: DocumentSnapshot) => ({ ...d.data({ serverTimestamps: 'estimate' }), id: d.id }) as League;
+const aLiga = (d: DocumentSnapshot) => leerLiga(d.id, d.data({ serverTimestamps: 'estimate' }));
 
 // ── Lecturas ──
 
-/** Las ligas que organizo y las de los torneos que juego. Una lectura por liga: con ese documento ya sale la tabla. */
-export async function getMyLeagues(uid: string, deMisTorneos: string[]): Promise<League[]> {
-	const mias = (await getDocs(query(collection(db, 'leagues'), where('createdBy', '==', uid)))).docs;
-	const otras = deMisTorneos.filter((id) => !mias.some((d) => d.id === id));
-	// Puede no dejarme verla: si me anoté y abandoné antes de empezar, no jugué.
-	const leidas = await Promise.all(otras.map((id) => getDoc(ligaRef(id)).catch(() => null)));
-	return [...mias, ...leidas.filter((d) => d?.exists())].map((d) => aLiga(d!));
+export interface MyLeagues {
+	ligas: League[];
+	/** Cuántos torneos terminados le falta sumar a cada una, por id. */
+	porSumar: Record<string, number>;
+	/** Sale de la memoria del celular: puede faltar lo último. */
+	guardada: boolean;
 }
 
-/** `null` es que no existe o que no se puede ver. */
-export function subscribeToLeague(id: string, callback: (liga: League | null) => void, onError: (e: Error) => void) {
+/**
+ * Las ligas que organizo y las que juego, con dos consultas: una lectura por liga, y una por consulta aunque no haya
+ * ninguna. No salen del `leagueId` de mis torneos porque los terminados se leen una sola vez por celular, y un torneo ya
+ * terminado puede entrar a una liga después. `misTorneos` es el estado de los que juego, por id.
+ */
+export async function getMyLeagues(uid: string, misTorneos: Record<string, Tournament['status']>): Promise<MyLeagues> {
+	const ligas = collection(db, 'leagues');
+	const [mias, juego] = await Promise.all([getDocs(query(ligas, where('createdBy', '==', uid))), getDocs(query(ligas, where('members', 'array-contains', uid)))]);
+	const guardada = mias.metadata.fromCache || juego.metadata.fromCache;
+	if (guardada && mias.empty && juego.empty) throw sinConexion();
+	const propias = new Set(mias.docs.map((d) => d.id));
+	const lista = [
+		...mias.docs.map(aLiga),
+		// Un desconocido podría ponerme en la suya: vale solo si tiene un torneo que juego.
+		...juego.docs.filter((d) => !propias.has(d.id)).map(aLiga).filter((l) => Object.keys(l.tournaments).some((t) => Object.hasOwn(misTorneos, t)))
+	];
+	// Los que figuran sin terminar y juego ya están leídos: se lee solo el resto.
+	const termino = async (t: string) => (Object.hasOwn(misTorneos, t) ? misTorneos[t] : (await getTournament(t).catch(() => null))?.status) === 'completed';
+	const cuentas = await Promise.all(
+		lista.map(async (l) => {
+			const sin = l.status === 'open' ? Object.keys(l.tournaments).filter((t) => !l.tournaments[t].done) : [];
+			return [l.id, (await Promise.all(sin.map(termino))).filter(Boolean).length] as const;
+		})
+	);
+	return { ligas: lista, porSumar: Object.fromEntries(cuentas), guardada };
+}
+
+/** `null` es que no existe o que no se puede ver. `confirmada` es falso mientras lo que llega sale de la memoria del celular. */
+export function subscribeToLeague(id: string, callback: (liga: League | null, confirmada: boolean) => void, onError: (e: Error) => void) {
 	return onSnapshot(
 		ligaRef(id),
+		{ includeMetadataChanges: true },
 		(d) => {
-			if (d.exists()) callback(aLiga(d));
-			else if (!d.metadata.fromCache) callback(null);
+			if (d.exists()) callback(aLiga(d), !d.metadata.fromCache);
+			else if (!d.metadata.fromCache) callback(null, true);
 		},
-		(e) => (e.code === 'permission-denied' ? callback(null) : onError(e))
+		(e) => (e.code === 'permission-denied' ? callback(null, true) : onError(e))
 	);
 }
 
@@ -59,21 +87,32 @@ export async function getTorneosSueltos(): Promise<Tournament[]> {
 export async function leerLigaDe(tx: Transaction, t: Tournament): Promise<League | null> {
 	if (!t.leagueId) return null;
 	const snap = await tx.get(ligaRef(t.leagueId));
-	return snap.exists() && snap.data().tournaments[t.id] ? aLiga(snap) : null;
+	const liga = snap.exists() ? aLiga(snap) : null;
+	return liga && Object.hasOwn(liga.tournaments, t.id) ? liga : null;
 }
 
-const guardarTorneos = (tx: Transaction, id: string, tournaments: League['tournaments']) => tx.update(ligaRef(id), { tournaments, members: miembros(tournaments) });
+/** Escribe solo la parte de ese torneo: las reglas lo piden, y lo demás queda como estaba. */
+const guardarTorneo = (tx: Transaction, id: string, torneoId: string, copia: unknown, tournaments: League['tournaments']) =>
+	tx.update(ligaRef(id), new FieldPath('tournaments', torneoId), copia, 'members', miembros(tournaments), 'changed', torneoId);
 
-/** Reemplaza lo que la liga sabe del torneo: guardarlo dos veces no suma dos veces. */
-export function guardarEnLiga(tx: Transaction, liga: League, t: Tournament, players: LeaguePlayer[], done: boolean) {
-	// Una liga terminada no se toca, pero no por eso se traba el torneo.
-	if (liga.status === 'closed') return;
-	guardarTorneos(tx, liga.id, { ...liga.tournaments, [t.id]: { name: t.name, date: t.date ?? null, done, players } });
+/**
+ * Reemplaza lo que la liga sabe del torneo: guardarlo dos veces no suma dos veces. Da `false` si no lo guardó porque no entra
+ * o porque la liga está terminada: no por eso se traba el torneo.
+ */
+export function guardarEnLiga(tx: Transaction, liga: League, t: Tournament, players: LeaguePlayer[], done: boolean): boolean {
+	if (liga.status === 'closed') return false;
+	const copia = { name: t.name ?? '', date: t.date ?? null, done, players };
+	const tournaments = { ...liga.tournaments, [t.id]: copia };
+	if (!entra({ ...liga, tournaments, members: miembros(tournaments) })) return false;
+	guardarTorneo(tx, liga.id, t.id, copia, tournaments);
+	return true;
 }
+
+export const LIGA_LLENA = 'La liga llegó a su tamaño máximo y este torneo no entra. Sacá alguno de la liga, o creá otra para los que siguen.';
 
 export function sacarDeLiga(tx: Transaction, liga: League, torneoId: string) {
 	const { [torneoId]: _, ...quedan } = liga.tournaments;
-	guardarTorneos(tx, liga.id, quedan);
+	guardarTorneo(tx, liga.id, torneoId, deleteField(), quedan);
 }
 
 // ── Lo que hace el organizador ──
@@ -96,7 +135,21 @@ async function leerTorneo(tx: Transaction, id: string): Promise<Tournament | nul
 async function paraLiga(t: Tournament): Promise<[LeaguePlayer[], boolean]> {
 	if (t.status === 'registration') return [[], false];
 	const jugadores = (await getDocsFromServer(collection(db, 'tournaments', t.id, 'players'))).docs.map((d) => ({ ...d.data(), id: d.id }) as Player);
-	return t.status === 'completed' ? [puestosFinales(jugadores), true] : [anotados(jugadores), false];
+	const conPartida = await emparejados(t, jugadores);
+	if (t.status === 'completed') return [puestosFinales(jugadores, conPartida), true];
+	return [anotados(jugadores.filter((p) => conResultado(p) || conPartida.has(p.id))), false];
+}
+
+/**
+ * De quienes no tienen ningún resultado, los que igual tuvieron partida. Solo puede haber quedado sin resultado la última
+ * ronda: para armar la siguiente tienen que estar todos. Si nadie está en duda no lee nada.
+ */
+async function emparejados(t: Tournament, jugadores: Player[]): Promise<Set<string>> {
+	if (t.currentRound === 0 || jugadores.every(conResultado)) return new Set();
+	const ronda = await currentRoundId(t);
+	if (!ronda) return new Set();
+	const partidas = (await getDocsFromServer(collection(db, 'tournaments', t.id, 'rounds', ronda, 'matches'))).docs.map((d) => d.data() as Match);
+	return new Set(partidas.flatMap((m) => [m.player1Id, m.player2Id]));
 }
 
 export type CambiosLiga = Pick<League, 'name' | 'points' | 'rest'>;
@@ -116,18 +169,19 @@ export const leagueApi = {
 				rest,
 				tournaments: {},
 				members: [],
-				links: {}
+				links: {},
+				changed: ''
 			});
 			return ref.id;
 		}),
 
-	/** Cambia el nombre o los puntos. La tabla sale de los puestos, así que se recalcula sola. */
-	updateLeague: (id: string, { name, points, rest }: CambiosLiga) =>
+	/** Cambia solo lo que se le pasa: lo demás pudo cambiarlo otra pestaña. La tabla sale de los puestos, así que se recalcula sola. */
+	updateLeague: (id: string, { name, ...puntos }: Partial<CambiosLiga>) =>
 		accion(() =>
 			transaccion(async (tx) => {
-				if (!name.trim()) throw new AvisoError('Ponele un nombre a la liga.');
+				if (name !== undefined && !name.trim()) throw new AvisoError('Ponele un nombre a la liga.');
 				await leerMia(tx, id);
-				tx.update(ligaRef(id), { name: name.trim().slice(0, 60), points, rest });
+				tx.update(ligaRef(id), { ...puntos, ...(name === undefined ? {} : { name: name.trim().slice(0, 60) }) });
 			})
 		),
 
@@ -142,7 +196,7 @@ export const leagueApi = {
 				if (t.leagueId) throw new AvisoError('Este torneo ya está en otra liga.');
 				if (Object.keys(liga.tournaments).length >= MAX_TORNEOS) throw new AvisoError(`Una liga puede tener hasta ${MAX_TORNEOS} torneos.`);
 				const [players, done] = await paraLiga(t);
-				guardarEnLiga(tx, liga, t, players, done);
+				if (!guardarEnLiga(tx, liga, t, players, done)) throw new AvisoError(LIGA_LLENA);
 				tx.update(torneoRef(torneoId), { leagueId: id });
 			})
 		),
@@ -152,7 +206,7 @@ export const leagueApi = {
 		accion(() =>
 			transaccion(async (tx) => {
 				const [liga, t] = [await leerMia(tx, id), await leerTorneo(tx, torneoId)];
-				if (!liga.tournaments[torneoId]) return;
+				if (!Object.hasOwn(liga.tournaments, torneoId)) return;
 				sacarDeLiga(tx, liga, torneoId);
 				if (t?.leagueId === id) tx.update(torneoRef(torneoId), { leagueId: deleteField() });
 			})
@@ -171,7 +225,7 @@ export const leagueApi = {
 				if (!t) return sacarDeLiga(tx, liga, torneoId);
 				if (!desactualizado(t, guardado.players.length)) return;
 				const [players, done] = await paraLiga(t);
-				if (done || players.length > 0) guardarEnLiga(tx, liga, t, players, done);
+				if (!guardarEnLiga(tx, liga, t, players, done)) throw new AvisoError(LIGA_LLENA);
 			})
 		),
 
@@ -206,6 +260,6 @@ export const leagueApi = {
 	deleteLeague: (id: string) => accion(() => deleteDoc(ligaRef(id)))
 };
 
-/** La liga no se enteró de que el torneo empezó o terminó. */
+/** La liga no se enteró de que el torneo empezó, terminó o volvió a la inscripción. */
 export const desactualizado = (t: Tournament, jugadoresEnLiga: number) =>
-	t.status === 'completed' || (t.status === 'playing' && t.currentRound > 0 && jugadoresEnLiga === 0);
+	t.status === 'completed' || (t.status === 'playing' ? t.currentRound > 0 && jugadoresEnLiga === 0 : jugadoresEnLiga > 0);

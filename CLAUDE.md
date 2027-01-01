@@ -23,7 +23,7 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 ## Modelo de datos
 
 ### Torneos
-- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra, `reopened` (la última ronda a la que se volvió atrás) `clock` si la ronda usa el reloj y `leagueId` si es de una liga. **No** lleva el código de invitación.
+- `tournaments/{id}`: `id, name, createdBy, date, status, currentRound, currentRoundId, totalRounds, format`, `deleting` mientras se borra, `reopened` (la última ronda a la que se volvió atrás), `clock` si la ronda usa el reloj y `leagueId` si es de una liga. **No** lleva el código de invitación.
 - `clock` (adentro del torneo): `roundId, left, startedAt, pausedAt`. Falta `left` (milisegundos) menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora. Las dos horas las pone el servidor. Vale solo si `roundId` es la ronda en curso. Los torneos sin reloj no lo llevan.
 - `tournaments/{id}/players/{playerId}`: `id, uid, name, totalScore, wins, losses, opponentWinPct, opponentOpponentWinPct, lostRoundsSquared, rank, status, hadBye`. El id es el UID de la persona; si la agregó el juez sin cuenta, es un id automático y `uid` va vacío. **Nunca lleva email**: lo lee cualquiera con sesión que abra el torneo. Buscar en todos los torneos a la vez solo devuelve los propios.
 - `tournaments/{id}/registrations/{uid}`: `uid, email, code, createdAt`. Solo lo ven el juez y esa persona.
@@ -32,7 +32,8 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - `tournament_codes/{code}`: `tournamentId, createdBy`. Se abre solo sabiendo el código.
 
 ### Ligas
-- `leagues/{id}`: `id, name, createdBy, createdAt, status` (`open` o `closed`), `points` (lista: 1.º, 2.º…), `rest` (los demás), `tournaments`, `members` y `links`.
+- `leagues/{id}`: `id, name, createdBy, createdAt, status` (`open` o `closed`), `points` (lista: 1.º, 2.º…), `rest` (los demás), `tournaments`, `members`, `links` y `changed` (el último torneo que se tocó: las reglas comprueban esa copia contra el torneo, como `lastMatch`).
+- La forma de los jugadores de la copia no la pueden mirar las reglas: leer una liga siempre con `leerLiga`, que no falla con datos rotos.
 - `tournaments.{tournamentId}` (adentro de la liga): `name, date, done, players`, y cada jugador `id, name, rank` y `guest` si no tiene cuenta. Es una copia de los **puestos**, nunca de los puntos: así la tabla sale de leer un solo documento y cambiar los puntos no reescribe nada.
 - `members`: los UID de quienes jugaron, que son los que la pueden ver. `links`: a qué fila suma cada jugador sin cuenta, si el organizador lo dijo.
 
@@ -63,12 +64,13 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 ## Ligas (`frontend/src/lib/liga/tabla.ts`)
 - Cada torneo terminado da puntos por el puesto final, el mismo de su tabla. Sugeridos: 10, 7, 5, 3 y 1 al resto. Un puesto compartido da lo mismo a todos los que lo comparten.
 - Desempate: puntos, torneos ganados (también un primer puesto compartido), mejor puesto. Si siguen iguales, comparten la posición.
-- Quien abandonó suma por su puesto. Quien no jugó ninguna ronda no suma ni cuenta el torneo.
+- Quien abandonó suma por su puesto. Participó quien tuvo partida en una ronda que arrancó, aunque haya quedado sin resultado. Quien nunca tuvo partida no suma ni cuenta el torneo.
 - **Una persona es su cuenta (UID).** Sin cuenta, es una fila distinta en cada torneo, aunque el nombre sea igual. Solo el organizador las une, a mano, y se puede deshacer. Nunca se juntan dos personas del mismo torneo.
 - El torneo dice a qué liga pertenece (`leagueId`) y la liga lo tiene en su lista: las reglas piden que las dos cosas cambien en el mismo envío. Por eso está en una sola liga, nadie mete uno en una liga ajena y borrar un torneo lo saca de la liga.
 - La copia se guarda al empezar (para que los jugadores ya la puedan ver) y al finalizar, en la misma transacción del torneo. Si lo hizo una app anterior, se pone al día cuando el organizador abre la liga (`syncTournament`).
 - Terminada es de solo lectura: tampoco se puede borrar uno de sus torneos hasta reabrirla. No se termina con torneos sin finalizar. Solo se borra una liga sin torneos. Hasta 50 torneos por liga.
-- La ven quien la organiza y quienes jugaron en alguno de sus torneos. No se pueden listar las ajenas: cada uno llega por sus propios torneos.
+- La ven quien la organiza y quienes jugaron en alguno de sus torneos. No se pueden listar las ajenas. El inicio las busca por `members`, no por el `leagueId` de los torneos: los terminados se leen una sola vez por celular y pueden entrar a una liga después. Una liga en la que me pusieron sin tener un torneo que juego no se muestra.
+- Tamaño máximo: 850 KB o 10.000 jugadores contando todos los torneos (`entra`). Con más, las reglas se quedan sin memoria antes de llegar a 1 MB. Al finalizar, si no entra, el torneo termina igual, sin sumar, y se avisa.
 
 ## Ciclo de vida del torneo
 - `registration` → `playing` → `completed`. Al empezar se cierra la inscripción y se fija el formato.

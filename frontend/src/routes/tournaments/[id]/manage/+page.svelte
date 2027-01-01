@@ -227,7 +227,8 @@
 		if (!si) return;
 		await hacer('finalizar', async () => {
 			if (!quedan && quedanPorTiempo()) throw new AvisoError('Se cumplió el tiempo mientras confirmabas. Fijate las partidas y probá de nuevo.');
-			await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids), vistas);
+			const sumo = await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids), vistas);
+			if (!sumo) avisar('El torneo terminó, pero no se pudo sumar a la liga. Abrí la liga para ver por qué.', undefined, 'error');
 		});
 	}
 

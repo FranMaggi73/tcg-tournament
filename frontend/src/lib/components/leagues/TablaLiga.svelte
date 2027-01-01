@@ -67,7 +67,8 @@
 	<Vacio titulo="Todavía no hay tabla"><p>Aparece cuando termina el primer torneo de la liga.</p></Vacio>
 {:else}
 	<div class="-mx-2">
-		<table class="w-full border-collapse tabular-nums">
+		<!-- Con las columnas fijas, un nombre largo baja de renglón en lugar de ensanchar la tabla. -->
+		<table class="w-full table-fixed border-collapse tabular-nums">
 			<thead class="text-right text-sm text-tenue">
 				<tr>
 					<th class="w-9 pl-2"><span class="sr-only">Posición</span></th>
@@ -96,14 +97,14 @@
 						<tr>
 							<td></td>
 							<td colspan="5" class="pt-0.5 pr-2 pb-3 text-sm">
-								{#if cortos[f.nombre] !== f.nombre}<p class="font-semibold">{f.nombre}</p>{/if}
+								{#if cortos[f.nombre] !== f.nombre}<p class="font-semibold wrap-anywhere">{f.nombre}</p>{/if}
 								<ul>
 									{#each f.resultados as r (r.torneoId)}
 										<li class="flex min-h-8 items-center gap-3">
-											<a href="/tournaments/{r.torneoId}" class="toque min-w-0 flex-1 truncate hover:text-marca" title={r.torneo}>{r.torneo}</a>
+											<a href="/tournaments/{r.torneoId}" class="toque min-w-0 flex-1 py-1 leading-tight wrap-anywhere hover:text-marca" >{r.torneo}</a>
 											{#if r.unido && organiza}<button class="btn btn-ghost btn-sm toque px-2 font-normal text-tenue" disabled={guardando} title="Jugó sin cuenta y lo sumaste a esta fila" onclick={() => separar(r.jugadorId)}>Separar</button>{/if}
-											<span class="shrink-0 text-tenue">{puesto(r.puesto)}</span>
-											<span class="w-16 shrink-0 text-right font-semibold">{plural(r.puntos, 'punto', 'puntos')}</span>
+											<span class="shrink-0 text-tenue">{r.puesto ? puesto(r.puesto) : 'sin puesto'}</span>
+											<span class="min-w-16 shrink-0 text-right font-semibold whitespace-nowrap">{plural(r.puntos, 'punto', 'puntos')}</span>
 										</li>
 									{/each}
 								</ul>

@@ -71,7 +71,7 @@ src/
 │   │   └── user.ts           # User profile resolution + cache (ensureUserProfile, resolveUserProfiles...)
 │   ├── stores/
 │   │   ├── misTorneos.svelte.ts   # Lista de inicio, guardada mientras la app está abierta
-│   │   ├── misLigas.svelte.ts     # Las ligas del inicio; las que juego salen de `misTorneos`
+│   │   ├── misLigas.svelte.ts     # Las ligas del inicio: las que organizo y las que tienen un torneo que juego
 │   │   ├── torneoEnVivo.svelte.ts # Torneo, jugadores y partidas en vivo, para la vista del juez y la del jugador
 │   │   ├── tablaAlDia.svelte.ts   # `mantenerTabla`: el celular del juez rehace la tabla si la ronda la cerró un jugador
 │   │   ├── relojRonda.svelte.ts   # El reloj de un torneo abierto: cuenta, avisa sin señal

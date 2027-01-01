@@ -1,12 +1,13 @@
 // Ligas: permisos hablando directo con la base, como lo haría un tramposo, y el recorrido completo con los servicios.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertFails as no, assertSucceeds as si, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, deleteField, doc, FieldPath, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, disableNetwork, doc, enableNetwork, FieldPath, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { abrirEntorno, base, cerrarEntorno, como, comoNuevo, sesion, sinReglas } from './entorno';
 
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
 const { tournamentApi } = await import('$lib/services/tournament_api');
 const { leagueApi, getMyLeagues, getTorneosSueltos } = await import('$lib/services/league');
+const { getMyTournaments } = await import('$lib/services/tournament');
 const { tablaLiga, unir } = await import('$lib/liga/tabla');
 type League = import('$lib/types/firebase').League;
 type Match = import('$lib/types/firebase').Match;
@@ -17,9 +18,10 @@ beforeAll(async () => { env = await abrirEntorno('ligas'); });
 afterAll(cerrarEntorno);
 beforeEach(() => env.clearFirestore());
 
-const ligaNueva = (extra = {}) => ({ id: 'l', name: 'Liga', createdBy: 'juez', createdAt: serverTimestamp(), status: 'open', points: [10, 7, 5, 3], rest: 1, tournaments: {}, members: [], links: {}, ...extra });
-const entrada = (extra = {}) => ({ name: 'T', date: new Date(), done: false, players: [], ...extra });
-const torneo = (id: string, extra = {}) => ({ id, name: 'T', createdBy: 'juez', date: new Date(), status: 'registration', currentRound: 0, currentRoundId: '', totalRounds: 0, format: 'BO3', ...extra });
+const ligaNueva = (extra = {}) => ({ id: 'l', name: 'Liga', createdBy: 'juez', createdAt: serverTimestamp(), status: 'open', points: [10, 7, 5, 3], rest: 1, tournaments: {}, members: [], links: {}, changed: '', ...extra });
+const FECHA = new Date(2026, 5, 1);
+const entrada = (extra = {}) => ({ name: 'T', date: FECHA, done: false, players: [], ...extra });
+const torneo = (id: string, extra = {}) => ({ id, name: 'T', createdBy: 'juez', date: FECHA, status: 'registration', currentRound: 0, currentRoundId: '', totalRounds: 0, format: 'BO3', ...extra });
 const ref = (uid: string | null, ruta: string) => doc(base(uid), ruta);
 const leer = async <T,>(ruta: string) => (await sinReglas((db) => getDoc(doc(db, ruta)))).data() as T;
 
@@ -35,34 +37,36 @@ describe('permisos', () => {
 		await b.commit();
 	}));
 	/** Los dos pasos juntos, como los manda la app. */
-	async function sumar(uid: string, liga: string, t: string, { enTorneo = true, enLiga = true } = {}) {
+	async function sumar(uid: string, liga: string, t: string, { enTorneo = true, enLiga = true, copia = entrada({ done: t === 'suelto' || t === 'ajeno' }) as unknown, changed = t } = {}) {
 		const b = writeBatch(base(uid));
 		if (enTorneo) b.update(ref(uid, `tournaments/${t}`), { leagueId: liga });
-		if (enLiga) b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', t), entrada());
+		if (enLiga) b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', t), copia, 'changed', changed);
 		await b.commit();
 	}
 	async function sacar(uid: string, liga: string, t: string, { enTorneo = true, enLiga = true, mas = {} } = {}) {
 		const b = writeBatch(base(uid));
 		if (enTorneo) b.update(ref(uid, `tournaments/${t}`), { leagueId: deleteField(), ...mas });
-		if (enLiga) b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', t), deleteField());
+		if (enLiga) b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', t), deleteField(), 'changed', t);
 		await b.commit();
 	}
 
-	it('la ven el organizador y quienes jugaron; nadie lista ligas ajenas', async () => {
+	it('la ven el organizador y quienes jugaron; cada uno lista solo las que puede ver', async () => {
 		await si(getDoc(ref('juez', 'leagues/l')));
 		await si(getDoc(ref('ana', 'leagues/l')));
 		await no(getDoc(ref('leo', 'leagues/l')));
 		await no(getDoc(ref(null, 'leagues/l')));
 		await no(getDocs(collection(base('ana'), 'leagues')));
 		await no(getDocs(query(collection(base('ana'), 'leagues'), where('createdBy', '==', 'juez'))));
-		await no(getDocs(query(collection(base('ana'), 'leagues'), where('members', 'array-contains', 'ana'))));
+		expect((await si(getDocs(query(collection(base('ana'), 'leagues'), where('members', 'array-contains', 'ana'))))).size).toBe(1);
+		await no(getDocs(query(collection(base('leo'), 'leagues'), where('members', 'array-contains', 'ana'))));
+		await no(getDocs(query(collection(base(null), 'leagues'), where('members', 'array-contains', 'ana'))));
 		expect((await si(getDocs(query(collection(base('juez'), 'leagues'), where('createdBy', '==', 'juez'))))).size).toBe(1);
 	});
 	it('se crea a nombre propio, abierta, vacía y con puntos válidos', async () => {
 		await si(setDoc(ref('ana', 'leagues/n'), ligaNueva({ id: 'n', createdBy: 'ana' })));
 		const malas = [
 			{ createdBy: 'leo' }, { id: 'otro' }, { name: '' }, { name: 'x'.repeat(61) }, { status: 'closed' }, { members: ['leo'] }, { tournaments: { t: entrada() } }, { links: { a: 'b' } },
-			{ points: [] }, { points: Array(17).fill(1) }, { points: ['10'] }, { points: [-1] }, { points: [1, 2, 3, 1.5] }, { points: [1001] }, { rest: -1 }, { rest: '1' }, { extra: 1 }, { createdAt: new Date(2020, 1, 1) }
+			{ points: [] }, { points: Array(17).fill(1) }, { points: ['10'] }, { points: [-1] }, { points: [1, 2, 3, 1.5] }, { points: [1001] }, { rest: -1 }, { rest: '1' }, { extra: 1 }, { changed: 't' }, { createdAt: new Date(2020, 1, 1) }
 		];
 		for (const mala of malas) await no(setDoc(ref('ana', 'leagues/n2'), ligaNueva({ id: 'n2', createdBy: 'ana', ...mala })));
 		await no(setDoc(ref(null, 'leagues/n3'), ligaNueva({ id: 'n3' })));
@@ -107,7 +111,7 @@ describe('permisos', () => {
 		const crear = (uid: string, liga: string) => {
 			const b = writeBatch(base(uid));
 			b.set(ref(uid, 'tournaments/n'), torneo('n', { createdBy: uid, date: serverTimestamp(), leagueId: liga }));
-			b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', 'n'), entrada({ date: serverTimestamp() }));
+			b.update(ref(uid, `leagues/${liga}`), new FieldPath('tournaments', 'n'), entrada({ date: serverTimestamp() }), 'changed', 'n');
 			return b.commit();
 		};
 		await no(crear('ana', 'l'));
@@ -120,14 +124,14 @@ describe('permisos', () => {
 		await no(sumar('juez', 'm', 't', { enTorneo: false }));
 		const b = writeBatch(base('juez'));
 		b.update(ref('juez', 'tournaments/t'), { leagueId: 'm' });
-		b.update(ref('juez', 'leagues/m'), new FieldPath('tournaments', 't'), entrada());
-		b.update(ref('juez', 'leagues/l'), new FieldPath('tournaments', 't'), deleteField());
+		b.update(ref('juez', 'leagues/m'), new FieldPath('tournaments', 't'), entrada(), 'changed', 't');
+		b.update(ref('juez', 'leagues/l'), new FieldPath('tournaments', 't'), deleteField(), 'changed', 't');
 		await no(b.commit());
 	});
 	it('cambiar de liga no deja tocar el resto de un torneo terminado', async () => {
 		const b = writeBatch(base('juez'));
 		b.update(ref('juez', 'tournaments/suelto'), { leagueId: 'l', name: 'Otro', status: 'playing' });
-		b.update(ref('juez', 'leagues/l'), new FieldPath('tournaments', 'suelto'), entrada());
+		b.update(ref('juez', 'leagues/l'), new FieldPath('tournaments', 'suelto'), entrada(), 'changed', 'suelto');
 		await no(b.commit());
 	});
 	it('borrar un torneo lo saca de la liga en el mismo paso', async () => {
@@ -162,8 +166,23 @@ describe('permisos', () => {
 		await sinReglas((db) => setDoc(doc(db, 'leagues/l'), ligaNueva()));
 		const b = writeBatch(base('juez'));
 		for (const t of ['suelto', 'otro']) b.update(ref('juez', `tournaments/${t}`), { leagueId: 'l' });
-		b.update(ref('juez', 'leagues/l'), { tournaments: { suelto: entrada(), otro: entrada() } });
+		b.update(ref('juez', 'leagues/l'), { tournaments: { suelto: entrada({ done: true }), otro: entrada() }, changed: 'otro' });
 		await no(b.commit());
+	});
+	it('falla 3: la copia de un torneo tiene forma y coincide con el torneo', async () => {
+		const rotas = [null, 'x', 5, [], {}, entrada({ done: true, players: null }), entrada({ done: true, players: 'x' }), entrada({ done: true, name: 'x'.repeat(200_000) }), entrada({ done: true, name: null }),
+			entrada({ done: true, date: 'ayer' }), entrada({ done: 'si' }), entrada({ done: false }), entrada({ done: true, extra: 1 }), entrada({ done: true, players: Array(1001).fill(0) })];
+		for (const copia of rotas) await no(sumar('juez', 'l', 'suelto', { copia }));
+		await no(sumar('juez', 'l', 'suelto', { changed: 't' }));
+		// Tampoco una que ya estaba, ni sin decir cuál se toca.
+		const t = new FieldPath('tournaments', 't');
+		for (const copia of [null, entrada({ players: null }), entrada({ done: true })]) await no(updateDoc(ref('juez', 'leagues/l'), t, copia, 'changed', 't'));
+		await no(updateDoc(ref('juez', 'leagues/l'), t, entrada()));
+		await si(updateDoc(ref('juez', 'leagues/l'), t, entrada(), 'changed', 't'));
+		await si(sumar('juez', 'l', 'suelto'));
+		await no(updateDoc(ref('juez', 'leagues/l'), { members: Array.from({ length: 10_001 }, (_, i) => `u${i}`) }));
+		await no(updateDoc(ref('juez', 'leagues/l'), { members: null }));
+		await no(updateDoc(ref('juez', 'leagues/l'), { links: null }));
 	});
 });
 
@@ -210,9 +229,9 @@ describe('recorrido completo', () => {
 		expect((await verLiga(liga)).tournaments[uno.id]).toMatchObject({ name: 'Fecha uno', done: false });
 		expect(await resumen(liga)).toEqual({});
 		await si(getDoc(doc(comoNuevo('a'), 'leagues', liga)));
-		expect((await getMyLeagues('a', [liga])).map((l) => l.id)).toEqual([liga]);
+		expect((await getMyLeagues('a', { [uno.id]: 'playing' })).ligas.map((l) => l.id)).toEqual([liga]);
 		como('zoe');
-		expect(await getMyLeagues('zoe', [])).toEqual([]);
+		expect((await getMyLeagues('zoe', {})).ligas).toEqual([]);
 		como('juez');
 		await expect(leagueApi.closeLeague(liga)).rejects.toThrow(/sin terminar/);
 
@@ -311,6 +330,135 @@ describe('recorrido completo', () => {
 		});
 		await leagueApi.syncTournament(liga, t.id);
 		expect((await verLiga(liga)).tournaments).toEqual({});
+	});
+
+	/** Un torneo de dos personas, terminado. */
+	async function terminado(liga = '', jugadores = ['a', 'b']) {
+		como('juez');
+		const t = await tournamentApi.createTournament('Fecha', 'BO3', liga);
+		await anotar(t.inviteCode, jugadores);
+		await jugarRonda(t.id);
+		await tournamentApi.completeTournament(t.id);
+		return t.id;
+	}
+	/** Lo que ve alguien en el inicio, con los torneos guardados en su celular. */
+	async function inicio(uid: string) {
+		como(uid);
+		const lista = await getMyTournaments(uid);
+		return getMyLeagues(uid, Object.fromEntries(lista.filter((m) => m.me).map((m) => [m.tournament.id, m.tournament.status])));
+	}
+
+	it('falla 1: con el torneo terminado ya guardado en el celular, la liga aparece y desaparece', async () => {
+		const t = await terminado();
+		comoNuevo('a');
+		expect((await inicio('a')).ligas).toEqual([]);
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		await leagueApi.addTournament(liga, t);
+		expect((await inicio('a')).ligas.map((l) => l.id)).toEqual([liga]);
+		como('juez');
+		await leagueApi.removeTournament(liga, t);
+		expect((await inicio('a')).ligas).toEqual([]);
+	});
+
+	it('falla 1: que un desconocido me ponga en su liga no me la muestra', async () => {
+		await sinReglas((db) => setDoc(doc(db, 'leagues/spam'), ligaNueva({ id: 'spam', createdBy: 'leo', members: ['a'] })));
+		expect((await inicio('a')).ligas).toEqual([]);
+	});
+
+	it('falla 4: avisa si falta sumar un torneo terminado, lo juegue o no, y si sale de la memoria', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const [uno, dos] = [await terminado(liga), await terminado(liga, ['b', 'c'])];
+		expect((await inicio('a')).porSumar).toEqual({ [liga]: 0 });
+		await sinReglas((db) => updateDoc(doc(db, 'leagues', liga), { [`tournaments.${dos}.done`]: false }));
+		expect((await inicio('a')).porSumar).toEqual({ [liga]: 1 });
+		await sinReglas((db) => updateDoc(doc(db, 'leagues', liga), { [`tournaments.${uno}.done`]: false }));
+		expect(await inicio('b')).toMatchObject({ porSumar: { [liga]: 2 }, guardada: false });
+		await disableNetwork(base('b'));
+		try {
+			expect(await getMyLeagues('b', { [uno]: 'completed', [dos]: 'completed' })).toMatchObject({ porSumar: { [liga]: 2 }, guardada: true });
+		} finally {
+			await enableNetwork(base('b'));
+		}
+	});
+
+	it('falla 5: cambiar el nombre y los puntos desde dos pestañas guarda las dos cosas', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		await Promise.all([leagueApi.updateLeague(liga, { name: 'Otra' }), leagueApi.updateLeague(liga, { points: [3], rest: 0 })]);
+		expect(await verLiga(liga)).toMatchObject({ name: 'Otra', points: [3], rest: 0 });
+	});
+
+	it('falla 6: con la liga llena el torneo se finaliza igual, y al sumarlo explica por qué no entra', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const t = await tournamentApi.createTournament('Fecha', 'BO3', liga);
+		await anotar(t.inviteCode, ['a', 'b']);
+		await jugarRonda(t.id);
+		const grande = Array.from({ length: 850 }, (_, i) => ({ id: `${'u'.repeat(24)}${1000 + i}`, name: 'n'.repeat(60), rank: 1 }));
+		const relleno = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, entrada({ done: true, players: grande })]));
+		await sinReglas(async (db) => {
+			const l = (await getDoc(doc(db, 'leagues', liga))).data()!;
+			// 849 KB, justo debajo del tope; los miembros todavía no están.
+			await setDoc(doc(db, 'leagues', liga), { ...l, tournaments: { ...l.tournaments, ...relleno } });
+		});
+		expect(await tournamentApi.completeTournament(t.id)).toBe(false);
+		expect((await leer<{ status: string }>(`tournaments/${t.id}`)).status).toBe('completed');
+		await expect(leagueApi.syncTournament(liga, t.id)).rejects.toThrow(/tamaño máximo/);
+		const suelto = await terminado();
+		await expect(leagueApi.addTournament(liga, suelto)).rejects.toThrow(/tamaño máximo/);
+		// Y se puede sacar.
+		await leagueApi.removeTournament(liga, t.id);
+		expect((await verLiga(liga)).tournaments[t.id]).toBeUndefined();
+	});
+
+	it('falla 6: si las reglas rechazan la parte de la liga, el torneo también se finaliza', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const t = await tournamentApi.createTournament('Fecha', 'BO3', liga);
+		await anotar(t.inviteCode, ['a', 'b']);
+		await jugarRonda(t.id);
+		await sinReglas((db) => updateDoc(doc(db, 'leagues', liga), { points: ['rota'] }));
+		expect(await tournamentApi.completeTournament(t.id)).toBe(false);
+		expect((await leer<{ status: string }>(`tournaments/${t.id}`)).status).toBe('completed');
+	});
+
+	it('falla 7: si una app anterior volvió a la inscripción, al abrir la liga se va la lista vieja', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const t = await tournamentApi.createTournament('Fecha', 'BO3', liga);
+		await anotar(t.inviteCode, ['a', 'b']);
+		await jugarRonda(t.id);
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', t.id), { status: 'registration', currentRound: 0, currentRoundId: '' }));
+		await leagueApi.syncTournament(liga, t.id);
+		expect((await verLiga(liga)).members).toEqual([]);
+	});
+
+	it('falla 8: participa quien tuvo partida aunque quedó sin resultado, no quien se fue antes de empezar', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const t = await tournamentApi.createTournament('Fecha', 'BO3', liga);
+		await anotar(t.inviteCode, ['a', 'b', 'c', 'd', 'e']);
+		await tournamentApi.setPlayerStatus(t.id, 'e', 'dropped');
+		await tournamentApi.advanceRound(t.id, 0);
+		expect((await verLiga(liga)).members).toEqual(['a', 'b', 'c', 'd']);
+		const { currentRoundId: r } = await leer<import('$lib/types/firebase').Tournament>(`tournaments/${t.id}`);
+		const [m] = (await sinReglas((db) => getDocs(collection(db, `tournaments/${t.id}/rounds/${r}/matches`)))).docs.map((d) => d.data() as Match);
+		await tournamentApi.submitMatchResult(t.id, r!, m.id, 'player1', 2, 0);
+		await tournamentApi.completeTournament(t.id);
+		const puestos = Object.fromEntries((await jugadoresDe(t.id)).map((p) => [p.id, p.rank]));
+		const comprobar = async () => {
+			const filas = await tabla(liga);
+			expect(filas.map((f) => f.id).sort()).toEqual(['a', 'b', 'c', 'd']);
+			for (const f of filas) expect(f.resultados[0].puesto).toBe(puestos[f.id]);
+			expect((await verLiga(liga)).members).toEqual(['a', 'b', 'c', 'd']);
+		};
+		await comprobar();
+		// Lo mismo si se suma ya terminado: ahí hay que mirar las partidas de la última ronda.
+		await leagueApi.removeTournament(liga, t.id);
+		await leagueApi.addTournament(liga, t.id);
+		await comprobar();
 	});
 
 	it('dos torneos que terminan a la vez suman los dos', async () => {

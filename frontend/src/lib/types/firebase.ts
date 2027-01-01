@@ -35,7 +35,7 @@ export interface LeaguePlayer {
 	/** UID, o el id de su ficha en ese torneo si no tiene cuenta. */
 	id: string;
 	name: string;
-	/** Puesto final; 0 mientras el torneo no terminó. */
+	/** Puesto final; 0 mientras el torneo no terminó, o si terminó sin ningún resultado. */
 	rank: number;
 	/** Jugó sin cuenta: el id vale solo para ese torneo. */
 	guest?: boolean;
@@ -67,6 +67,8 @@ export interface League {
 	members: string[];
 	/** Quién es cada jugador sin cuenta, si el organizador lo dijo: id de su ficha → id de la fila a la que suma. */
 	links: Record<string, string>;
+	/** El último torneo que se tocó: con eso las reglas lo comprueban. */
+	changed?: string;
 }
 
 /** Falta `left` menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora si no está en pausa. */

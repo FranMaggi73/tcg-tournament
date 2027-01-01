@@ -249,7 +249,7 @@ export const tournamentApi = {
 				...(leagueId ? { leagueId } : {})
 			});
 			if (leagueId) {
-				batch.update(ligaRef(leagueId), new FieldPath('tournaments', ref.id), { name: name.trim().slice(0, 100), date: serverTimestamp(), done: false, players: [] });
+				batch.update(ligaRef(leagueId), new FieldPath('tournaments', ref.id), { name: name.trim().slice(0, 100), date: serverTimestamp(), done: false, players: [] }, 'changed', ref.id);
 			}
 			batch.set(doc(codesRef(), code), { tournamentId: ref.id, createdBy: uid });
 			await batch.commit();
@@ -375,7 +375,7 @@ export const tournamentApi = {
 				const roundRef = doc(roundsRef(id));
 				const pending = pairings.filter((p) => p.player2Id !== BYE).length;
 				guardarCierre();
-				if (liga) guardarEnLiga(tx, liga, t, anotados(players), false);
+				if (liga) guardarEnLiga(tx, liga, t, anotados(active), false);
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,
@@ -546,22 +546,31 @@ export const tournamentApi = {
 			})
 		),
 
-	/** Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. */
+	/**
+	 * Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. Da `false` si es
+	 * de una liga y no se pudo sumar: la liga nunca impide finalizar.
+	 */
 	completeTournament: (id: string, cierre?: CierrePorTiempo, vistas?: Match[]) =>
-		accion(() =>
-			transaccion(async (tx) => {
+		accion(() => {
+			const finalizar = async (tx: Transaction, conLiga: boolean) => {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
 				revisarVistas(t, rounds, vistas);
-				const liga = await leerLigaDe(tx, t);
+				const liga = conLiga ? await leerLigaDe(tx, t) : null;
 				cerrarPorTiempo(tx, id, t, rounds, cierre)();
 				tx.update(tournamentRef(id), { status: 'completed', ...sinReloj(t) });
 				const tabla = writeStandings(tx, id, players, rounds);
-				// En el mismo paso: el torneo nunca queda terminado sin sumar.
-				if (liga) guardarEnLiga(tx, liga, t, puestosFinales(tabla), true);
-			})
-		),
+				// En el mismo paso, para que no quede terminado sin sumar.
+				const conPartida = new Set(rounds.flatMap((r) => r.matches.flatMap((m) => [m.player1Id, m.player2Id])));
+				return liga ? guardarEnLiga(tx, liga, t, puestosFinales(tabla, conPartida), true) : !t.leagueId;
+			};
+			return transaccion((tx) => finalizar(tx, true)).catch((e) => {
+				// Puede haberlo rechazado por la liga: se prueba sin ella. Si era por otra cosa, falla igual.
+				if (!['permission-denied', 'invalid-argument', 'resource-exhausted', 'failed-precondition'].includes(codigoDeError(e))) throw e;
+				return transaccion((tx) => finalizar(tx, false));
+			});
+		}),
 
 	/** Borra el torneo con todo lo que tiene adentro, y lo saca de su liga. Si se corta, se puede repetir. */
 	deleteTournament: (id: string) =>

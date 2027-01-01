@@ -3,31 +3,49 @@
 	import { goto } from '$app/navigation';
 	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
 	import { puntosValidos } from '$lib/liga/tabla';
+	import type { CambiosLiga } from '$lib/services/league';
 	import { leagueApi } from '$lib/services/league';
 	import { olvidarMisLigas } from '$lib/stores/misLigas.svelte';
 	import type { League } from '$lib/types/firebase';
 	import ElegirPuntos from './ElegirPuntos.svelte';
 
+	const textoPuntos = (p: (number | null)[], resto: number | null) => [...p, resto].join();
+
 	let { liga, ocupado, terminar, reabrir } = $props<{ liga: League; ocupado: boolean; terminar: () => void; reabrir: () => void }>();
 
-	// Borrador propio: lo que llega en vivo no pisa lo que se está escribiendo.
+	// Borrador propio: lo que llega en vivo no pisa lo que se está escribiendo, pero sí pone al día lo que no se tocó.
 	let name = $state(untrack(() => liga.name));
 	let points = $state<(number | null)[]>(untrack(() => [...liga.points]));
 	let rest = $state<number | null>(untrack(() => liga.rest));
+	let visto = untrack(() => ({ name: liga.name, puntos: textoPuntos(liga.points, liga.rest) }));
+	$effect(() => {
+		const ahora = { name: liga.name, puntos: textoPuntos(liga.points, liga.rest) };
+		untrack(() => {
+			if (name === visto.name) name = liga.name;
+			if (textoPuntos(points, rest) === visto.puntos) {
+				points = [...liga.points];
+				rest = liga.rest;
+			}
+			visto = ahora;
+		});
+	});
 	let guardando = $state(false);
 	let borrando = $state(false);
 
 	const torneos = $derived(Object.values(liga.tournaments as League['tournaments']));
 	const jugados = $derived(torneos.filter((t) => t.done).length);
-	const cambianPuntos = $derived(rest !== liga.rest || points.join() !== liga.points.join());
-	const cambio = $derived(cambianPuntos || name.trim() !== liga.name);
+	const cambianPuntos = $derived(textoPuntos(points, rest) !== textoPuntos(liga.points, liga.rest));
+	const cambiaNombre = $derived(name.trim() !== liga.name);
+	const cambio = $derived(cambianPuntos || cambiaNombre);
 
 	async function guardar() {
 		if (!cambio || guardando) return;
 		guardando = true;
 		const recalcula = cambianPuntos && jugados > 0;
 		try {
-			await leagueApi.updateLeague(liga.id, { name, ...puntosValidos(points, rest) });
+			// Solo lo que cambió: otra pestaña pudo cambiar lo demás.
+			const cambios: Partial<CambiosLiga> = { ...(cambiaNombre ? { name } : {}), ...(cambianPuntos ? puntosValidos(points, rest) : {}) };
+			await leagueApi.updateLeague(liga.id, cambios);
 			olvidarMisLigas();
 			avisar(recalcula ? 'Cambios guardados. La tabla se recalculó entera.' : 'Cambios guardados.');
 		} catch (e) {

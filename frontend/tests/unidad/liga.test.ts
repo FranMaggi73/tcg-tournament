@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { anotados, enOrden, miembros, puedeSer, puestosFinales, puntosPor, puntosValidos, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from 'svelte/server';
+import FilaLigaInicio from '$lib/components/leagues/FilaLiga.svelte';
+import TablaLiga from '$lib/components/leagues/TablaLiga.svelte';
+import { anotados, enOrden, entra, leerLiga, miembros, puedeSer, puestosFinales, puntosPor, puntosValidos, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
 import type { League, LeaguePlayer, LeagueTournament, Player } from '$lib/types/firebase';
+
+vi.mock('$lib/services/firebase', () => ({ auth: {}, db: {} }));
 
 const PUNTOS = { points: [10, 7, 5, 3], rest: 1 };
 /** `{ ana: 1 }` es ana con cuenta en el 1.º puesto; con `*` adelante jugó sin cuenta. */
@@ -44,8 +49,14 @@ describe('puestos que pasan a la liga', () => {
 		const nada = { totalScore: 0, wins: 0, losses: 0 };
 		expect(puestosFinales([jugador('ana', 1), jugador('bye', 2, { wins: 1, losses: 0, hadBye: true }), jugador('fue', 3, { ...nada, status: 'dropped' })]).map((p) => p.id)).toEqual(['ana', 'bye']);
 	});
-	it('un torneo finalizado sin resultados no da puntos', () => {
-		expect(puestosFinales([jugador('ana', 0, { totalScore: 0, wins: 0, losses: 0 })])).toEqual([]);
+	it('falla 8: quien tuvo partida sin resultado participa, con su puesto', () => {
+		const nada = { totalScore: 0, wins: 0, losses: 0 };
+		expect(puestosFinales([jugador('ana', 1), jugador('leo', 2, nada), jugador('fue', 3, nada)], new Set(['ana', 'leo'])).map((p) => [p.id, p.rank])).toEqual([['ana', 1], ['leo', 2]]);
+	});
+	it('un torneo finalizado sin ningún resultado cuenta como jugado, pero no da puntos', () => {
+		const players = puestosFinales([jugador('ana', 0, { totalScore: 0, wins: 0, losses: 0 })], new Set(['ana']));
+		expect(players).toEqual([{ id: 'ana', name: 'ana', rank: 0 }]);
+		expect(tablaLiga(liga({ a: torneo(1, {}, { players: [...players, { id: 'leo', name: 'leo', rank: 0 }] }) })).map((f) => [f.posicion, f.puntos, f.ganados, f.resultados.length])).toEqual([[1, 0, 0, 1], [1, 0, 0, 1]]);
 	});
 	it('un torneo viejo sin puesto guardado usa el orden de su tabla', () => {
 		expect(puestosFinales([jugador('ana', 0, { totalScore: 3 }), jugador('leo', 0, { totalScore: 6 })]).map((p) => [p.id, p.rank])).toEqual([['leo', 1], ['ana', 2]]);
@@ -136,4 +147,64 @@ describe('jugadores sin cuenta', () => {
 		const filas = tablaLiga(liga({ a: torneos.a }, { links: { juan1: 'juana' } }));
 		expect(fila(filas, 'juana')).toMatchObject({ nombre: 'juan', puntos: 10, sinCuenta: true });
 	});
+});
+
+describe('falla 3: una liga con datos rotos', () => {
+	const bien = { name: 'Liga', createdBy: 'juez', status: 'open', ...PUNTOS, tournaments: { a: torneo(1, { ana: 1 }) }, members: ['ana'], links: {} };
+	it('no rompe la pantalla de nadie, ni pierde los torneos que están bien', () => {
+		for (const roto of [null, 'x', 5, [], { players: null }, { done: true, players: null }, { done: true, players: 'x' }, { done: true, players: [null, 5, {}, { id: 5 }, { id: 'z', name: null, rank: 'x' }, { id: 'z' }] }]) {
+			const l = leerLiga('l', { ...bien, tournaments: { ...bien.tournaments, roto } });
+			expect(Object.keys(l.tournaments)).toEqual(['a', 'roto']);
+			expect(tablaLiga(l).find((f) => f.id === 'ana')).toMatchObject({ puntos: 10 });
+			expect(render(FilaLigaInicio, { props: { liga: l, uid: 'ana' } }).body).toContain('1.º');
+			expect(render(TablaLiga, { props: { liga: l } }).body).toContain('ana');
+		}
+	});
+	it('ni con cualquier otro campo mal', () => {
+		for (const campo of ['name', 'createdBy', 'createdAt', 'status', 'points', 'rest', 'tournaments', 'members', 'links']) {
+			for (const mal of [null, undefined, 5, 'x', [], [null], {}, { a: null }, NaN]) {
+				const l = leerLiga('l', { ...bien, [campo]: mal });
+				expect(render(FilaLigaInicio, { props: { liga: l, uid: 'ana' } }).body).toContain('/leagues/l');
+				expect(() => render(TablaLiga, { props: { liga: l, organiza: true } })).not.toThrow();
+			}
+		}
+		expect(leerLiga('l', undefined).points).toEqual([10, 7, 5, 3]);
+		expect(tablaLiga(leerLiga('l', { ...bien, tournaments: { a: torneo(1, { '*constructor': 1 }) } }))).toHaveLength(1);
+	});
+	it('una liga sana se lee igual', () => {
+		const sana = { ...bien, tournaments: { a: torneo(1, { ana: 1, '*juan1': 2 }) }, links: { juan1: 'leo' }, createdAt: new Date() };
+		expect(leerLiga('l', sana)).toEqual({ id: 'l', ...sana });
+	});
+});
+
+it('falla 6: 50 torneos de 128 jugadores entran; de 250 con nombres de 60 letras, no', () => {
+	const de = (n: number, largo: number) => {
+		const t = torneo(1, {}, { players: Array.from({ length: n }, (_, i) => ({ id: String(i).padStart(28, 'u'), name: 'n'.repeat(largo), rank: 1 })) });
+		const tournaments = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`t${i}`, t]));
+		return leerLiga('l', { ...PUNTOS, name: 'L', tournaments, members: miembros(tournaments), links: {} });
+	};
+	expect(entra(de(128, 60))).toBe(true);
+	expect(entra(de(250, 60))).toBe(false);
+});
+
+it('falla 4: la fila del inicio dice si falta sumar un torneo', () => {
+	const l = leerLiga('l', { name: 'Liga', ...PUNTOS, tournaments: { a: torneo(1, { ana: 1 }) } });
+	expect(render(FilaLigaInicio, { props: { liga: l, uid: 'ana', porSumar: 1 } }).body).toContain('Falta sumar 1 torneo terminado');
+	expect(render(FilaLigaInicio, { props: { liga: l, uid: 'ana' } }).body).not.toContain('Falta sumar');
+});
+
+it('falla 2: la tabla no se ensancha con un nombre largo', () => {
+	// El ancho se mide en el navegador; acá se cuida que nadie saque lo que lo evita.
+	const { body } = render(TablaLiga, { props: { liga: leerLiga('l', { ...PUNTOS, tournaments: { a: torneo(1, { ana: 1 }) } }) } });
+	expect(body).toMatch(/<table class="[^"]*table-fixed/);
+});
+
+it('falla 2: una columna con nombres largos no aplasta a la otra, ni en la liga ni en el inicio', () => {
+	// `1fr` solo no achica por debajo del texto: hace falta `minmax(0, …)`, que es lo que da `grid-cols-1`.
+	const paginas = import.meta.glob<string>(['/src/routes/+page.svelte', '/src/routes/leagues/*/+page.svelte'], { query: '?raw', import: 'default', eager: true });
+	expect(Object.keys(paginas)).toHaveLength(2);
+	for (const texto of Object.values(paginas)) {
+		expect(texto.match(/grid-cols-\[[^\]]*fr[^\]]*\]/g)!.join(' ').replace(/minmax\(0,\d+fr\)/g, '')).not.toContain('fr');
+		expect(texto).not.toMatch(/class="grid (?!grid-cols-)/);
+	}
 });

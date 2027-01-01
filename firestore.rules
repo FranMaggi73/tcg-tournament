@@ -355,31 +355,39 @@ service cloud.firestore {
         puntoValido(p, 12) && puntoValido(p, 13) && puntoValido(p, 14) && puntoValido(p, 15);
     }
     match /leagues/{leagueId} {
-      // La ve quien la organiza y quien jugó en alguno de sus torneos. Se abre de a una: nadie lista ligas ajenas.
+      // La ve quien la organiza y quien jugó en alguno de sus torneos. Cada uno lista solo las que puede ver.
       allow get: if conSesion() && (resource == null || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.members);
-      allow list: if soy(resource.data.createdBy);
+      allow list: if soy(resource.data.createdBy) || (conSesion() && request.auth.uid in resource.data.members);
       allow create: if soy(nuevo().createdBy) && nuevo().id == leagueId && nuevo().createdAt == request.time &&
-        nuevo().keys().hasOnly(['id', 'name', 'createdBy', 'createdAt', 'status', 'points', 'rest', 'tournaments', 'members', 'links']) &&
+        nuevo().keys().hasOnly(['id', 'name', 'createdBy', 'createdAt', 'status', 'points', 'rest', 'tournaments', 'members', 'links', 'changed']) && nuevo().changed == '' &&
         texto(nuevo().name, 1, 60) && nuevo().status == 'open' && puntosDeLiga(nuevo()) &&
         nuevo().tournaments == {} && nuevo().members == [] && nuevo().links == {};
 
-      // Un torneo entra o sale de a uno, y solo si él mismo dice lo mismo en este envío. Así no se puede anotar uno ajeno.
+      // Lo que se copia de un torneo es igual a lo que dice el torneo. Los jugadores no se pueden mirar de a uno desde acá:
+      // por eso la app no confía en su forma (`leerLiga`).
+      function copiaValida(d, t) {
+        return d.keys().hasOnly(['name', 'date', 'done', 'players']) && d.keys().hasAll(['name', 'date', 'done', 'players']) &&
+          t.get('leagueId', '') == leagueId && d.name == t.get('name', '') && d.date == t.get('date', null) &&
+          d.done == (t.status == 'completed') && d.players is list && d.players.size() <= 1000;
+      }
+      // Cada envío cambia un solo torneo, el que nombra en `changed`, y solo si el torneo dice lo mismo. Así no se anota uno ajeno.
       function torneosValidos() {
-        let antes = resource.data.tournaments.keys();
-        let ahora = nuevo().tournaments.keys();
-        let entran = ahora.removeAll(antes);
-        let salen = antes.removeAll(ahora);
-        return ahora.size() <= 50 && entran.size() <= 1 && salen.size() <= 1 &&
-          (entran.size() == 0 || torneoDespues(entran[0]).get('leagueId', '') == leagueId) &&
-          (salen.size() == 0 || !existsAfter(torneoPath(salen[0])) || torneoDespues(salen[0]).get('leagueId', '') != leagueId);
+        let ahora = nuevo().tournaments;
+        let id = nuevo().get('changed', '');
+        let tocados = ahora.diff(resource.data.tournaments).affectedKeys();
+        return ahora.size() <= 50 && (tocados.size() == 0 || (tocados.hasOnly([id]) && (id in ahora
+          ? copiaValida(ahora[id], torneoDespues(id))
+          : (!existsAfter(torneoPath(id)) || torneoDespues(id).get('leagueId', '') != leagueId))));
       }
       // Terminada es de solo lectura: lo único que se puede es reabrirla.
       allow update: if soy(resource.data.createdBy) && (
         (resource.data.status == 'closed' && cambiados().hasOnly(['status']) && nuevo().status == 'open') ||
         (resource.data.status == 'open' && nuevo().status in ['open', 'closed'] &&
-          cambiados().hasOnly(['name', 'status', 'points', 'rest', 'tournaments', 'members', 'links']) &&
+          cambiados().hasOnly(['name', 'status', 'points', 'rest', 'tournaments', 'members', 'links', 'changed']) &&
           texto(nuevo().name, 1, 60) && puntosDeLiga(nuevo()) &&
-          nuevo().members is list && nuevo().links is map && nuevo().tournaments is map && torneosValidos()));
+          // Más no entran en un documento, que puede pesar hasta 1 MB.
+          nuevo().members is list && nuevo().members.size() <= 10000 && nuevo().links is map && nuevo().links.size() <= 10000 &&
+          nuevo().tournaments is map && torneosValidos()));
       allow delete: if soy(resource.data.createdBy) && resource.data.tournaments.size() == 0;
     }
 

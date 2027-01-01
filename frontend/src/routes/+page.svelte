@@ -161,9 +161,9 @@
 <!-- Lo que se está jugando manda. En la computadora va a la izquierda y todo lo demás, al costado. -->
 <div class="pagina {listo ? '' : 'hidden'}">
 	<h1 class="sr-only">Torneos</h1>
-	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[1fr_22rem]' : 'max-w-2xl'}">
+	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[minmax(0,1fr)_22rem]' : 'max-w-2xl'}">
 		{#if enJuego.length > 0}{@render grupo('En juego', enJuego)}{/if}
-		<div class="grid gap-2">
+		<div class="grid grid-cols-1 gap-2">
 			{@render anotarse()}
 			{@render invitados()}
 			{#if misTorneos.fallo && !misTorneos.lista}
@@ -188,7 +188,16 @@
 						<h2 id="t-ligas" class="text-base">Ligas</h2>
 						<button class="btn btn-ghost btn-sm toque -mr-2 px-2 text-marca" onclick={() => (creandoLiga = true)}>Crear liga</button>
 					</div>
-					{#if ligas.length > 0}<ul>{#each ligas as liga (liga.id)}<FilaLiga {liga} uid={misLigas.uid} />{/each}</ul>
+					{#if misLigas.guardada}<p class="text-sm text-warning" role="status">Sin conexión: es lo último que se guardó en este dispositivo.</p>{/if}
+					{#if ligas.length > 0}<ul>
+							{#each ligas as liga (liga.id)}
+								<!-- Si una falla, las demás se ven igual. -->
+								<svelte:boundary onerror={(e) => console.error('Error al mostrar una liga:', e)}>
+									<FilaLiga {liga} uid={misLigas.uid} porSumar={misLigas.porSumar[liga.id]} />
+									{#snippet failed()}<li class="flex min-h-11 items-center text-tenue">No se pudo mostrar una liga</li>{/snippet}
+								</svelte:boundary>
+							{/each}
+						</ul>
 					{:else}<p class="text-sm text-tenue">Juntá varios torneos en una tabla que suma puntos por puesto.</p>{/if}
 				</section>
 			{/if}

@@ -33,7 +33,7 @@
 		if (t.done) return ganadores(t.players);
 		const ahora = enCurso[t.id];
 		if (!ahora) return 'Sin terminar';
-		return ahora.status === 'completed' ? 'Terminado, falta que el organizador abra la liga' : estado(ahora);
+		return ahora.status === 'completed' ? 'Terminado, falta sumarlo' : estado(ahora);
 	};
 
 	async function sacar(id: string, nombre: string) {
@@ -68,7 +68,7 @@
 			<li class="flex items-center">
 				<a href="/tournaments/{t.id}{organiza ? '/manage' : ''}" class="-ml-2 flex min-h-12 min-w-0 flex-1 flex-col justify-center rounded-field px-2 py-1 hover:bg-base-200 active:bg-base-300">
 					<span class="truncate leading-5 font-medium" title={t.name}>{enCurso[t.id]?.name ?? t.name}</span>
-					<span class="text-sm leading-4.5 text-tenue">{detalle(t)}</span>
+					<span class="text-sm leading-4.5 wrap-anywhere text-tenue">{detalle(t)}</span>
 				</a>
 				{#if organiza && abierta}<button class="boton-icono -mr-3" disabled={!!sacando} aria-label="Sacar {t.name} de la liga" title="Sacar de la liga" onclick={() => sacar(t.id, t.name)}><Icono nombre="cerrar" class="size-4" /></button>{/if}
 			</li>

@@ -5,13 +5,14 @@
  *   puntos de ese puesto a todos los que lo comparten.
  * - Desempate: puntos, torneos ganados (también un primer puesto compartido), mejor puesto. Si siguen iguales, comparten
  *   la posición.
- * - Quien abandonó suma por su puesto. Quien no llegó a jugar ninguna ronda no participó: no suma ni cuenta el torneo.
+ * - Quien abandonó suma por su puesto. Participó quien tuvo partida en alguna ronda, aunque haya quedado sin resultado.
+ *   Quien nunca tuvo partida no suma ni cuenta el torneo.
  * - Una persona es su cuenta. Quien jugó sin cuenta es alguien distinto en cada torneo, aunque el nombre sea igual, hasta
  *   que el organizador diga quién es. Dos personas del mismo torneo nunca se juntan.
  *
  * Todo sale siempre de los puestos guardados: nunca se suma de a poco.
  */
-import type { League, LeaguePlayer, Player } from '../types/firebase.ts';
+import type { League, LeaguePlayer, LeagueTournament, Player } from '../types/firebase.ts';
 import { AvisoError } from '../limite.ts';
 import { conPuesto, sinTabla } from '../torneo/suizo.ts';
 
@@ -72,25 +73,88 @@ const ficha = (p: Pick<Player, 'id' | 'uid' | 'name'>, rank: number): LeaguePlay
 /** Quiénes están en un torneo que se está jugando. */
 export const anotados = (jugadores: Player[]): LeaguePlayer[] => jugadores.map((p) => ficha(p, 0));
 
-/** Los puestos finales de un torneo, de quienes jugaron alguna ronda. */
-export function puestosFinales(jugadores: Player[]): LeaguePlayer[] {
-	if (sinTabla(jugadores)) return [];
+/** Ya tiene algún resultado o un BYE: seguro que tuvo partida. */
+export const conResultado = (p: Player) => p.wins + p.losses > 0 || p.totalScore > 0;
+
+/**
+ * Los puestos finales de un torneo. `conPartida` son los ids de quienes tuvieron partida aunque no tengan resultado. Si nadie
+ * tiene resultados no hay puestos: participan con 0.
+ */
+export function puestosFinales(jugadores: Player[], conPartida: Set<string> = new Set()): LeaguePlayer[] {
+	const sin = sinTabla(jugadores);
 	return conPuesto(jugadores)
-		.filter((p) => p.wins + p.losses > 0 || p.totalScore > 0)
-		.map((p) => ficha(p, p.rank));
+		.filter((p) => conResultado(p) || conPartida.has(p.id))
+		.map((p) => ficha(p, sin ? 0 : p.rank));
 }
+
+const objeto = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const lista = (v: unknown) => (Array.isArray(v) ? (v as unknown[]) : []);
+const cadena = (v: unknown, largo: number, si = '') => (typeof v === 'string' && v ? v.slice(0, largo) : si);
+const entero = (v: unknown, max: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
+const fecha = (v: unknown) => (v instanceof Date || typeof objeto(v).toMillis === 'function' ? (v as Date) : null);
+
+/**
+ * Una liga tal como se usa, venga como venga. Su organizador la puede escribir mal a propósito, y eso no tiene que romperle
+ * la pantalla a nadie. Un torneo que no se entiende queda como sin terminar, y se corrige solo al abrirla el organizador.
+ */
+export function leerLiga(id: string, datos: unknown): League {
+	const d = objeto(datos);
+	const torneos = Object.entries(objeto(d.tournaments)).map(([t, v]): [string, LeagueTournament] => {
+		const o = objeto(v);
+		const vistos = new Set<string>();
+		const players = lista(o.players).flatMap((x): LeaguePlayer[] => {
+			const p = objeto(x);
+			const suyo = cadena(p.id, 128);
+			if (!suyo || vistos.has(suyo)) return [];
+			vistos.add(suyo);
+			return [{ id: suyo, name: cadena(p.name, 60, 'Jugador'), rank: entero(p.rank, 1000) ? p.rank : 0, ...(p.guest === true ? { guest: true } : {}) }];
+		});
+		return [t, { name: cadena(o.name, 100, 'Torneo'), date: fecha(o.date), done: o.done === true && Array.isArray(o.players), players }];
+	});
+	const points = lista(d.points).filter((p) => entero(p, MAX_PUNTOS)).slice(0, MAX_PUESTOS);
+	return {
+		id,
+		name: cadena(d.name, 60, 'Liga'),
+		createdBy: cadena(d.createdBy, 128),
+		createdAt: fecha(d.createdAt) as Date,
+		status: d.status === 'closed' ? 'closed' : 'open',
+		points: points.length ? points : [...PUNTOS],
+		rest: entero(d.rest, MAX_PUNTOS) ? d.rest : 0,
+		tournaments: Object.fromEntries(torneos),
+		members: lista(d.members).filter((m) => typeof m === 'string'),
+		links: Object.fromEntries(Object.entries(objeto(d.links)).filter((l): l is [string, string] => typeof l[1] === 'string' && !!l[1]))
+	};
+}
+
+/** Lo que pesa un dato en Firestore, en bytes: https://firebase.google.com/docs/firestore/storage-size */
+function peso(v: unknown): number {
+	if (typeof v === 'string') return new TextEncoder().encode(v).length + 1;
+	if (typeof v === 'number' || fecha(v)) return 8;
+	if (Array.isArray(v)) return v.reduce((n: number, x) => n + peso(x), 0);
+	if (v && typeof v === 'object') return Object.entries(v).reduce((n, [k, x]) => n + peso(k) + peso(x), 0);
+	return 1;
+}
+/**
+ * Un documento llega hasta 1 MiB, pero antes se quedan sin memoria las reglas, que lo comparan con el anterior: en el emulador
+ * fallan con 12.250 jugadores sumando todos los torneos y andan con 11.000. Se deja un margen: 50 torneos de 128 entran siempre.
+ */
+const MAX_PESO = 850_000;
+const MAX_JUGADORES = 10_000;
+export const entra = (liga: League) =>
+	Object.values(liga.tournaments).reduce((n, t) => n + t.players.length, 0) <= MAX_JUGADORES && peso(liga) <= MAX_PESO;
 
 /** Con qué cuentas se puede ver la liga. */
 export const miembros = (torneos: League['tournaments']) =>
 	[...new Set(Object.values(torneos).flatMap((t) => t.players.filter((p) => !p.guest).map((p) => p.id)))].sort();
 
 export function tablaLiga(liga: Datos): FilaLiga[] {
+	const unidoA = (p: LeaguePlayer) => (Object.hasOwn(liga.links, p.id) ? liga.links[p.id] : undefined);
 	const filas = new Map<string, FilaLiga>();
 	for (const t of enOrden(liga.tournaments)) {
 		if (!t.done) continue;
-		const usados = new Set(t.players.filter((p) => !p.guest || !liga.links[p.id]).map((p) => p.id));
+		const usados = new Set(t.players.filter((p) => !p.guest || !unidoA(p)).map((p) => p.id));
 		for (const p of t.players) {
-			const destino = p.guest ? liga.links[p.id] : undefined;
+			const destino = p.guest ? unidoA(p) : undefined;
 			// Aunque estuviera mal guardado, a dos personas del mismo torneo no se las junta.
 			const unido = !!destino && !usados.has(destino);
 			const id = unido ? destino : p.id;
@@ -102,12 +166,12 @@ export function tablaLiga(liga: Datos): FilaLiga[] {
 			if (!p.guest) fila.sinCuenta = false;
 			fila.puntos += puntos;
 			fila.ganados += p.rank === 1 ? 1 : 0;
-			fila.mejor = Math.min(fila.mejor, p.rank);
+			fila.mejor = Math.min(fila.mejor, p.rank || Infinity);
 			fila.resultados.push({ torneoId: t.id, torneo: t.name, puesto: p.rank, puntos, jugadorId: p.id, unido });
 			filas.set(id, fila);
 		}
 	}
-	const comparar = (a: FilaLiga, b: FilaLiga) => b.puntos - a.puntos || b.ganados - a.ganados || a.mejor - b.mejor;
+	const comparar = (a: FilaLiga, b: FilaLiga) => b.puntos - a.puntos || b.ganados - a.ganados || (a.mejor === b.mejor ? 0 : a.mejor - b.mejor);
 	const lista = [...filas.values()].sort((a, b) => comparar(a, b) || a.nombre.localeCompare(b.nombre) || a.id.localeCompare(b.id));
 	lista.forEach((f, i) => (f.posicion = i > 0 && comparar(lista[i - 1], f) === 0 ? lista[i - 1].posicion : i + 1));
 	return lista;
