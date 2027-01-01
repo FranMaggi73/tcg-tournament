@@ -9,16 +9,26 @@ export interface Pedido {
   courier: string | null
   inviteCode: string
   creadoEn: Date
+  /** Encendido un instante mientras se cierra o se borra. */
+  congelado?: boolean
+  /** Encendido mientras se borra. No tiene vuelta atrás. */
+  borrando?: boolean
+  /** Último cierre. Sigue puesto si se reabre. */
+  cerradoEn?: unknown
 }
 
 export interface Participante {
     uid: string
     nombre: string
-    email: string
-    fcmToken: string | null
     abono: number
     listo: boolean
+    /** Cuántas cartas cargó. Lo mantienen las reglas; falta en las fichas viejas sin migrar. */
+    totalCartas?: number
+    /** Montos del último cobro que se le mandó. */
+    ultimoCobro?: MontosCobro
 }
+
+export type MontosCobro = Pick<ResumenParticipante, 'subtotalCartas' | 'costoEnvioPropio' | 'total' | 'abono' | 'restante'>
 
 export interface Carta {
   id: string
@@ -35,6 +45,7 @@ export interface NotificacionPedido {
   id: string
   pedidoId: string
   pedidoNombre: string
+  remitenteId?: string
   tipo: 'invitacion_pedido' | 'cobro' | 'llegada'
   inviteCode?: string
   organizadorNombre?: string

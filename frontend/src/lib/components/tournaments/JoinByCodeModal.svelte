@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tournamentApi } from '$lib/services/api';
+	import { tournamentApi } from '$lib/services/tournament_api';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getUserProfile } from '$lib/services/user';
 
@@ -27,7 +27,7 @@
 				if (profile?.displayName) playerName = profile.displayName;
 			}
 			if (!playerName) playerName = authStore.user?.email?.split('@')[0] || 'Duelista';
-			await tournamentApi.joinByCode(inviteCode.trim(), authStore.user?.email || '', playerName);
+			await tournamentApi.joinByCode(inviteCode, playerName);
 			joinSuccess = true;
 			setTimeout(() => {
 				onSuccess?.();

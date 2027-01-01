@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { getTournamentsByJudge, getTournamentsByPlayer } from '$lib/services/tournament';
+	import { tournamentApi } from '$lib/services/tournament_api';
 	import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
 	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
 	import JoinByCodeModal from '$lib/components/tournaments/JoinByCodeModal.svelte';
 	import type { Tournament } from '$lib/types/firebase';
 
 	let myTournaments = $state<Tournament[]>([]);
+	let inviteCodes = $state<Record<string, string>>({});
 	let joinedTournaments = $state<Tournament[]>([]);
 	let isCreateModalOpen = $state(false);
 	let isJoinModalOpen = $state(false);
@@ -21,10 +23,15 @@
 			const uid = authStore.user.uid;
 
 			getTournamentsByJudge(uid)
-				.then(result => { myTournaments = result ?? []; })
+				.then(result => {
+					myTournaments = result ?? [];
+					if (myTournaments.some(t => t.status === 'registration')) {
+						tournamentApi.getInviteCodes().then(codes => { inviteCodes = codes; }).catch(() => {});
+					}
+				})
 				.catch(e => { console.error('Error loading my tournaments:', e); });
 
-			getTournamentsByPlayer(authStore.user.email ?? '', uid)
+			getTournamentsByPlayer(uid)
 				.then(result => { joinedTournaments = result ?? []; })
 				.catch(e => { console.error('Error loading joined tournaments:', e); });
 		} catch (e) {
@@ -80,8 +87,8 @@
 								<span>Formato: {t.format}</span>
 								<span>Ronda: {t.currentRound}</span>
 							</div>
-							{#if t.inviteCode && t.status === 'registration'}
-								<div class="mt-2 text-xs opacity-60">Código: <span class="font-mono font-bold text-primary">{t.inviteCode}</span></div>
+							{#if inviteCodes[t.id] && t.status === 'registration'}
+								<div class="mt-2 text-xs opacity-60">Código: <span class="font-mono font-bold text-primary">{inviteCodes[t.id]}</span></div>
 							{/if}
 							<div class="card-actions justify-end mt-4">
 								<a href="/tournaments/{t.id}/manage" class="btn btn-outline btn-sm">Administrar</a>

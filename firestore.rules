@@ -1,92 +1,437 @@
 rules_version = '2';
+// La app no tiene servidor: estas reglas son la única defensa.
+// Cada permiso de acá tiene su prueba en frontend/tests/emulador/reglas.test.ts.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isAuth() {
-      return request.auth != null;
-    }
-    function isOwner(uid) {
-      return isAuth() && request.auth.uid == uid;
+    // ── Ayudas ──────────────────────────────────────────────────────────────
+    function conSesion() { return request.auth != null; }
+    function soy(uid) { return conSesion() && request.auth.uid == uid; }
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function monto(v) { return v is number && v >= 0 && v <= 1000000000; }
+    function codigoValido(c) { return c is string && c.matches('^[a-z0-9]{8}$'); }
+    function nuevo() { return request.resource.data; }
+    function cambiados() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function torneoPath(id) { return /databases/$(database)/documents/tournaments/$(id); }
+    function pedidoPath(id) { return /databases/$(database)/documents/pedidos/$(id); }
+    function participantePath(id, uid) { return /databases/$(database)/documents/pedidos/$(id)/participantes/$(uid); }
+
+    // Amistad aceptada entre quien escribe y `otro`. Sirve con ids nuevos y viejos.
+    function somosAmigos(friendshipId, otro) {
+      let f = get(/databases/$(database)/documents/friendships/$(friendshipId)).data;
+      return f.status == 'accepted' &&
+        ((f.user1Id == request.auth.uid && f.user2Id == otro) || (f.user2Id == request.auth.uid && f.user1Id == otro));
     }
 
+    // ── Perfiles ────────────────────────────────────────────────────────────
+    function nombreValido(d) { return texto(d.displayName, 1, 100); }
+    // Solo de donde Google guarda las fotos de sus cuentas: en otro sitio, su dueño podría ver quién abre el perfil.
+    function fotoValida(d) {
+      return d.get('photoURL', null) == null || d.photoURL == '' ||
+        (texto(d.photoURL, 1, 2000) && d.photoURL.matches('^https://lh[3-6][.]googleusercontent[.]com/.*'));
+    }
+    function bioValida(d) { return d.get('bio', null) == null || texto(d.bio, 0, 1000); }
     match /users/{uid} {
-      allow read: if isAuth();
-      allow write: if isOwner(uid);
+      // Se abre de a uno: nadie puede bajarse la lista de usuarios.
+      allow get: if conSesion();
+      allow create: if soy(uid) && nuevo().uid == uid && nombreValido(nuevo()) && fotoValida(nuevo()) && bioValida(nuevo()) &&
+        nuevo().updatedAt is timestamp && nuevo().keys().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'updatedAt']);
+      // `email` solo se puede borrar: los perfiles viejos lo tenían a la vista de todos.
+      // Se revisa solo lo que cambia: un perfil viejo con algo mal no queda trabado.
+      allow update: if soy(uid) && nuevo().uid == uid &&
+        (!('displayName' in cambiados()) || nombreValido(nuevo())) && (!('photoURL' in cambiados()) || fotoValida(nuevo())) &&
+        (!('bio' in cambiados()) || bioValida(nuevo())) && (!('updatedAt' in cambiados()) || nuevo().updatedAt is timestamp) &&
+        cambiados().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'updatedAt', 'email']) &&
+        (!('email' in cambiados()) || !('email' in nuevo()));
+    }
+
+    // ── Torneos ─────────────────────────────────────────────────────────────
+    function torneo(id) { return get(torneoPath(id)).data; }
+    function torneoDespues(id) { return getAfter(torneoPath(id)).data; }
+    function esJuez(id) { return conSesion() && torneo(id).createdBy == request.auth.uid; }
+    function borrando(t) { return t.get('deleting', false); }
+    function inscripcionAbierta(t) { return t.status == 'registration' && !borrando(t); }
+    function rondaPath(id, rondaId) { return /databases/$(database)/documents/tournaments/$(id)/rounds/$(rondaId); }
+    // La ronda en curso no tiene partidas pendientes. Las rondas viejas no llevaban la cuenta.
+    function rondaTerminada(id, t) {
+      return t.currentRound == 0 || t.get('currentRoundId', '') == '' ||
+        get(rondaPath(id, t.currentRoundId)).data.get('pending', 0) == 0;
+    }
+    // Este mismo envío avanza el torneo exactamente una ronda.
+    function avanzando(id) {
+      return torneo(id).status == 'playing' && torneoDespues(id).status == 'playing' &&
+        torneoDespues(id).currentRound == torneo(id).currentRound + 1;
+    }
+    // Este mismo envío vuelve el torneo exactamente una ronda atrás.
+    function volviendo(id) {
+      return torneo(id).status == 'playing' && torneoDespues(id).currentRound == torneo(id).currentRound - 1;
+    }
+
+    function torneoNuevo(id, d) {
+      return d.keys().hasOnly(['id', 'name', 'createdBy', 'date', 'status', 'currentRound', 'currentRoundId', 'totalRounds', 'format']) &&
+        d.id == id && d.createdBy == request.auth.uid && texto(d.name, 1, 100) && d.date == request.time &&
+        d.status == 'registration' && d.currentRound == 0 && d.currentRoundId == '' && d.totalRounds == 0 &&
+        d.format in ['BO1', 'BO3'];
+    }
+    function editaInscripcion() {
+      return inscripcionAbierta(resource.data) && cambiados().hasOnly(['name', 'format', 'inviteCode']) &&
+        texto(nuevo().name, 1, 100) && nuevo().format in ['BO1', 'BO3'] && !('inviteCode' in nuevo());
+    }
+    function cierraInscripcion() {
+      return inscripcionAbierta(resource.data) && nuevo().status == 'playing' && cambiados().hasOnly(['status']);
+    }
+    function avanzaRonda(id) {
+      return resource.data.status == 'playing' && nuevo().status == 'playing' &&
+        cambiados().hasOnly(['currentRound', 'currentRoundId', 'totalRounds']) &&
+        nuevo().currentRound == resource.data.currentRound + 1 &&
+        nuevo().totalRounds is int && nuevo().totalRounds >= 1 && nuevo().totalRounds <= 20 &&
+        rondaTerminada(id, resource.data) &&
+        !exists(rondaPath(id, nuevo().currentRoundId)) &&
+        getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound;
+    }
+    function vuelveRonda(id) {
+      return resource.data.status == 'playing' && cambiados().hasOnly(['status', 'currentRound', 'currentRoundId', 'totalRounds']) &&
+        nuevo().totalRounds is int && nuevo().totalRounds >= 0 && nuevo().totalRounds <= 20 &&
+        ((resource.data.currentRound == 0 && nuevo().currentRound == 0 && nuevo().status == 'registration') ||
+         (nuevo().currentRound == resource.data.currentRound - 1 &&
+          nuevo().status == (nuevo().currentRound == 0 ? 'registration' : 'playing') &&
+          (resource.data.get('currentRoundId', '') == '' || !existsAfter(rondaPath(id, resource.data.currentRoundId))) &&
+          (nuevo().currentRound == 0 ? nuevo().currentRoundId == '' :
+            getAfter(rondaPath(id, nuevo().currentRoundId)).data.roundNumber == nuevo().currentRound)));
+    }
+    function finaliza() {
+      return resource.data.status == 'playing' && nuevo().status == 'completed' && cambiados().hasOnly(['status']);
+    }
+    function empiezaABorrar() {
+      return resource.data.status != 'playing' && nuevo().deleting == true && cambiados().hasOnly(['deleting']);
     }
 
     match /tournaments/{tournamentId} {
-      allow read: if true;
-      allow create: if isAuth();
-      allow update, delete: if isOwner(resource.data.createdBy);
+      allow get: if conSesion();
+      allow list: if soy(resource.data.createdBy);
+      allow create: if conSesion() && torneoNuevo(tournamentId, nuevo());
+      allow update: if soy(resource.data.createdBy) && (editaInscripcion() || cierraInscripcion() ||
+        avanzaRonda(tournamentId) || vuelveRonda(tournamentId) || finaliza() || empiezaABorrar());
+      allow delete: if soy(resource.data.createdBy) && borrando(resource.data);
+
+      function jugadorNuevo(d, playerId) {
+        return d.keys().hasOnly(['id', 'uid', 'name', 'totalScore', 'wins', 'losses', 'opponentWinPct', 'opponentOpponentWinPct', 'lostRoundsSquared', 'rank', 'status', 'hadBye']) &&
+          d.id == playerId && texto(d.name, 1, 60) && d.status == 'active' && d.hadBye == false &&
+          d.totalScore == 0 && d.wins == 0 && d.losses == 0 && d.opponentWinPct == 0 && d.opponentOpponentWinPct == 0 &&
+          d.lostRoundsSquared == 0 && d.rank == 0;
+      }
+      function porcentaje(v) { return v is number && v >= 0 && v <= 100; }
+      function cuenta(v) { return v is int && v >= 0 && v <= 100; }
+      function puntosValidos(d) {
+        return cuenta(d.wins) && cuenta(d.losses) && d.totalScore == d.wins * 3 &&
+          porcentaje(d.opponentWinPct) && porcentaje(d.opponentOpponentWinPct) &&
+          d.lostRoundsSquared is int && d.lostRoundsSquared >= 0 && d.lostRoundsSquared <= 1000000 &&
+          d.rank is int && d.rank >= 0 && d.rank <= 1000 && d.hadBye is bool;
+      }
 
       match /players/{playerId} {
-        allow read: if true;
-        allow write: if isAuth();
+        // Sin emails: los nombres y la tabla los ve cualquiera con sesión que abra el torneo.
+        allow read: if conSesion();
+        // Uno mismo, con el código y una sola vez (el id es el UID); o el juez: a sí mismo o a alguien sin cuenta.
+        allow create: if conSesion() && inscripcionAbierta(torneo(tournamentId)) && jugadorNuevo(nuevo(), playerId) && (
+          (playerId == request.auth.uid && nuevo().uid == playerId &&
+            (esJuez(tournamentId) || existsAfter(/databases/$(database)/documents/tournaments/$(tournamentId)/registrations/$(playerId)))) ||
+          (esJuez(tournamentId) && nuevo().uid == '' && playerId.size() == 20));
+        allow update: if esJuez(tournamentId) && (
+          (torneo(tournamentId).status != 'completed' && cambiados().hasOnly(['status']) && nuevo().status in ['active', 'dropped']) ||
+          (torneo(tournamentId).status == 'playing' && puntosValidos(nuevo()) &&
+            cambiados().hasOnly(['totalScore', 'wins', 'losses', 'opponentWinPct', 'opponentOpponentWinPct', 'lostRoundsSquared', 'rank', 'hadBye'])));
+        allow delete: if esJuez(tournamentId) &&
+          (inscripcionAbierta(torneo(tournamentId)) || borrando(torneo(tournamentId)));
+      }
+
+      // Comprobante privado de la inscripción: el código usado y el email. Solo lo ven el juez y esa persona.
+      match /registrations/{uid} {
+        allow get: if soy(uid) || esJuez(tournamentId);
+        allow list: if esJuez(tournamentId);
+        allow create: if soy(uid) && inscripcionAbierta(torneo(tournamentId)) &&
+          nuevo().keys().hasOnly(['uid', 'email', 'code', 'createdAt']) && nuevo().uid == uid &&
+          nuevo().email == request.auth.token.get('email', '') && nuevo().createdAt == request.time &&
+          codigoValido(nuevo().code) &&
+          get(/databases/$(database)/documents/tournament_codes/$(nuevo().code)).data.tournamentId == tournamentId &&
+          existsAfter(/databases/$(database)/documents/tournaments/$(tournamentId)/players/$(uid));
+        allow delete: if esJuez(tournamentId);
       }
 
       match /rounds/{roundId} {
-        allow read: if true;
-        allow write: if isAuth();
+        allow read: if conSesion();
+        allow create: if esJuez(tournamentId) && avanzando(tournamentId) &&
+          nuevo().keys().hasOnly(['id', 'tournamentId', 'roundNumber', 'status', 'createdAt', 'pending', 'version']) &&
+          nuevo().id == roundId && nuevo().tournamentId == tournamentId &&
+          torneoDespues(tournamentId).currentRoundId == roundId &&
+          nuevo().roundNumber == torneoDespues(tournamentId).currentRound &&
+          nuevo().pending is int && nuevo().pending >= 0 && nuevo().pending <= 250 &&
+          nuevo().version == 0 && nuevo().status in ['playing', 'completed'] && nuevo().createdAt == request.time;
+        // Cada resultado guardado descuenta una pendiente y sube la versión: así dos pestañas no se pisan.
+        allow update: if esJuez(tournamentId) && torneo(tournamentId).status == 'playing' &&
+          cambiados().hasOnly(['pending', 'version', 'status']) &&
+          nuevo().version == resource.data.get('version', 0) + 1 &&
+          nuevo().pending is int && nuevo().pending >= 0 &&
+          (!('pending' in resource.data) || nuevo().pending == resource.data.pending || nuevo().pending == resource.data.pending - 1) &&
+          nuevo().status == (nuevo().pending == 0 ? 'completed' : 'playing');
+        allow delete: if esJuez(tournamentId) && (borrando(torneo(tournamentId)) ||
+          (volviendo(tournamentId) && resource.data.roundNumber > torneoDespues(tournamentId).currentRound));
+
+        // Gana quien llega a los duelos necesarios. Sin ganador es doble derrota, y solo vale si ninguno llegó.
+        function resultadoValido(formato, d) {
+          let hacenFalta = formato == 'BO1' ? 1 : 2;
+          let a = d.player1Score;
+          let b = d.player2Score;
+          return a is int && b is int && a >= 0 && b >= 0 && a <= hacenFalta && b <= hacenFalta && (
+            (d.winnerId == d.player1Id && a == hacenFalta && b < hacenFalta) ||
+            (d.winnerId == d.player2Id && b == hacenFalta && a < hacenFalta) ||
+            (d.winnerId == '' && a < hacenFalta && b < hacenFalta));
+        }
+        function rondaAntes() { return get(rondaPath(tournamentId, roundId)).data; }
+        function rondaDespues() { return getAfter(rondaPath(tournamentId, roundId)).data; }
 
         match /matches/{matchId} {
-          allow read: if true;
-          allow write: if isAuth();
+          allow read: if conSesion();
+          allow create: if esJuez(tournamentId) && avanzando(tournamentId) &&
+            torneoDespues(tournamentId).currentRoundId == roundId &&
+            nuevo().keys().hasOnly(['id', 'roundId', 'player1Id', 'player2Id', 'player1Score', 'player2Score', 'winnerId', 'status']) &&
+            nuevo().id == matchId && nuevo().roundId == roundId &&
+            texto(nuevo().player1Id, 1, 128) && nuevo().player1Id != 'BYE' &&
+            texto(nuevo().player2Id, 1, 128) && nuevo().player1Id != nuevo().player2Id &&
+            nuevo().player1Score == 0 && nuevo().player2Score == 0 &&
+            (nuevo().player2Id == 'BYE'
+              ? (nuevo().status == 'completed' && nuevo().winnerId == nuevo().player1Id)
+              : (nuevo().status == 'scheduled' && nuevo().winnerId == ''));
+          allow update: if esJuez(tournamentId) && torneo(tournamentId).status == 'playing' &&
+            resource.data.player2Id != 'BYE' &&
+            cambiados().hasOnly(['player1Score', 'player2Score', 'winnerId', 'status']) &&
+            nuevo().status == 'completed' &&
+            resultadoValido(torneo(tournamentId).format, nuevo()) &&
+            rondaDespues().version == rondaAntes().get('version', 0) + 1 &&
+            (!('pending' in rondaAntes()) ||
+              rondaDespues().pending == rondaAntes().pending - (resource.data.status == 'completed' ? 0 : 1));
+          allow delete: if esJuez(tournamentId) && (borrando(torneo(tournamentId)) ||
+            (volviendo(tournamentId) && !existsAfter(rondaPath(tournamentId, roundId))));
         }
       }
     }
 
-    // Necesario para collectionGroup('players') en getTournamentsByPlayer
+    // Torneos en los que participo (consulta por mi `uid`). Nadie puede juntar jugadores de todos los torneos.
     match /{path=**}/players/{playerId} {
-      allow read: if true;
+      allow list: if soy(resource.data.uid);
     }
 
-    // Necesario para collectionGroup('participantes') en pedidos
-    match /{path=**}/participantes/{uid} {
-      allow read: if isAuth();
+    // Códigos de invitación a torneos: el id es el código. Hay que saberlo; no se pueden listar los ajenos.
+    match /tournament_codes/{code} {
+      allow get: if conSesion();
+      allow list: if soy(resource.data.createdBy);
+      allow create: if conSesion() && codigoValido(code) && nuevo().keys().hasOnly(['tournamentId', 'createdBy']) &&
+        nuevo().createdBy == request.auth.uid && torneoDespues(nuevo().tournamentId).createdBy == request.auth.uid;
+      allow delete: if soy(resource.data.createdBy);
     }
 
+    // ── Amistades ───────────────────────────────────────────────────────────
     match /friendships/{friendshipId} {
-      allow read: if isAuth() && (
-        resource.data.user1Id == request.auth.uid ||
-        resource.data.user2Id == request.auth.uid
-      );
-      allow create: if isAuth() &&
-        request.resource.data.user1Id == request.auth.uid;
-      allow update: if isAuth() &&
-        resource.data.user2Id == request.auth.uid;
-      allow delete: if isAuth() && (
-        resource.data.user1Id == request.auth.uid ||
-        resource.data.user2Id == request.auth.uid
-      );
+      allow read: if soy(resource.data.user1Id) || soy(resource.data.user2Id);
+      // Un rechazo solo lo borra quien lo hizo: así no se puede insistir.
+      allow delete: if soy(resource.data.user2Id) || (soy(resource.data.user1Id) && resource.data.status != 'declined');
+      allow create: if soy(nuevo().user1Id) && nuevo().user2Id is string && nuevo().user2Id != request.auth.uid &&
+        nuevo().keys().hasOnly(['id', 'user1Id', 'user2Id', 'status', 'createdAt', 'expiresAt']) &&
+        // Un solo documento por pareja, sin importar quién la pida.
+        friendshipId == (nuevo().user1Id < nuevo().user2Id
+          ? nuevo().user1Id + '_' + nuevo().user2Id : nuevo().user2Id + '_' + nuevo().user1Id) &&
+        nuevo().id == friendshipId && nuevo().status == 'pending' && nuevo().createdAt == request.time &&
+        nuevo().expiresAt is timestamp && nuevo().expiresAt <= request.time + duration.value(2, 'd') &&
+        exists(/databases/$(database)/documents/users/$(nuevo().user2Id));
+      allow update: if soy(resource.data.user2Id) && cambiados().hasOnly(['status']) &&
+        resource.data.status == 'pending' && nuevo().status in ['accepted', 'declined'];
     }
 
+    // ── Invitaciones a torneos ──────────────────────────────────────────────
+    function invitacionValida(id, d) {
+      let t = torneo(d.tournamentId);
+      return d.keys().hasOnly(['type', 'recipientId', 'senderId', 'friendshipId', 'tournamentId', 'inviteCode', 'tournamentName', 'message', 'read', 'createdAt', 'expiresAt']) &&
+        id == d.tournamentId + '_' + d.recipientId && d.type == 'tournament_invite' && d.senderId == request.auth.uid &&
+        t.createdBy == request.auth.uid && inscripcionAbierta(t) && d.tournamentName == t.name &&
+        d.message == 'Has sido invitado al torneo ' + t.name &&
+        codigoValido(d.inviteCode) &&
+        get(/databases/$(database)/documents/tournament_codes/$(d.inviteCode)).data.tournamentId == d.tournamentId &&
+        d.read == false && d.createdAt == request.time &&
+        d.expiresAt is timestamp && d.expiresAt > request.time && d.expiresAt <= request.time + duration.value(8, 'd') &&
+        somosAmigos(d.friendshipId, d.recipientId);
+    }
     match /notifications/{notifId} {
-      allow read, delete: if isOwner(resource.data.recipientId);
-      allow create: if isAuth();
-      allow update: if isOwner(resource.data.recipientId);
+      allow read, delete: if soy(resource.data.recipientId);
+      allow create: if conSesion() && invitacionValida(notifId, nuevo());
+      // Quien la recibe la marca leída; quien la mandó puede repetirla solo cuando venció.
+      allow update: if (soy(resource.data.recipientId) && cambiados().hasOnly(['read']) && nuevo().read == true) ||
+        (soy(resource.data.senderId) && resource.data.expiresAt < request.time && invitacionValida(notifId, nuevo()));
+    }
+
+    // ── Pedidos ─────────────────────────────────────────────────────────────
+    function pedido(id) { return get(pedidoPath(id)).data; }
+    function pedidoDespues(id) { return getAfter(pedidoPath(id)).data; }
+    function organizo(id) { return conSesion() && pedido(id).organizadorId == request.auth.uid; }
+    function participo(id) { return conSesion() && exists(participantePath(id, request.auth.uid)); }
+    // `congelado` se enciende un instante mientras se cierra o se borra, para que nadie cambie cartas a mitad de la cuenta.
+    function congelado(p) { return p.get('congelado', false); }
+    // Borrar no tiene vuelta atrás: una vez marcado, el pedido solo se puede terminar de borrar.
+    function borrandoPedido(p) { return p.get('borrando', false); }
+    function editable(p) { return p.estado == 'abierto' && !congelado(p); }
+
+    function pedidoNuevo(id, d) {
+      return d.keys().hasOnly(['id', 'nombre', 'vendedor', 'organizadorId', 'estado', 'costoEnvio', 'tracking', 'courier', 'inviteCode', 'creadoEn']) &&
+        d.id == id && d.organizadorId == request.auth.uid && texto(d.nombre, 1, 100) && texto(d.vendedor, 1, 100) &&
+        d.estado == 'abierto' && d.costoEnvio == 0 && d.tracking == '' && d.courier == '' &&
+        codigoValido(d.inviteCode) && d.creadoEn == request.time;
+    }
+    function pasoDePedido() {
+      let antes = resource.data;
+      let d = nuevo();
+      return !borrandoPedido(antes) && (
+        (antes.estado == 'abierto' && cambiados().hasOnly(['congelado']) && d.congelado is bool) ||
+        (antes.estado == 'abierto' && d.congelado == true && d.borrando == true && cambiados().hasOnly(['congelado', 'borrando'])) ||
+        (antes.estado == 'abierto' && congelado(antes) && d.estado == 'cerrado' && d.congelado == false && monto(d.costoEnvio) &&
+          d.cerradoEn == request.time && cambiados().hasOnly(['estado', 'costoEnvio', 'congelado', 'cerradoEn'])) ||
+        (antes.estado == 'cerrado' && d.estado == 'abierto' && d.costoEnvio == 0 && cambiados().hasOnly(['estado', 'costoEnvio'])) ||
+        (antes.estado in ['cerrado', 'en_camino'] && d.estado == 'en_camino' && texto(d.tracking, 1, 100) &&
+          d.courier in ['Andreani', 'Correo Argentino', 'OCA', 'Otro'] && cambiados().hasOnly(['estado', 'tracking', 'courier'])) ||
+        (antes.estado in ['cerrado', 'en_camino'] && d.estado == 'entregado' && cambiados().hasOnly(['estado'])));
     }
 
     match /pedidos/{pedidoId} {
-      allow read: if isAuth();
-      allow create: if isAuth();
-      allow update, delete: if isOwner(resource.data.organizadorId);
+      allow get: if soy(resource.data.organizadorId) || participo(pedidoId);
+      allow list: if soy(resource.data.organizadorId);
+      allow create: if conSesion() && pedidoNuevo(pedidoId, nuevo());
+      allow update: if soy(resource.data.organizadorId) && pasoDePedido();
+      allow delete: if soy(resource.data.organizadorId) && borrandoPedido(resource.data);
 
       match /participantes/{uid} {
-        allow read: if isAuth();
-        allow write: if isAuth();
+        function cartaPath(id) { return /databases/$(database)/documents/pedidos/$(pedidoId)/participantes/$(uid)/cartas/$(id); }
+        // `totalCartas` sube o baja de a uno, y solo si este mismo envío agrega o borra la carta que nombra `ultimaCarta`.
+        // Las cartas piden lo mismo del otro lado (`contada`), así que la cuenta siempre es la verdadera.
+        function cuentaCarta() {
+          let id = nuevo().ultimaCarta;
+          return cambiados().hasOnly(['totalCartas', 'ultimaCarta']) && texto(id, 1, 128) &&
+            ((nuevo().totalCartas == resource.data.totalCartas + 1 && !exists(cartaPath(id)) && existsAfter(cartaPath(id))) ||
+             (nuevo().totalCartas == resource.data.totalCartas - 1 && exists(cartaPath(id)) && !existsAfter(cartaPath(id))));
+        }
+        // El último cobro queda anotado acá, donde quien lo recibe no lo borra: uno por cada cierre, y nunca dos iguales seguidos.
+        function anotaCobro(p) {
+          let antes = resource.data.get('ultimoCobro', {});
+          let c = nuevo().ultimoCobro;
+          return cambiados().hasOnly(['ultimoCobro']) && p.estado == 'cerrado' &&
+            c.keys().hasOnly(['en', 'subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante']) && c.en == request.time &&
+            monto(c.subtotalCartas) && monto(c.costoEnvioPropio) && monto(c.total) && monto(c.abono) && monto(c.restante) &&
+            (antes.size() == 0 || antes.en < p.cerradoEn) && !c.diff(antes).affectedKeys().hasOnly(['en']);
+        }
+        allow read: if participo(pedidoId) || organizo(pedidoId);
+        // Hay que mandar el código del pedido. Queda guardado, pero solo lo ven quienes ya participan.
+        allow create: if soy(uid) && nuevo().keys().hasOnly(['uid', 'nombre', 'abono', 'listo', 'codigo', 'totalCartas']) &&
+          nuevo().uid == uid && texto(nuevo().nombre, 1, 100) && nuevo().abono == 0 && nuevo().listo == false && nuevo().totalCartas == 0 &&
+          editable(pedidoDespues(pedidoId)) && nuevo().codigo == pedidoDespues(pedidoId).inviteCode;
+        allow update: if (organizo(pedidoId) && ((cambiados().hasOnly(['abono']) && monto(nuevo().abono)) || anotaCobro(pedido(pedidoId)))) ||
+          (soy(uid) && editable(pedido(pedidoId)) && ((cambiados() == ['listo'].toSet() && nuevo().listo is bool) || cuentaCarta()));
+        // Salir, mientras está abierto y sin abono cargado: si no, se perdería el registro del pago.
+        // El organizador borra fichas solo al borrar el pedido entero, o en el mismo envío que lo cierra si no hay ni abono ni
+        // cartas. Una ficha vieja sin la cuenta de cartas no se puede sacar: la migración se la agrega.
+        allow delete: if (soy(uid) && !organizo(pedidoId) && editable(pedido(pedidoId)) && resource.data.get('abono', 0) == 0) ||
+          (organizo(pedidoId) && (borrandoPedido(pedido(pedidoId)) ||
+            (uid != request.auth.uid && resource.data.get('abono', 0) == 0 && resource.data.get('totalCartas', -1) == 0 &&
+              pedido(pedidoId).estado == 'abierto' && pedidoDespues(pedidoId).estado == 'cerrado')));
 
         match /cartas/{cartaId} {
-          allow read: if isAuth();
-          allow write: if isOwner(uid);
+          function cartaValida(d) {
+            return d.keys().hasOnly(['id', 'nombre', 'imagen', 'cardId', 'cantidad', 'precioUnitario', 'subtotal', 'rareza']) &&
+              d.id == cartaId && texto(d.nombre, 1, 200) && texto(d.rareza, 1, 60) && d.cardId is int &&
+              // Solo imágenes de YGOPRODeck. Las cartas viejas pueden conservar la que tenían.
+              (d.imagen == '' || (texto(d.imagen, 1, 500) && d.imagen.matches('^https://images[.]ygoprodeck[.]com/.*')) ||
+                (resource != null && d.imagen == resource.data.imagen)) &&
+              d.cantidad is int && d.cantidad >= 1 && d.cantidad <= 999 &&
+              d.precioUnitario is number && d.precioUnitario >= 0 && d.precioUnitario <= 100000000 &&
+              d.subtotal == d.cantidad * d.precioUnitario;
+          }
+          // Este mismo envío anota la carta en la cuenta de la ficha. Las fichas viejas sin cuenta siguen sin ella.
+          function contada(cuanto) {
+            let antes = get(participantePath(pedidoId, uid)).data;
+            let luego = getAfter(participantePath(pedidoId, uid)).data;
+            return 'totalCartas' in antes ? luego.totalCartas == antes.totalCartas + cuanto && luego.ultimaCarta == cartaId :
+              !('totalCartas' in luego);
+          }
+          allow read: if participo(pedidoId) || organizo(pedidoId);
+          allow create: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo()) && contada(1);
+          allow update: if soy(uid) && participo(pedidoId) && editable(pedido(pedidoId)) && cartaValida(nuevo());
+          // Al salir del pedido se van todas juntas con la ficha.
+          allow delete: if (soy(uid) && editable(pedido(pedidoId)) && (!existsAfter(participantePath(pedidoId, uid)) || contada(-1))) ||
+            // El organizador no toca cartas ajenas: solo las limpia al borrar el pedido, junto con la ficha.
+            (organizo(pedidoId) && borrandoPedido(pedido(pedidoId)) && !existsAfter(participantePath(pedidoId, uid)));
         }
       }
     }
 
-    match /notificaciones_pedido/{uid} {
-      match /items/{notifId} {
-        allow read, update, delete: if isOwner(uid);
-        allow create: if isAuth();
+    // Lista de pedidos en los que participo (consulta por mi `uid`).
+    match /{path=**}/participantes/{uid} {
+      allow list: if soy(resource.data.uid);
+    }
+
+    // Lo que muestra el link de invitación, incluso sin sesión. El id es el código; no se pueden listar.
+    match /pedido_codes/{code} {
+      function datosDelPedido(d) {
+        let p = pedidoDespues(d.pedidoId);
+        return d.keys().hasOnly(['pedidoId', 'organizadorId', 'nombre', 'vendedor', 'estado']) &&
+          p.organizadorId == request.auth.uid && d.organizadorId == request.auth.uid && p.inviteCode == code &&
+          d.nombre == p.nombre && d.vendedor == p.vendedor && d.estado == p.estado;
       }
+      allow get: if true;
+      allow create: if conSesion() && codigoValido(code) && datosDelPedido(nuevo());
+      allow update: if soy(resource.data.organizadorId) && nuevo().pedidoId == resource.data.pedidoId && datosDelPedido(nuevo());
+      allow delete: if soy(resource.data.organizadorId);
+    }
+
+    match /notificaciones_pedido/{uid}/items/{notifId} {
+      function aviso(d, campos) {
+        return d.keys().hasOnly(['pedidoId', 'pedidoNombre', 'remitenteId', 'tipo', 'leida', 'creadaEn'].concat(campos)) &&
+          d.remitenteId == request.auth.uid && d.leida == false && d.creadaEn == request.time && uid != request.auth.uid;
+      }
+      function invitacionPedido(d) {
+        let p = pedido(d.pedidoId);
+        return aviso(d, ['inviteCode', 'organizadorNombre', 'friendshipId']) && notifId == 'inv_' + d.pedidoId &&
+          p.organizadorId == request.auth.uid && editable(p) && d.pedidoNombre == p.nombre && d.inviteCode == p.inviteCode &&
+          texto(d.organizadorNombre, 1, 100) && somosAmigos(d.friendshipId, uid);
+      }
+      // Las cuentas cierran, con tolerancia de centavos. Lo único que no se puede comprobar es la suma de las cartas.
+      // Leer la ficha también comprueba que participe. Un `exists` aparte gastaría el límite de documentos por envío.
+      // El mismo envío lo anota en la ficha, y ahí se controla que no se repita aunque la persona haya borrado el aviso.
+      function cobroCoherente(d, p) {
+        let ficha = getAfter(participantePath(d.pedidoId, uid)).data;
+        let c = ficha.ultimoCobro;
+        let falta = d.total - d.abono;
+        return monto(d.subtotalCartas) && monto(d.costoEnvioPropio) && monto(d.total) && monto(d.restante) &&
+          d.abono == ficha.get('abono', 0) && c.en == request.time && c.subtotalCartas == d.subtotalCartas &&
+          c.costoEnvioPropio == d.costoEnvioPropio && c.total == d.total && c.abono == d.abono && c.restante == d.restante &&
+          d.costoEnvioPropio <= p.costoEnvio + 0.02 &&
+          math.abs(d.total - d.subtotalCartas - d.costoEnvioPropio) <= 0.02 &&
+          math.abs(d.restante - (falta > 0 ? falta : 0)) <= 0.02;
+      }
+      function avisoDeEstado(d) {
+        let p = pedidoDespues(d.pedidoId);
+        // El id es fijo por pedido y tipo: no se pueden acumular avisos repetidos.
+        return notifId == d.tipo + '_' + d.pedidoId &&
+          p.organizadorId == request.auth.uid && d.pedidoNombre == p.nombre &&
+          ((d.tipo == 'llegada' && exists(participantePath(d.pedidoId, uid)) && p.estado == 'entregado' && aviso(d, [])) ||
+           (d.tipo == 'cobro' && p.estado == 'cerrado' && aviso(d, ['subtotalCartas', 'costoEnvioPropio', 'total', 'abono', 'restante']) &&
+            cobroCoherente(d, p)));
+      }
+      allow read: if soy(uid);
+      // Quien lo mandó puede retirar un cobro cuando esa persona ya no está en el pedido: dejó de deber.
+      // Borrar uno que ya no existe no hace nada, y se permite porque el organizador no puede saber si existe.
+      allow delete: if soy(uid) || (conSesion() && (resource == null ||
+        (resource.data.tipo == 'cobro' && resource.data.remitenteId == request.auth.uid &&
+          !existsAfter(participantePath(resource.data.pedidoId, uid)))));
+      allow create: if conSesion() && (nuevo().tipo == 'invitacion_pedido' ? invitacionPedido(nuevo()) : avisoDeEstado(nuevo()));
+      // Un cobro nuevo reemplaza al anterior.
+      allow update: if (soy(uid) && cambiados().hasOnly(['leida']) && nuevo().leida == true) ||
+        (conSesion() && nuevo().tipo == 'cobro' && resource.data.tipo == 'cobro' && avisoDeEstado(nuevo()));
     }
   }
 }

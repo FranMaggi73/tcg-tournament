@@ -2,12 +2,14 @@
   import { onMount, onDestroy } from 'svelte';
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
   import { getUserProfile, updateUserProfile, resolveUserProfiles } from '$lib/services/user';
-  import { friendshipApi, tournamentApi } from '$lib/services/api';
+  import { friendshipApi } from '$lib/services/friends';
+  import { tournamentApi } from '$lib/services/tournament_api';
   import { pedidosApi } from '$lib/services/pedidos_api';
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
-  import { db } from '$lib/services/firebase';
-  import { collection, onSnapshot, updateDoc, doc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
+  import { auth, db } from '$lib/services/firebase';
+  import { fotoVisible } from '$lib/fotos';
+  import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
   import { goto } from '$app/navigation';
   import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
   import type { NotificacionPedido } from '$lib/types/pedidos';
@@ -37,6 +39,8 @@
 
   // Pedidos notifications state
   let pedidoNotifications = $state<NotificacionPedido[]>([]);
+  // La de la cuenta con la que se entra, no la que se haya guardado antes en el perfil.
+  let fotoDeGoogle = $derived(authStore.user ? fotoVisible(auth.currentUser?.providerData.find(p => p.providerId === 'google.com')?.photoURL) : null);
   let unsubPedidoNotifs: (() => void) | null = null;
 
   // Badges para tabs
@@ -128,20 +132,7 @@
 
   async function loadPendingRequests() {
     try {
-      const result = await friendshipApi.getPendingRequests();
-      const now = new Date();
-      const valid: Friendship[] = [];
-      for (const r of result ?? []) {
-        const exp = (r as any).expiresAt;
-        const expDate = exp?.toDate?.() ?? (exp ? new Date(exp) : null);
-        if (expDate && expDate < now) {
-          // Expirada — borrar silenciosamente
-          friendshipApi.cancelRequest(r.id).catch(() => {});
-        } else {
-          valid.push(r);
-        }
-      }
-      pendingRequests = valid;
+      pendingRequests = await friendshipApi.getPendingRequests();
       await resolveFriendUids();
     } catch {}
   }
@@ -149,26 +140,9 @@
   async function loadOutgoingRequests() {
     if (!authStore.user) return;
     try {
-      const q = query(
-        collection(db, 'friendships'),
-        where('user1Id', '==', authStore.user.uid),
-        where('status', '==', 'pending')
-      );
-      const snap = await getDocs(q);
-      const now = new Date();
-      const valid: Friendship[] = [];
-      for (const d of snap.docs) {
-        const f = { id: d.id, ...d.data() } as Friendship;
-        const exp = (f as any).expiresAt?.toDate?.() ?? null;
-        if (exp && exp < now) {
-          friendshipApi.cancelRequest(f.id).catch(() => {});
-        } else {
-          valid.push(f);
-        }
-      }
-      outgoingRequests = valid;
+      outgoingRequests = await friendshipApi.getOutgoingRequests();
       // Resolver perfiles de los destinatarios
-      const uids = valid.map(f => f.user2Id).filter(uid => !friendProfiles[uid]);
+      const uids = outgoingRequests.map(f => f.user2Id).filter(uid => !friendProfiles[uid]);
       if (uids.length > 0) {
         const resolved = await resolveUserProfiles(uids);
         friendProfiles = { ...friendProfiles, ...resolved };
@@ -201,7 +175,7 @@
   async function handleJoinTournament(notification: Notification) {
     try {
       const playerName = profile?.displayName || authStore.user?.displayName || 'Jugador';
-      await tournamentApi.joinByCode(notification.inviteCode, authStore.user?.email || '', playerName);
+      await tournamentApi.joinByCode(notification.inviteCode, playerName);
       await notificationService.markAsReadAndDelete(notification.id);
       await loadNotifications();
       await refreshInvitationCount();
@@ -308,7 +282,7 @@
           <div class="flex flex-col items-center pt-8 pb-6 px-6 border-b border-base-300">
             <div class="relative mb-4">
               <div class="w-24 h-24 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-base-200 overflow-hidden bg-base-300 flex items-center justify-center">
-                {#if profile.photoURL}
+                {#if fotoVisible(profile.photoURL)}
                   <img src={profile.photoURL} alt="Avatar" class="w-full h-full object-cover" />
                 {:else}
                   <span class="text-3xl font-bold text-primary">
@@ -357,9 +331,14 @@
                 id="avatar"
                 type="text"
                 bind:value={profile.photoURL}
-                placeholder="https://..."
+                placeholder="https://lh3.googleusercontent.com/..."
                 class="input input-sm input-bordered w-full"
               />
+              {#if fotoDeGoogle && fotoDeGoogle !== profile.photoURL}
+                <button class="btn btn-ghost btn-xs mt-1" onclick={() => { if (profile) profile.photoURL = fotoDeGoogle }}>
+                  Usar mi foto de Google
+                </button>
+              {/if}
             </div>
 
             <!-- Bio -->
@@ -393,6 +372,7 @@
                 Guardar Cambios
               {/if}
             </button>
+            <a href="/profile/{profile.uid}" class="btn btn-ghost btn-sm w-full">Ver mi historial de torneos</a>
           </div>
         </div>
       </aside>
@@ -621,7 +601,7 @@
                       <div class="p-4 bg-base-300 rounded-lg">
                         <div class="flex justify-between items-start mb-3">
                           <div>
-                            <p class="text-sm font-semibold">💰 Cobro pendiente</p>
+                            <p class="text-sm font-semibold">{noti.restante === 0 ? '✅ Nada que pagar' : '💰 Cobro pendiente'}</p>
                             <a href="/pedidos/{noti.pedidoId}" class="text-sm text-primary hover:underline">{noti.pedidoNombre}</a>
                           </div>
                           <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>

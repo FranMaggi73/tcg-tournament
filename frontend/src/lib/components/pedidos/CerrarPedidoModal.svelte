@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Participante } from '$lib/types/pedidos'
-  import { pedidosApi } from '$lib/services/pedidos_api'
+  import { AbonosSinCartas, pedidosApi } from '$lib/services/pedidos_api'
+  import { montoValido } from '$lib/pedidos/calculos'
 
   let { pedidoId, participantes, onClose } = $props<{
     pedidoId: string
@@ -11,12 +12,14 @@
   let costoEnvio = $state(0)
   let isLoading = $state(false)
   let errorMessage = $state('')
+  // Gente sin cartas que ya puso plata: hay que confirmar antes de cerrar.
+  let conAbono = $state<AbonosSinCartas['personas']>([])
   let noListos = $derived(participantes.filter((p: { listo: any; }) => !p.listo))
 
 
   async function handleCerrar() {
-    if (costoEnvio < 0) {
-      errorMessage = 'El costo de envío no puede ser negativo'
+    if (!montoValido(costoEnvio)) {
+      errorMessage = 'Poné un costo de envío válido: 0 o más'
       return
     }
 
@@ -24,10 +27,12 @@
     errorMessage = ''
 
     try {
-      await pedidosApi.cerrarPedido(pedidoId, costoEnvio)
+      const { avisosFallidos } = await pedidosApi.cerrarPedido(pedidoId, costoEnvio, conAbono.map(p => p.uid))
+      if (avisosFallidos > 0) alert(`El pedido se cerró, pero no se pudo avisar a ${avisosFallidos} participante(s). Avisales vos.`)
       onClose()
     } catch (e: any) {
-      errorMessage = e.message
+      if (e instanceof AbonosSinCartas) conAbono = e.personas
+      else errorMessage = e.message
     } finally {
       isLoading = false
     }
@@ -72,6 +77,20 @@
         </div>
     {/if}
 
+    {#if conAbono.length > 0}
+      <div class="alert alert-warning mb-4 py-2 text-sm">
+        <div>
+          <p>Hay abonos de gente que no tiene cartas:</p>
+          <ul class="list-disc pl-5">
+            {#each conAbono as p (p.uid)}
+              <li>{p.nombre}: ${p.abono.toFixed(2)}</li>
+            {/each}
+          </ul>
+          <p>Si cerrás igual, siguen en el pedido sin pagar envío y el abono queda anotado para que se lo devuelvas. Para que salgan del pedido, cancelá y poné su abono en 0.</p>
+        </div>
+      </div>
+    {/if}
+
     <div class="modal-action">
       <button class="btn btn-ghost" onclick={onClose} disabled={isLoading}>Cancelar</button>
       <button
@@ -82,7 +101,7 @@
         {#if isLoading}
           <span class="loading loading-spinner"></span>
         {/if}
-        Cerrar Pedido
+        {conAbono.length > 0 ? 'Cerrar igual' : 'Cerrar Pedido'}
       </button>
     </div>
   </div>

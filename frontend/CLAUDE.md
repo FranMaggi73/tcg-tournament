@@ -9,10 +9,12 @@
 - Vite 8 + Vitest 4
 
 ## Comandos clave
-- dev: `npm run dev`
+- dev contra los emuladores: `npm run dev:local` (antes, `npm run emuladores` en la raíz)
+- dev con los datos de `.env`: `npm run dev`
 - build: `npm run build`
 - typecheck: `npm run check`
-- test: `npm run test`
+- pruebas unitarias: `npm test` (`tests/unidad`)
+- pruebas con el emulador: `npm run test:emulador` **desde la raíz** (`tests/emulador`)
 
 ## Estructura
 ```
@@ -28,14 +30,22 @@ src/
 │   │       ├── MatchResultEditor.svelte     # Editor de resultados de matches
 │   │       ├── ParticipantManager.svelte    # Gestión de jugadores (drop/restore/remove/join)
 │   │       └── StandingsTable.svelte        # Tabla de standings con export CSV
+│   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
+│   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
+│   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
+│   ├── pedidos/calculos.ts   # Totales y validación de cartas, funciones puras
 │   ├── services/
-│   │   ├── api.ts            # REST API client (Go backend) — tournamentApi + friendshipApi + advanceTournamentApi
+│   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
+│   │   ├── tournament_api.ts # Escrituras de torneos (tournamentApi)
+│   │   ├── friends.ts        # Amistades (friendshipApi)
+│   │   ├── pedidos_api.ts    # Escrituras de pedidos (pedidosApi)
+│   │   ├── pedidos_firestore.ts # Suscripciones de pedidos
 │   │   ├── auth-utils.ts     # logout helper
 │   │   ├── export.ts         # CSV export (generateStandingsCSV, downloadCSV)
 │   │   ├── firebase.ts       # Firebase init (auth, db)
 │   │   ├── notifications.ts  # Firestore notifications (sendInvite, getNotifications, markAsRead...)
 │   │   ├── roles.ts          # judge/viewer role derivation (getTournamentRole)
-│   │   ├── tournament.ts     # Firestore tournament CRUD + subscriptions
+│   │   ├── tournament.ts     # Lecturas y suscripciones de torneos
 │   │   └── user.ts           # User profile resolution + cache (ensureUserProfile, resolveUserProfiles...)
 │   ├── stores/
 │   │   ├── auth.svelte.ts         # Auth state reactivo + initAuthObserver + waitForAuth
@@ -52,20 +62,13 @@ src/
         ├── manage/+page.svelte          # Lista de torneos del judge + torneos donde participa
         └── [id]/
             ├── +page.svelte            # Vista pública: pairings en vivo
-            ├── +page.ts                # Load function (sin guard — cualquiera puede ver)
             └── manage/
                 ├── +page.svelte        # Panel del judge: settings, participants, matches
                 └── +page.ts           # Load + guard: redirige si no es judge
 ```
 
-## Tipos clave (`src/lib/types/firebase.ts`)
-- **Tournament**: `id`, `name`, `createdBy`, `status`, `currentRound`, `totalRounds`, `format`, `inviteCode`
-- **Player**: `id`, `name`, `email`, `totalScore`, `wins`, `losses`, `draws`, `omw`, `gw`, `ogw`, `status`, `hadBye`
-- **Match**: `id`, `roundId`, `player1Id`, `player2Id`, `player1Score`, `player2Score`, `winnerId`, `status`
-- **Round**: `id`, `tournamentId`, `roundNumber`, `status`, `createdAt`
-- **UserProfile**: `uid`, `displayName`, `photoURL`, `bio`, `updatedAt`
-- **Friendship**: `id`, `user1Id`, `user2Id`, `status`, `createdAt`
-- **Notification**: `id`, `type`, `recipientId`, `senderId`, `tournamentId`, `inviteCode`, `tournamentName`, `message`, `read`, `createdAt`, `expiresAt`
+## Tipos clave
+Están en `src/lib/types/firebase.ts` y `src/lib/types/pedidos.ts`. El modelo de datos completo está en el `CLAUDE.md` de la raíz.
 
 ## Roles & Seguridad
 - `judge`: Crea torneos, gestiona participantes (remove/drop/restore), registra resultados, avanza rondas, rollback, finaliza, elimina torneos.
@@ -75,27 +78,12 @@ src/
 - **Auth guard global**: `+layout.svelte` redirige a `/` si el usuario no está autenticado y la ruta no es `/`.
 
 ## Flujo de Datos
-- **Lectura**: Firestore `onSnapshot` directo (torneo, players, matches, rounds)
-- **Mutaciones**: API Go (`api.ts`) — crear torneo, unirse, resultados, drops, avance de ronda, rollback, delete, complete
-- **Players**: Se leen de la subcolección `/tournaments/{id}/players` via `subscribeToPlayers()`
-- **Matches**: Se leen de `/tournaments/{id}/rounds/{roundDocId}/matches` via `subscribeToMatches()` — el `roundDocId` se obtiene con `findRound(tournamentId, roundNumber)` que devuelve el documento de Firestore
-- **Notificaciones**: Se leen directamente de Firestore en `/profile` y para el badge en `Sidebar`
-
-## Convención de nombres frontend ↔ backend
-| Frontend (TS) | Backend (Go) | Nota |
-|---------------|---------------|------|
-| `player1Id` | `Player1ID` | Match |
-| `player2Id` | `Player2ID` | Match, "BYE" para byes |
-| `winnerId` | `WinnerID` | Match, `""` para empate |
-| `roundId` | `RoundID` | Match — se envía en el body al llamar UpdateMatchResult |
-| `player1Score` | `Player1Score` | Match |
-| `player2Score` | `Player2Score` | Match |
-| `totalScore` | `TotalScore` | Player |
-| `omw` / `gw` / `ogw` | `OMW` / `GW` / `OGW` | Player |
-| `hadBye` | `HadBye` | Player |
-| `createdBy` | `CreatedBy` | Tournament |
-| `inviteCode` | `InviteCode` | Tournament |
-| `currentRound` | `CurrentRound` | Tournament |
+- **Lectura**: `onSnapshot` directo para lo que cambia en vivo.
+- **Escritura**: solo desde `tournament_api.ts`, `friends.ts`, `pedidos_api.ts`, `notifications.ts` y `user.ts`. Los componentes no escriben en Firestore.
+- Cada escritura va envuelta en `accion()`, que convierte los errores de Firebase en un mensaje en español. `AvisoError` es para mensajes pensados para mostrar.
+- Si dos personas pueden chocar, usar `transaccion()`. Si un cambio toca más de un documento, va todo en el mismo lote.
+- Lo que valida el código para avisar bien también lo tiene que validar `firestore.rules`.
+- Las reglas permiten abrir hasta 20 documentos distintos por lote: por eso los avisos de pedidos salen de a 12.
 
 ## Tiempo real
 - NO usar WebSockets.
@@ -104,35 +92,33 @@ src/
 - `subscribeToTournament` → documento del torneo
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
+- `followMatches(tournamentId, cb)` → sigue las partidas de una ronda por vez (`follow`) y corta la anterior; usarlo en las páginas en lugar de `subscribeToMatches`, y llamar a `stop` en `onDestroy`
 - `findRound(tournamentId, roundNumber)` → resuelve el `roundDocId` a partir del número de ronda
 
-## API Client (`api.ts`)
+## Servicios de escritura
 
 ### `tournamentApi`
 | Método | Descripción |
 |--------|-------------|
-| `createTournament(name, format)` | POST `/tournaments` |
-| `submitMatchResult(tId, matchId, roundId, s1, s2)` | PATCH `/tournaments/:id/matches/:matchId` — roundId va en el body |
-| `joinByCode(code, email, name)` | POST `/tournaments/join` |
-| `getStandings(tId)` | GET `/tournaments/:id/standings` |
-| `dropParticipant(tId, playerId)` | PATCH `.../players/:id/status` con `{status: "dropped"}` |
-| `restoreParticipant(tId, playerId)` | PATCH `.../players/:id/status` con `{status: "active"}` |
-| `removeParticipant(tId, playerId)` | DELETE `.../players/:id` — solo en `registration` |
-| `deleteTournament(tId)` | DELETE `/tournaments/:id` |
-| `completeTournament(tId)` | PATCH `/tournaments/:id/complete` |
-| `rollbackRound(tId)` | POST `/tournaments/:id/rollback` |
+| `createTournament(name, format)` | Crea el torneo y su código |
+| `updateTournament(id, {name, format})` | Solo en la inscripción |
+| `ensureInviteCode(t)` / `getInviteCodes()` | Código de un torneo / de todos los propios |
+| `joinByCode(code, name)` / `joinOwnTournament(id, name)` | Anotarse / anotarse el juez |
+| `addGuest(id, name)` | El juez suma a alguien sin cuenta |
+| `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
+| `removeParticipant(id, playerId)` | Solo en la inscripción |
+| `advanceRound(id, fromRound)` | Crea la ronda siguiente a la que se ve en pantalla |
+| `submitMatchResult(id, roundId, matchId, outcome, s1, s2)` | Carga o corrige un resultado |
+| `rollbackRound(id, fromRound)` | Borra la ronda actual |
+| `completeTournament(id)` / `deleteTournament(id)` | Finalizar / borrar con todo lo de adentro |
 
 ### `friendshipApi`
-| Método | Descripción |
-|--------|-------------|
-| `addFriend(friendId)` | POST `/friends` |
-| `getFriends()` | GET `/friends` — solo aceptados |
-| `getPendingRequests()` | GET `/friends/pending` |
-| `updateStatus(friendshipId, status)` | PATCH `/friends/:id` |
+`addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
 
-### `advanceTournamentApi(tournamentId)`
-- POST `/tournaments/:id/rounds/next`
-- Función standalone (no en `tournamentApi`)
+### `pedidosApi`
+`crearPedido`, `asegurarCodigo`, `obtenerPorInviteCode`, `listarPedidos`, `unirseAPedido`, `agregarCarta`, `editarCarta`, `eliminarCarta`, `cerrarPedido`, `descongelar`, `reabrirPedido`, `actualizarTracking`, `marcarEntregado`, `eliminarPedido`, `salirDePedido`, `actualizarAbono`, `actualizarListo`.
+
+`cerrarPedido(id, envio, abonosVistos)` tira `AbonosSinCartas` si alguien sin cartas tiene un abono y su uid no está en `abonosVistos`.
 
 ## Sidebar (`Sidebar.svelte`)
 - Colapsable (estado `collapsed` como `$bindable`)
@@ -141,16 +127,16 @@ src/
 - Resuelve el perfil del usuario actual desde `userCache`
 
 ## Sistema de Notificaciones
-- Las notificaciones se escriben **directamente en Firestore** desde el frontend (no pasan por el backend)
-- `notificationService.sendInvite(...)` verifica duplicados antes de crear
+- Las reglas solo dejan invitar a amigos, a nombre propio y a un torneo o pedido que uno organiza
+- `notificationService.sendInvite(...)` usa un id fijo por torneo y persona: no hay invitaciones repetidas
 - Expiración automática a los 7 días (`expiresAt`)
 - Al aceptar/rechazar, se marcan como leídas y se eliminan de Firestore con un delay de 500ms
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
-## BO3 — Empates
-- El frontend permite seleccionar `1-1` como resultado válido en BO3
-- `isValidScore()` en `MatchResultEditor` acepta: victorias (2-0, 2-1, 0-2, 1-2) y empate (1-1)
-- El backend deriva `winnerId = ""` cuando los scores son iguales (empate)
+## Resultados
+- El juez elige `player1`, `player2` o `double_loss` en `MatchResultEditor`, y después los duelos de cada uno. Solo se ofrecen marcadores válidos.
+- No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
+- `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 
 ## Notas de implementación importantes
 - La app es **CSR-only** (`ssr = false` en `+layout.ts`) — todo depende de Firebase Auth cliente
@@ -168,22 +154,22 @@ Este módulo es completamente independiente del módulo de torneos TCG. Reutiliz
 - Firebase SDK 12 (Firestore real-time + Auth)
 - Vite 8 + Vitest 4
 
-### Nuevas rutas
+### Rutas
 - `frontend/src/routes/pedidos/+page.svelte` → lista de pedidos del usuario
 - `frontend/src/routes/pedidos/nuevo/+page.svelte` → formulario de creación
 - `frontend/src/routes/pedidos/[id]/+page.svelte` → detalle del pedido
 - `frontend/src/routes/pedidos/[inviteCode]/join/+page.svelte` → página pública para unirse
 
-### Nuevos componentes
+### Componentes
 - `frontend/src/lib/components/pedidos/BuscadorCartas.svelte` → buscador con debounce contra YGOPRODECK
 - `frontend/src/lib/components/pedidos/CartaItem.svelte` → carta con cantidad, precio, subtotal y botón eliminar
 - `frontend/src/lib/components/pedidos/ResumenParticipante.svelte` → resumen de un participante (nombre + total de cartas)
-- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar
+- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar; confirma si hay abonos de gente sin cartas
 - `frontend/src/lib/components/pedidos/InvitarAmigosModal.svelte` → igual que InviteFriendsModal adaptado para pedidos
 
-### Nuevos servicios
+### Servicios
 - `frontend/src/lib/types/pedidos.ts` → interfaces TypeScript
-- `frontend/src/lib/services/pedidos_api.ts` → cliente REST hacia el backend Go
+- `frontend/src/lib/services/pedidos_api.ts` → escrituras de pedidos, con transacciones y lotes
 - `frontend/src/lib/services/pedidos_firestore.ts` → suscripciones onSnapshot a Firestore
 
 ### Vista del detalle `/pedidos/[id]` según estado y rol
@@ -202,21 +188,20 @@ Este módulo es completamente independiente del módulo de torneos TCG. Reutiliz
 - Si es organizador y estado != "entregado": botón "Marcar como Entregado"
 
 ### Notificaciones de pedido en el perfil
-- En `/profile/+page.svelte` agregar una sección nueva "Notificaciones de Pedidos" que lea `notificaciones_pedido/{uid}/items` con onSnapshot
+- En `/profile/+page.svelte` la sección "Notificaciones de Pedidos" lee `notificaciones_pedido/{uid}/items` con onSnapshot
 - Tipo "invitacion_pedido": mostrar botones "Unirse" y "Rechazar"
 - Tipo "cobro": mostrar desglose (cartas + envío + total)
 - Tipo "llegada": mostrar aviso de que el pedido llegó
 
 ### Sidebar
-- Agregar ítem de navegación "Pedidos" con ícono de caja/paquete apuntando a `/pedidos`
-- Integrar el conteo de notificaciones de pedido no leídas al badge existente del perfil (sumar a las de torneos y solicitudes de amistad)
+- Ítem de navegación "Pedidos" con ícono de caja/paquete apuntando a `/pedidos`
+- Las notificaciones de pedido no leídas suman al badge del perfil
 
 ### Patrones
 - Frontend lee Firestore con `onSnapshot` para datos en tiempo real
-- Mutaciones van todas por el backend Go
+- Las escrituras van todas por `pedidosApi`
 - Svelte Runes: `$state`, `$derived`, `$effect` — NO usar stores de Svelte 4
 - No usar `<form>` en componentes Svelte, usar `onclick` handlers
-- Mismo sistema de CORS ya configurado
 - DaisyUI 5 para componentes, misma paleta de colores del tema TCG oscuro existente
 - Desuscribirse siempre de onSnapshot en onDestroy
 - El perfil de usuario **no guarda** el `photoURL` de Google por defecto — el avatar se configura manualmente

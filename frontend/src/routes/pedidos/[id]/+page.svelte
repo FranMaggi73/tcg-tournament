@@ -4,7 +4,8 @@
   import { goto } from '$app/navigation'
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
-  import { suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { suscribirseAPedido, suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
+  import { abonoEscrito, resumir } from '$lib/pedidos/calculos'
   import { db } from '$lib/services/firebase'
   import { getDocs, collection } from 'firebase/firestore'
   import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
@@ -19,6 +20,7 @@
   let actionError = $state('')
   let isSaliendo = $state(false)
   let isReabriendo = $state(false)
+  let isBorrando = $state(false)
   let snackbar = $state<{ mensaje: string; tipo: 'success' | 'error' } | null>(null)
   let snackbarTimer: ReturnType<typeof setTimeout>
 
@@ -34,38 +36,17 @@
   // Track saving state per participant abono
   let abonoSaving = $state<Record<string, boolean>>({})
 
+  const cargandoCartas = new Set<string>()
+  let unsubscribePedido: (() => void) | null = null
   let unsubscribeParticipantes: (() => void) | null = null
   let unsubscribeMisCartas: (() => void) | null = null
 
   let esOrganizador = $derived(pedido?.organizadorId === authStore.user?.uid)
   let totalPropiCartas = $derived(misCartas.reduce((sum, c) => sum + c.subtotal, 0))
 
-  let resumenParticipantes: ResumenParticipante[] = $derived.by(() => {
-    const resumen: ResumenParticipante[] = []
-    if (!pedido || participantes.length === 0) return resumen
-
-    // Dividir envío solo entre quienes tienen cartas (igual que el backend)
-    const subtotalDe = (uid: string) =>
-      (cartasParticipantes[uid] || []).reduce((sum, c) => sum + c.subtotal, 0)
-
-    const cantConCartas = participantes.filter(p => subtotalDe(p.uid) > 0).length
-    const divisorEnvio = cantConCartas > 0 ? cantConCartas : 1
-
-    for (const p of participantes) {
-      const subtotalCartas = subtotalDe(p.uid)
-      const tieneCartas = subtotalCartas > 0
-      const costoEnvioPropio =
-        pedido.estado !== 'abierto' && tieneCartas
-          ? (pedido.costoEnvio ?? 0) / divisorEnvio
-          : 0
-      const total = subtotalCartas + costoEnvioPropio
-      const abono = p.abono ?? 0
-      const restante = Math.max(0, total - abono)
-      resumen.push({ uid: p.uid, nombre: p.nombre, subtotalCartas, costoEnvioPropio, total, abono, restante })
-    }
-
-    return resumen
-  })
+  let resumenParticipantes: ResumenParticipante[] = $derived(
+    pedido ? resumir(pedido, participantes, cartasParticipantes) : []
+  )
 
   function mostrarSnackbar(mensaje: string, tipo: 'success' | 'error') {
     clearTimeout(snackbarTimer)
@@ -73,15 +54,42 @@
     snackbarTimer = setTimeout(() => { snackbar = null }, 3000)
   }
 
-  async function loadPedido() {
-    try {
-      isLoading = true
-      const result = await pedidosApi.obtenerPedido(id) as { pedido: Pedido; participantes: Participante[] }
-      pedido = result.pedido
-    } catch (e: any) {
-      errorMessage = e.message
-    } finally {
+  /** Lee las cartas de los demás. Las propias llegan solas por la suscripción. */
+  async function cargarCartasAjenas(lista: Participante[]) {
+    const uid = authStore.user?.uid
+    await Promise.all(lista.filter(p => p.uid !== uid).map(async (p) => {
+      if (cargandoCartas.has(p.uid)) return
+      cargandoCartas.add(p.uid)
+      try {
+        const snap = await getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
+        cartasParticipantes[p.uid] = snap.docs.map(d => ({ ...d.data(), id: d.id } as Carta))
+      } catch {
+        actionError = `No se pudieron leer las cartas de ${p.nombre}. Los totales pueden estar incompletos: recargá la página.`
+      } finally {
+        cargandoCartas.delete(p.uid)
+      }
+    }))
+  }
+
+  function recibirPedido(nuevo: Pedido | null) {
+    if (!nuevo) {
+      pedido = null
+      errorMessage = 'Este pedido ya no existe.'
       isLoading = false
+      return
+    }
+    const estadoAnterior = pedido?.estado
+    const primeraVez = pedido === null
+    pedido = nuevo
+    isLoading = false
+
+    // Al cerrarse, los montos tienen que salir de las cartas definitivas.
+    if (estadoAnterior && estadoAnterior !== nuevo.estado) cargarCartasAjenas(participantes)
+
+    if (primeraVez && !nuevo.borrando && nuevo.organizadorId === authStore.user?.uid) {
+      // Quedó trabado si la página se cerró en medio de un cierre.
+      if (nuevo.congelado) pedidosApi.descongelar(id).catch(() => {})
+      if (nuevo.estado === 'abierto') pedidosApi.asegurarCodigo(nuevo).catch(() => {})
     }
   }
 
@@ -92,33 +100,27 @@
       return
     }
 
-    await loadPedido()
+    unsubscribePedido = suscribirseAPedido(id, recibirPedido, () => {
+      pedido = null
+      errorMessage = 'No participás en este pedido, o ya no existe.'
+      isLoading = false
+    })
 
-    if (pedido) {
-      unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
-        participantes = nuevosParticipantes
+    unsubscribeParticipantes = suscribirseAParticipantes(id, (nuevosParticipantes) => {
+      participantes = nuevosParticipantes
+      cargarCartasAjenas(nuevosParticipantes.filter(p => cartasParticipantes[p.uid] === undefined))
+    })
 
-        for (const p of nuevosParticipantes) {
-          if (p.uid === authStore.user?.uid) continue
-          if (cartasParticipantes[p.uid] !== undefined) continue
-          getDocs(collection(db, `pedidos/${id}/participantes/${p.uid}/cartas`))
-            .then(snap => {
-              cartasParticipantes[p.uid] = snap.docs.map(d => ({ id: d.id, ...d.data() } as Carta))
-            })
-            .catch(() => { cartasParticipantes[p.uid] = [] })
-        }
-      })
-
-      unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
-        misCartas = cartas
-        if (authStore.user?.uid) {
-          cartasParticipantes[authStore.user.uid] = cartas
-        }
-      })
-    }
+    unsubscribeMisCartas = suscribirseACartasDeParticipante(id, authStore.user.uid, (cartas) => {
+      misCartas = cartas
+      if (authStore.user?.uid) {
+        cartasParticipantes[authStore.user.uid] = cartas
+      }
+    })
   })
 
   onDestroy(() => {
+    unsubscribePedido?.()
     unsubscribeParticipantes?.()
     unsubscribeMisCartas?.()
   })
@@ -182,7 +184,6 @@
       await pedidosApi.actualizarTracking(id, tracking, courier)
       tracking = ''
       courier = ''
-      loadPedido()
     } catch (e: any) {
       actionError = e.message
     }
@@ -201,8 +202,8 @@
   async function handleMarcarEntregado() {
     actionError = ''
     try {
-      await pedidosApi.marcarEntregado(id)
-      loadPedido()
+      const { avisosFallidos } = await pedidosApi.marcarEntregado(id)
+      if (avisosFallidos > 0) actionError = `Quedó entregado, pero no se pudo avisar a ${avisosFallidos} participante(s). Avisales vos.`
     } catch (e: any) {
       actionError = e.message
     }
@@ -214,11 +215,23 @@
     actionError = ''
     try {
       await pedidosApi.reabrirPedido(id)
-      loadPedido()
     } catch (e: any) {
       actionError = e.message
     } finally {
       isReabriendo = false
+    }
+  }
+
+  async function handleTerminarDeBorrar() {
+    isBorrando = true
+    actionError = ''
+    try {
+      await pedidosApi.eliminarPedido(id)
+      goto('/pedidos')
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      isBorrando = false
     }
   }
 
@@ -245,19 +258,25 @@
 
   // ── Abonos ────────────────────────────────────────────────────────────────────
 
-  function initAbonoEdit(uid: string, currentAbono: number) {
-    if (abonoEdits[uid] === undefined) {
-      abonoEdits[uid] = currentAbono.toString()
-    }
-  }
-
   async function handleGuardarAbono(uid: string) {
-    const valor = parseFloat(abonoEdits[uid] ?? '0')
-    if (isNaN(valor) || valor < 0) return
+    const escrito = abonoEdits[uid]
+    const actual = participantes.find(p => p.uid === uid)?.abono ?? 0
+    const valor = abonoEscrito(escrito, actual)
+    if (valor === null) {
+      mostrarSnackbar('Poné un abono válido: 0 o más', 'error')
+      return
+    }
+    if (valor === actual) {
+      delete abonoEdits[uid]
+      mostrarSnackbar('El abono ya estaba guardado', 'success')
+      return
+    }
     abonoSaving[uid] = true
     try {
       await pedidosApi.actualizarAbono(id, uid, valor)
-      mostrarSnackbar('actualizado', 'success')
+      // Si mientras tanto se escribió otro número, se conserva.
+      if (abonoEdits[uid] === escrito) delete abonoEdits[uid]
+      mostrarSnackbar('Abono actualizado', 'success')
     } catch (e: any) {
       mostrarSnackbar(e.message ?? 'Error al actualizar el abono', 'error')
     } finally {
@@ -280,6 +299,27 @@
   {:else if errorMessage}
     <div class="alert alert-error">
       <span>{errorMessage}</span>
+    </div>
+  {:else if pedido?.borrando}
+    <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
+    <h1 class="text-2xl sm:text-3xl font-bold text-primary mb-6">{pedido.nombre}</h1>
+    {#if actionError}
+      <div class="alert alert-error mb-4 py-2 text-sm">
+        <span>{actionError}</span>
+      </div>
+    {/if}
+    <div class="alert alert-warning">
+      {#if esOrganizador}
+        <span>Este pedido se está borrando y ya no se puede usar. Si el borrado se cortó, terminalo desde acá.</span>
+        <button class="btn btn-error btn-sm" onclick={handleTerminarDeBorrar} disabled={isBorrando}>
+          {#if isBorrando}
+            <span class="loading loading-spinner loading-xs"></span>
+          {/if}
+          Terminar de borrar
+        </button>
+      {:else}
+        <span>El organizador está borrando este pedido. Ya no se puede usar.</span>
+      {/if}
     </div>
   {:else if pedido}
     <header class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-6">
@@ -452,8 +492,8 @@
                   </div>
                 </button>
 
-                <!-- Abono (solo organizador, solo cuando hay cartas) -->
-                {#if esOrganizador && !esMio && cartasDeP.length > 0}
+                <!-- Abono (solo organizador, cuando hay cartas o un abono que quizá haya que devolver) -->
+                {#if esOrganizador && !esMio && (cartasDeP.length > 0 || p.abono > 0)}
                   <div class="px-3 sm:px-4 pb-2 pt-0 flex items-center gap-2 border-t border-base-100">
                     <span class="text-xs text-base-content/50 shrink-0">Abonó:</span>
                     <input
@@ -461,9 +501,8 @@
                       min="0"
                       step="0.01"
                       class="input input-xs input-bordered w-24"
-                      value={p.abono ?? 0}
-                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value; initAbonoEdit(p.uid, p.abono ?? 0) }}
-                      onfocus={() => initAbonoEdit(p.uid, p.abono ?? 0)}
+                      value={abonoEdits[p.uid] ?? p.abono ?? 0}
+                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value }}
                     />
                     <span class="text-xs text-base-content/50">/ ${subtotalP.toFixed(2)}</span>
                     <button
@@ -522,7 +561,7 @@
       <section class="mb-6 sm:mb-8">
         <h2 class="text-xl font-bold text-primary mb-4">Resumen del Pedido</h2>
 
-        {#if esOrganizador && !pedido.tracking}
+        {#if esOrganizador && !pedido.tracking && pedido.estado !== 'entregado'}
           <div class="card bg-base-300 mb-6 border border-base-300">
             <div class="card-body py-4 px-3 sm:px-6">
               <h3 class="font-bold mb-3">Cargar Tracking</h3>
@@ -577,13 +616,15 @@
             </thead>
             <tbody>
               {#each resumenParticipantes as resumen (resumen.uid)}
-                <tr class="{resumen.restante === 0 ? 'opacity-60' : ''}">
+                <tr class="{resumen.restante === 0 && (resumen.total > 0 || resumen.abono === 0) ? 'opacity-60' : ''}">
                   <td class="max-w-[100px] sm:max-w-none">
                     <span class="block truncate">{resumen.nombre}</span>
                     {#if resumen.uid === authStore.user?.uid}
                       <span class="badge badge-primary badge-xs">Yo</span>
                     {/if}
-                    {#if resumen.restante === 0}
+                    {#if resumen.total === 0 && resumen.abono > 0}
+                      <span class="badge badge-warning badge-xs ml-1">Sin cartas: devolver</span>
+                    {:else if resumen.restante === 0}
                       <span class="badge badge-success badge-xs ml-1">✓ Pagado</span>
                     {/if}
                   </td>
@@ -603,7 +644,7 @@
                           min="0"
                           step="0.01"
                           class="input input-xs input-bordered w-20 text-right"
-                          value={resumen.abono}
+                          value={abonoEdits[resumen.uid] ?? resumen.abono}
                           oninput={(e) => { abonoEdits[resumen.uid] = (e.target as HTMLInputElement).value }}
                         />
                         <button
@@ -683,7 +724,7 @@
 
     {#if isCerrarModalOpen}
       {#await import('$lib/components/pedidos/CerrarPedidoModal.svelte') then mod}
-        <mod.default pedidoId={id} {participantes} onClose={() => { isCerrarModalOpen = false; loadPedido() }} />
+        <mod.default pedidoId={id} {participantes} onClose={() => { isCerrarModalOpen = false }} />
       {/await}
     {/if}
 

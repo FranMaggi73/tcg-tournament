@@ -1,6 +1,21 @@
 import { db } from './firebase'
 import { collection, doc, onSnapshot, query, orderBy, type Unsubscribe } from 'firebase/firestore'
-import type { NotificacionPedido, Participante, Carta } from '../types/pedidos'
+import type { NotificacionPedido, Participante, Carta, Pedido } from '../types/pedidos'
+
+export function suscribirseAPedido(
+  pedidoId: string,
+  callback: (pedido: Pedido | null) => void,
+  onError: () => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'pedidos', pedidoId),
+    (snap) => {
+      const data = snap.data()
+      callback(data ? ({ ...data, id: snap.id, creadoEn: data.creadoEn?.toDate?.() ?? new Date() } as Pedido) : null)
+    },
+    onError
+  )
+}
 
 export function suscribirseANotificacionesPedido(
   uid: string,
@@ -44,8 +59,6 @@ export function suscribirseAParticipantes(
       return {
         uid: docSnap.id,
         nombre: data.nombre,
-        email: data.email,
-        fcmToken: data.fcmToken,
         abono: data.abono ?? 0,
         listo: data.listo ?? false
       }

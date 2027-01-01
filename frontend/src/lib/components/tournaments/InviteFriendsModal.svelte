@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { friendshipApi } from '$lib/services/api';
+	import { friendshipApi } from '$lib/services/friends';
 	import { notificationService } from '$lib/services/notifications';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { resolveUserProfiles } from '$lib/services/user';
-	import type { Friendship } from '$lib/types/firebase';
+	import type { Friendship, Tournament } from '$lib/types/firebase';
 
-	let { tournament, onClose } = $props<{
-		tournament: any,
+	let { tournament, inviteCode, onClose } = $props<{
+		tournament: Tournament,
+		inviteCode: string,
 		onClose: () => void
 	}>();
 
@@ -48,21 +49,22 @@
 		try {
 			const senderId = authStore.user?.uid;
 			if (!senderId) throw new Error('Usuario no autenticado');
-			await Promise.all(
-				selectedFriendIds.map(friendId =>
-					notificationService.sendInvite(
-						friendId,
-						senderId,
-						tournament.id,
-						tournament.inviteCode,
-						tournament.name
-					)
-				)
+			const chosen = friends.filter(f => selectedFriendIds.includes(getFriendUid(f)));
+			const results = await Promise.allSettled(
+				chosen.map(f => notificationService.sendInvite(getFriendUid(f), f.id, tournament, inviteCode))
 			);
-			successCount = selectedFriendIds.length;
+			const failed = chosen.filter((_, i) => results[i].status === 'rejected');
+			if (failed.length > 0) {
+				// Quedan marcados solo los que fallaron.
+				selectedFriendIds = failed.map(getFriendUid);
+				const reason = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
+				const names = failed.map(f => friendProfiles[getFriendUid(f)]?.displayName || 'Usuario').join(', ');
+				throw new Error(`${names}: ${reason?.message}`);
+			}
+			successCount = chosen.length;
 			setTimeout(onClose, 1200);
 		} catch (e: any) {
-			errorMessage = 'Error al enviar: ' + e.message;
+			errorMessage = 'No se pudo invitar a ' + e.message;
 		} finally {
 			isSending = false;
 		}

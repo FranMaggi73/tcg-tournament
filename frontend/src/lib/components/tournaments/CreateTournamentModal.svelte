@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { tournamentApi } from '$lib/services/api';
+	import { tournamentApi } from '$lib/services/tournament_api';
 
 	let { onClose } = $props<{ onClose: () => void }>();
 	let name = $state('');
@@ -12,7 +12,7 @@
 		isLoading = true;
 		errorMessage = '';
 		try {
-			if (!name) throw new Error('El nombre del torneo es obligatorio');
+			if (!name.trim()) throw new Error('El nombre del torneo es obligatorio');
 			const result = await tournamentApi.createTournament(name, format);
 			// Navigate to the manage page for the new tournament
 			goto(`/tournaments/${result.id}/manage`);

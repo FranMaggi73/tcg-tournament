@@ -1,14 +1,20 @@
+import type { Player } from '$lib/types/firebase';
+
+/** Comillas para nombres con comas, y un apóstrofo para que una planilla no los tome como fórmula. */
+function csvText(text: string): string {
+	const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+	return `"${safe.replaceAll('"', '""')}"`;
+}
+
 /**
  * Generates a CSV string from the tournament standings.
  */
-export function generateStandingsCSV(tournament: any, standings: any[]): string {
-	const header = 'Rank,Player Name,Points,Wins,Losses,OMW%,GW%,OGW%\n';
+export function generateStandingsCSV(standings: (Omit<Player, 'id' | 'status' | 'hadBye'> & { rank: number })[]): string {
+	const header = 'Puesto,Jugador,Puntos,Ganadas,Perdidas,% de victorias de los rivales,% de victorias de los rivales de los rivales,Suma de cuadrados de rondas perdidas\n';
 	const rows = standings.map(s => {
-		const name = s.name || 'Unknown';
-		const omwPct = ((s.omw || 0) * 100).toFixed(1);
-		const gwPct = ((s.gw || 0) * 100).toFixed(1);
-		const ogwPct = ((s.ogw || 0) * 100).toFixed(1);
-		return `${s.rank},${name},${s.totalScore},${s.wins || 0},${s.losses || 0},${omwPct}%,${gwPct}%,${ogwPct}%`;
+		const name = csvText(s.name || 'Unknown');
+		const pct = (v?: number) => `${(v ?? 0).toFixed(1)}%`;
+		return `${s.rank},${name},${s.totalScore},${s.wins || 0},${s.losses || 0},${pct(s.opponentWinPct)},${pct(s.opponentOpponentWinPct)},${s.lostRoundsSquared ?? 0}`;
 	}).join('\n');
 
 	return `${header}${rows}`;

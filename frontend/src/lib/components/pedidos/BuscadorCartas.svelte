@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cartaValida } from '$lib/pedidos/calculos'
   import { YGO_RAREZAS } from '$lib/types/pedidos'
 
   let { onSeleccionar } = $props<{
@@ -210,7 +211,7 @@
           <button
             class="btn btn-primary btn-sm"
             onclick={agregarCarta}
-            disabled={precioUnitario <= 0 || cantidad < 1}
+            disabled={precioUnitario <= 0 || !cartaValida({ cantidad, precioUnitario })}
           >
             Agregar
           </button>

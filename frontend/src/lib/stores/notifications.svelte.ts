@@ -1,5 +1,5 @@
 import { authStore } from './auth.svelte';
-import { friendshipApi } from '$lib/services/api';
+import { friendshipApi } from '$lib/services/friends';
 import { notificationService } from '$lib/services/notifications';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '$lib/services/firebase';

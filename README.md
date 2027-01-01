@@ -1,0 +1,94 @@
+# TCG Tournament
+
+App para organizar torneos suizos y pedidos grupales de Yu-Gi-Oh. Es una página estática (SvelteKit) que usa Firebase para entrar con Google y guardar los datos. **No tiene servidor** y funciona en el plan gratuito de Firebase (Spark).
+
+## Probar en la PC
+
+Hace falta Node 22.18 o más nuevo y Java 25 o más nuevo (lo pide el emulador de Firestore).
+
+```sh
+npm install
+npm --prefix frontend install
+npm run emuladores                    # en una terminal: base de datos y cuentas de mentira
+npm --prefix frontend run dev:local   # en otra: la app conectada a los emuladores
+```
+
+Nada de esto toca los datos reales: los emuladores usan el proyecto inventado `demo-tcg`.
+
+`npm --prefix frontend run dev` usa los datos de `frontend/.env`. Si ahí está el proyecto real, **los cambios son reales**.
+
+## Pruebas
+
+```sh
+npm --prefix frontend run check   # tipos
+npm --prefix frontend test        # tabla suiza, emparejamientos y cuentas de pedidos
+npm run test:emulador             # permisos, recorridos completos y migración, con el emulador
+```
+
+## Publicar
+
+```sh
+npx firebase login
+./deploy.sh
+```
+
+Publica índices, reglas y hosting. La primera vez seguí la sección que viene.
+
+## Pasar producción al plan gratuito
+
+Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerlo **sin torneos en curso** y avisando que la app no se va a poder usar durante un rato. Los comandos van desde la raíz del repo; los que empiezan con `gcloud` también se pueden hacer desde la consola de Google Cloud.
+
+1. **Preparar.** `npm ci`, `npm --prefix frontend ci`, `npx firebase login`, y tener `frontend/.env.production` completo. Comprobá que las pruebas pasen.
+2. **Copia de seguridad (recomendada).** Las exportaciones de Firestore solo se pueden hacer mientras el proyecto siga en Blaze:
+   `gcloud firestore export gs://NOMBRE_DEL_BUCKET --project tcg-tournament-51eba`. El bucket puede costar centavos mientras exista.
+3. **Publicar los índices** y esperar a que figuren como habilitados en la consola (Firestore → Índices). Si pregunta si borrar índices que no están en el archivo, respondé que no:
+   `npx firebase deploy --project tcg-tournament-51eba --only firestore:indexes`
+4. **Frenar el servidor viejo** sin borrarlo todavía, así nadie escribe con la forma anterior:
+   `gcloud run services update tcg-backend --region southamerica-east1 --ingress internal --project tcg-tournament-51eba`
+5. **Simular la migración.** En la consola de Firebase → Configuración del proyecto → Cuentas de servicio, generá una clave, guardala **fuera del repo** y corré:
+   ```sh
+   export GOOGLE_APPLICATION_CREDENTIALS="/ruta/a/la/clave.json"
+   npm run migrar -- --proyecto tcg-tournament-51eba
+   ```
+   No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. Si avisa que un pedido «no tiene un código válido», ese link deja de funcionar: conviene revisarlo antes de seguir. Si avisa que un torneo «tiene rondas repetidas» y está **en curso**, es posible que no deje avanzar (pide resultados que no se ven): no es un problema para migrar, pero después de publicar conviene finalizarlo en lugar de seguirlo.
+6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Si un dato está mal, el error dice en qué documento y campo, sin mostrar emails: se corrige en la consola y se vuelve a correr. Se puede repetir sin problema.
+   Lo que quedó de torneos y pedidos ya eliminados se conserva sin emails; con `--aplicar --borrar-huerfanos` se borra.
+7. **Publicar las reglas, nunca antes de migrar** (sin la migración, alguien podría ocupar el código de un pedido viejo), y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados:
+   `npx firebase deploy --project tcg-tournament-51eba --only firestore:rules`
+8. **Publicar la app:** `npm --prefix frontend run build` y después
+   `npx firebase deploy --project tcg-tournament-51eba --only hosting`
+9. **Comprobar** en la consola de Firebase → Authentication que Google sea el único ingreso habilitado, y **probar** con dos cuentas: crear un torneo, anotarse con el código, jugar una ronda y borrarlo; crear un pedido, sumarse con el link, cerrarlo.
+10. **Borrar lo pago,** cuando todo ande bien. Mirá antes qué hay en cada lugar:
+    - Cloud Run: `gcloud run services delete tcg-backend --region southamerica-east1 --project tcg-tournament-51eba`
+    - Las imágenes `gcr.io/tcg-tournament-51eba/tcg-backend`, en Artifact Registry o Container Registry.
+    - El bucket `artifacts.tcg-tournament-51eba.appspot.com`, si existe y solo tiene esas imágenes.
+    - El bucket de la copia de seguridad, después de bajarla si la querés conservar.
+11. **Volver a Spark.** Consola de Firebase → Uso y facturación → Detalles y configuración → Modificar plan → Spark. En Google Cloud → Facturación, comprobá que el proyecto ya no tenga una cuenta asociada.
+12. **Borrar la clave** de la migración y las que usaba el servidor viejo (Google Cloud → IAM → Cuentas de servicio → Claves).
+
+**Si algo sale mal antes del paso 10:** en Firebase Hosting y en las reglas de Firestore se puede volver a la versión anterior desde el historial de la consola, y el servidor viejo se reactiva con el comando del paso 4 y `--ingress all`. Ojo: después de migrar, la app vieja no encuentra los códigos de invitación ni los emails; para volver del todo hace falta restaurar la copia del paso 2.
+
+### Qué hace la migración
+
+- Saca los emails de los perfiles, jugadores y participantes, también de los restos de torneos y pedidos ya eliminados. En los torneos que existen, los pasa a un lugar que solo ven el juez y esa persona.
+- Guarda el UID en cada jugador para que «Mis torneos» funcione sin el email. En los torneos en inscripción, también une a quien se anotó dos veces.
+- Pasa los códigos de torneos a una colección privada y crea la ficha pública de cada link de pedido.
+- Rehace la tabla de cada torneo desde las partidas. **Algunos puntajes viejos pueden cambiar**, porque se sumaban dos veces o quedaban en cero, y porque los **empates viejos pasan a ser doble derrota**: cada uno pierde el punto que tenía.
+- Completa los perfiles sin nombre y vacía las fotos que no son un link `https`. Las fotos de otros sitios quedan guardadas pero no se muestran: se ve la inicial, y cada uno puede poner la de su cuenta de Google desde su perfil.
+- Anota cuántas cartas cargó cada participante. Con eso las reglas impiden que el organizador saque a alguien con cartas. A quien no tenga esa cuenta no se lo puede sacar al cerrar: queda en el pedido y no paga nada.
+
+La app tolera datos sin migrar, pero hasta migrar los emails viejos siguen visibles para cualquiera que entre a la app.
+
+## Cuánto gasta
+
+El plan gratuito de Firestore da 50.000 lecturas y 20.000 escrituras por día. Estimación para un torneo de 32 jugadores y 5 rondas, con las 32 personas y el juez mirando en vivo:
+
+| | Lecturas | Escrituras |
+|---|---|---|
+| Inscripción y primera carga de cada uno | ~3.500 | ~100 |
+| 5 rondas: partidas, resultados y tabla | ~11.000 | ~400 |
+| Total | **~15.000** | **~500** |
+
+En los pedidos, agregar o borrar una carta son 2 escrituras, más una lectura por cada persona que tenga el pedido abierto: lleva la cuenta de cartas. Un pedido de 10 personas con 10 cartas cada una son unas 200 escrituras.
+
+Cada vez que alguien recarga la página de un torneo suma unas 80 lecturas. Entran unos 2 o 3 torneos así por día. Si se pasa el límite no se cobra nada: la app deja de responder hasta que el cupo se renueva, a la medianoche del Pacífico.

@@ -3,7 +3,6 @@ import {
 	collection,
 	collectionGroup,
 	doc,
-	updateDoc,
 	getDoc,
 	getDocs,
 	onSnapshot,
@@ -29,12 +28,12 @@ export async function getTournamentsByJudge(userId: string): Promise<Tournament[
 
 /**
  * Fetches all tournaments where the user is a registered player.
- * Uses a collection group query on 'players' matching by email,
+ * Uses a collection group query on 'players' matching by UID,
  * then fetches the parent tournament for each.
  */
-export async function getTournamentsByPlayer(email: string, userId: string): Promise<Tournament[]> {
+export async function getTournamentsByPlayer(userId: string): Promise<Tournament[]> {
 	const playersGroup = collectionGroup(db, 'players');
-	const q = query(playersGroup, where('email', '==', email));
+	const q = query(playersGroup, where('uid', '==', userId));
 	const playerSnapshot = await getDocs(q);
 
 	const tournamentIds: string[] = [];
@@ -62,14 +61,6 @@ export async function getTournamentsByPlayer(email: string, userId: string): Pro
 }
 
 /**
- * Updates tournament data
- */
-export async function updateTournament(id: string, data: Partial<Tournament>): Promise<void> {
-	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
-	await updateDoc(docRef, data);
-}
-
-/**
  * Fetches a tournament document once
  */
 export async function getTournament(id: string): Promise<Tournament | null> {
@@ -86,26 +77,16 @@ export async function getTournament(id: string): Promise<Tournament | null> {
  * Subscribes to real-time updates of a tournament.
  * Returns an unsubscribe function to be called in onDestroy.
  */
-export function subscribeToTournament(id: string, callback: (tournament: Tournament) => void) {
+export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void) {
 	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
 
 	return onSnapshot(docRef, (snapshot) => {
 		if (snapshot.exists()) {
 			callback({ id, ...snapshot.data() } as Tournament);
+		} else {
+			callback(null);
 		}
 	});
-}
-
-/**
- * Fetches the rounds for a given tournament from Firestore.
- */
-export async function getRounds(tournamentId: string): Promise<Round[]> {
-	const roundsCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'rounds');
-	const snapshot = await getDocs(roundsCol);
-	return snapshot.docs.map(doc => ({
-		id: doc.id,
-		...doc.data()
-	} as Round));
 }
 
 /**
@@ -118,6 +99,28 @@ export async function findRound(tournamentId: string, roundNumber: number): Prom
 	if (snapshot.empty) return null;
 	const d = snapshot.docs[0];
 	return { id: d.id, ...d.data() } as Round;
+}
+
+/** Id de la ronda en curso. Los torneos viejos no lo guardaban: ahí se busca por número. */
+export async function currentRoundId(t: Tournament): Promise<string> {
+	return t.currentRoundId || (await findRound(t.id, t.currentRound))?.id || '';
+}
+
+/**
+ * Emails de los inscriptos, por id de jugador. Las reglas solo se los muestran al juez.
+ */
+export function subscribeToEmails(tournamentId: string, callback: (emails: Record<string, string>) => void) {
+	return onSnapshot(
+		collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'registrations'),
+		(snapshot) => callback(Object.fromEntries(snapshot.docs.map((d) => [d.id, d.data().email as string]))),
+		() => callback({})
+	);
+}
+
+/** Jugadores de un torneo, una sola vez. */
+export async function getPlayers(tournamentId: string): Promise<Player[]> {
+	const snapshot = await getDocs(collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'players'));
+	return snapshot.docs.map((d) => ({ ...d.data(), id: d.id }) as Player);
 }
 
 /**
@@ -134,6 +137,29 @@ export function subscribeToMatches(tournamentId: string, roundDocId: string, cal
 		} as Match));
 		callback(matches);
 	});
+}
+
+/**
+ * Sigue las partidas de una ronda por vez. Al cambiar de ronda o soltar, corta lo anterior, incluso si todavía
+ * se estaba buscando el id de la ronda: así no queda una suscripción abierta después de salir de la página.
+ */
+export function followMatches(tournamentId: string, callback: (matches: Match[]) => void) {
+	let turn = 0;
+	let unsubscribe: (() => void) | undefined;
+	function stop() {
+		turn++;
+		unsubscribe?.();
+		unsubscribe = undefined;
+	}
+	return {
+		stop,
+		async follow(findRoundId: () => Promise<string>) {
+			stop();
+			const mine = turn;
+			const roundId = await findRoundId();
+			if (roundId && mine === turn) unsubscribe = subscribeToMatches(tournamentId, roundId, callback);
+		}
+	};
 }
 
 /**

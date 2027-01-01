@@ -24,7 +24,7 @@
     errorMessage = ''
 
     try {
-      const result = await pedidosApi.crearPedido(nombre.trim(), vendedor.trim()) as { id: string }
+      const result = await pedidosApi.crearPedido(nombre.trim(), vendedor.trim())
       goto(`/pedidos/${result.id}`)
     } catch (e: any) {
       errorMessage = e.message

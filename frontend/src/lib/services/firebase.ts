@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { connectAuthEmulator, getAuth } from 'firebase/auth';
 import {
+	connectFirestoreEmulator,
 	initializeFirestore,
 	persistentLocalCache,
 	persistentMultipleTabManager
@@ -36,5 +37,11 @@ const db = initializeFirestore(app, {
 		tabManager: persistentMultipleTabManager()
 	})
 });
+
+// Prueba local: `npm run dev:local`. Solo habla con los emuladores de esta computadora.
+if (import.meta.env.MODE === 'emulador') {
+	connectAuthEmulator(auth, 'http://127.0.0.1:9399', { disableWarnings: true });
+	connectFirestoreEmulator(db, '127.0.0.1', 8399);
+}
 
 export { auth, db };
