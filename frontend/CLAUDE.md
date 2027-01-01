@@ -3,7 +3,7 @@
 ## Stack
 - SvelteKit 2 + TypeScript
 - Svelte 5 Runes (`$state`, `$derived`, `$derived.by`, `$effect`, `$props`, `$bindable`)
-- Tailwind CSS 4 + DaisyUI 5 (tema oscuro custom TCG)
+- Tailwind CSS 4 + DaisyUI 5 (temas propios `mesa-dia` y `mesa-noche`, en `app.css`)
 - Heroicons
 - Firebase SDK 12 (Firestore real-time + Auth)
 - Vite 8 + Vitest 4
@@ -19,24 +19,32 @@
 ## Estructura
 ```
 src/
+├── app.css                   # Los dos temas, la letra y las utilidades `titulo`, `papeleta` y `pagina`
 ├── lib/
+│   ├── avisos.svelte.ts      # avisar, avisarError, confirmar, copiar (en lugar de alert y confirm)
+│   ├── textos.ts             # Cómo se dicen estados, puestos y porcentajes; links de invitación
 │   ├── components/
-│   │   ├── Sidebar.svelte                  # Navegación global colapsable + badge de invitaciones
-│   │   ├── auth/
-│   │   │   └── LoginForm.svelte            # Login con Google (signInWithPopup)
+│   │   ├── Barra.svelte                    # Barra de arriba: inicio, y perfil con el contador
+│   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca
 │   │   └── tournaments/
-│   │       ├── CreateTournamentModal.svelte # Modal para crear torneo
-│   │       ├── InviteFriendsModal.svelte    # Modal para enviar invites a amigos
-│   │       ├── MatchResultEditor.svelte     # Editor de resultados de matches
-│   │       ├── ParticipantManager.svelte    # Gestión de jugadores (drop/restore/remove/join)
-│   │       └── StandingsTable.svelte        # Tabla de standings con export CSV
+│   │       ├── Cruce.svelte                 # «Tu partida»: el rival enfrente, vos abajo
+│   │       ├── ListaPartidas.svelte         # Partidas de la ronda, para mirar
+│   │       ├── MatchResultEditor.svelte     # Carga de resultados en dos toques
+│   │       ├── StandingsTable.svelte        # Tabla, explicación de los desempates y CSV
+│   │       ├── ParticipantManager.svelte    # Jugadores: agregar, sacar, retirar, volver a sumar
+│   │       ├── CompartirTorneo.svelte       # Link, WhatsApp, código e invitar amigos
+│   │       ├── AjustesTorneo.svelte         # Nombre, formato, volver atrás, finalizar, eliminar
+│   │       ├── CreateTournamentModal.svelte, ElegirFormato.svelte, InviteFriendsModal.svelte
+│   │       └── EncabezadoTorneo.svelte, FilaTorneo.svelte
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
+│   ├── torneo/desempate.ts   # Explica por qué alguien quedó arriba de otro (no calcula nada)
 │   ├── fotos.ts              # Qué fotos de perfil se aceptan y se muestran
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
 │   │   ├── tournament_api.ts # Escrituras de torneos (tournamentApi)
 │   │   ├── friends.ts        # Amistades (friendshipApi)
+│   │   ├── anotarse.ts       # Nombre con el que se anota cada uno
 │   │   ├── auth-utils.ts     # logout helper
 │   │   ├── export.ts         # CSV export (generateStandingsCSV, downloadCSV)
 │   │   ├── firebase.ts       # Firebase init (auth, db)
@@ -45,6 +53,8 @@ src/
 │   │   ├── tournament.ts     # Lecturas y suscripciones de torneos
 │   │   └── user.ts           # User profile resolution + cache (ensureUserProfile, resolveUserProfiles...)
 │   ├── stores/
+│   │   ├── misTorneos.svelte.ts   # Lista de inicio, guardada mientras la app está abierta
+│   │   ├── torneoEnVivo.svelte.ts # Torneo, jugadores y partidas en vivo, para la vista del juez y la del jugador
 │   │   ├── auth.svelte.ts         # Auth state reactivo + initAuthObserver + waitForAuth
 │   │   ├── notifications.svelte.ts # Badge counter de invitaciones (invitationCountStore, refreshInvitationCount)
 │   │   └── users.svelte.ts        # User profile cache reactivo (userCache, setCachedProfile, getCachedProfile)
@@ -52,17 +62,20 @@ src/
 │       └── firebase.ts       # TypeScript interfaces
 └── routes/
     ├── +error.svelte         # Página no encontrada
-    ├── +layout.svelte        # Auth guard + Sidebar condicional
+    ├── +layout.svelte        # Pide sesión y guarda a dónde iba la persona (/login?volver=)
     ├── +layout.ts            # ssr = false (app CSR-only)
-    ├── +page.svelte          # Landing: login o "unirse con código"
-    ├── profile/+page.svelte  # Perfil, amigos, solicitudes pendientes, notificaciones
+    ├── +page.svelte          # Inicio: invitaciones, mis torneos, anotarse con código y crear
+    ├── login/+page.svelte    # Ingreso con Google
+    ├── unirse/[codigo]/      # Link de invitación: un toque para anotarse
+    ├── profile/+page.svelte  # Perfil, amigos, solicitudes, invitaciones y cerrar sesión
+    ├── profile/[uid]/        # Perfil de otra persona (agregar amigo) o el historial propio
     └── tournaments/
-        ├── manage/+page.svelte          # Lista de torneos del judge + torneos donde participa
+        ├── manage/+page.ts             # Link viejo: lleva al inicio
         └── [id]/
-            ├── +page.svelte            # Vista pública: pairings en vivo
+            ├── +page.svelte            # Vista del jugador: su partida, la ronda y la tabla
             └── manage/
-                ├── +page.svelte        # Panel del judge: settings, participants, matches
-                └── +page.ts           # Load + guard: redirige si no es judge
+                ├── +page.svelte        # Vista del juez
+                └── +page.ts            # Redirige si no es el juez
 ```
 
 ## Tipos clave
@@ -73,7 +86,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - `viewer`: Consulta el torneo, pairings y standings en tiempo real (read-only).
 - El rol se deriva del campo `createdBy` del torneo (`getTournamentRole(uid, tournament)`).
 - **Acceso**: La ruta `/tournaments/[id]/manage` está protegida por `+page.ts` que valida `UID == createdBy`. Redirige a `/tournaments/[id]` si no es judge.
-- **Auth guard global**: `+layout.svelte` redirige a `/` si el usuario no está autenticado y la ruta no es `/`.
+- **Auth guard global**: `+layout.svelte` manda a `/login?volver=…` si no hay sesión, y después de ingresar se vuelve ahí (solo a rutas propias: `destinoSeguro`).
 
 ## Flujo de Datos
 - **Lectura**: `onSnapshot` directo para lo que cambia en vivo.
@@ -90,7 +103,8 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - `subscribeToTournament` → documento del torneo
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
-- `followMatches(tournamentId, cb)` → sigue las partidas de una ronda por vez (`follow`) y corta la anterior; usarlo en las páginas en lugar de `subscribeToMatches`, y llamar a `stop` en `onDestroy`
+- Las páginas de un torneo usan `TorneoEnVivo`: `abrir()` en `onMount` y `cerrar()` en `onDestroy`
+- `followMatches(tournamentId, cb)` → sigue las partidas de una ronda por vez (`follow`) y corta la anterior; usarlo en lugar de `subscribeToMatches`, y llamar a `stop` al salir
 - `findRound(tournamentId, roundNumber)` → resuelve el `roundDocId` a partir del número de ronda
 
 ## Servicios de escritura
@@ -101,7 +115,8 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `createTournament(name, format)` | Crea el torneo y su código |
 | `updateTournament(id, {name, format})` | Solo en la inscripción |
 | `ensureInviteCode(t)` / `getInviteCodes()` | Código de un torneo / de todos los propios |
-| `joinByCode(code, name)` / `joinOwnTournament(id, name)` | Anotarse / anotarse el juez |
+| `findByCode(code)` → `enroll(found, name)` | Buscar el torneo de un código y anotarse, sin leer dos veces |
+| `joinByCode(code, name)` / `joinOwnTournament(id, name)` | Las dos cosas juntas / anotarse el juez |
 | `addGuest(id, name)` | El juez suma a alguien sin cuenta |
 | `setPlayerStatus(id, playerId, status)` | Dropear o restaurar |
 | `removeParticipant(id, playerId)` | Solo en la inscripción |
@@ -113,11 +128,17 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 ### `friendshipApi`
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.
 
-## Sidebar (`Sidebar.svelte`)
-- Colapsable (estado `collapsed` como `$bindable`)
-- Muestra badge numérico en el ítem "Perfil" con el total de invitaciones no leídas + solicitudes de amistad pendientes
-- El contador se actualiza en `onMount` via `refreshInvitationCount()` del store `notifications.svelte.ts`
-- Resuelve el perfil del usuario actual desde `userCache`
+## Diseño
+- **Idea:** la mesa de duelo vista desde tu silla. Fondo de tapete, papeletas encima, y el azafrán (`primary`) solo para la acción principal y para «vos». Sin logos, cartas ni letras de Konami.
+- Los colores salen siempre del tema. Además de los de DaisyUI están `text-tenue` (texto secundario, contraste AA), `border-contorno` (bordes de campos y botones) y `text-marca`. Nada de `opacity-*` para apagar texto.
+- Claro y oscuro siguen el modo del celular: todo cambio se mira en los dos.
+- `btn` e `input` miden 44 px por el tema. No usar `btn-sm` ni `btn-xs`.
+- Una acción que no se puede deshacer pide `confirmar()`; si se puede, se hace y se ofrece «Deshacer» en el aviso.
+- El número de mesa sale del orden en que Firestore devuelve las partidas (`enMesas`): es igual en todos los celulares y no se guarda.
+
+## Barra (`Barra.svelte`)
+- Se monta una vez por cuenta: pone el contador en cero y llama a `refreshInvitationCount()`
+- Lo que se leyó para el contador lo muestran también el inicio (`invitationCountStore.invites`) y el perfil (`recentInvitations()`), sin volver a leer
 
 ## Sistema de Notificaciones
 - Las reglas solo dejan invitar a amigos, a nombre propio y a un torneo que uno organiza
@@ -127,7 +148,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - El store `invitationCountStore` en `notifications.svelte.ts` suma invites no leídas + pending friend requests para el badge
 
 ## Resultados
-- El juez elige `player1`, `player2` o `double_loss` en `MatchResultEditor`, y después los duelos de cada uno. Solo se ofrecen marcadores válidos.
+- El juez toca a quien ganó (o «Doble derrota») y después el marcador, que ya guarda. A un duelo alcanza con el primer toque. Solo se ofrecen marcadores válidos.
 - No hay empates. La doble derrota se guarda como partida completa con `winnerId = ""`; así se leen también los empates viejos (`outcomeOf`).
 - `isValidResult()` lo valida en la app y `resultadoValido` en las reglas.
 
