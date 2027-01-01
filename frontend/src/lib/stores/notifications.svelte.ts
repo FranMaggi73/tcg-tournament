@@ -3,15 +3,23 @@ import { friendshipApi } from '$lib/services/friends';
 import { notificationService } from '$lib/services/notifications';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '$lib/services/firebase';
-import type { Notification } from '$lib/types/firebase';
+import type { Friendship, Notification } from '$lib/types/firebase';
 
 interface InvitationCount {
 	count: number;
+	/** Invitaciones a torneos ya leídas para el contador: el inicio las muestra sin volver a leer. */
+	invites: Notification[];
+	requests: number;
+	/** Las solicitudes leídas para el contador, o `null` si todavía no se leyeron. */
+	pending: Friendship[] | null;
 	isLoading: boolean;
 }
 
 export const invitationCountStore = $state<InvitationCount>({
 	count: 0,
+	invites: [],
+	requests: 0,
+	pending: null,
 	isLoading: false
 });
 
@@ -31,7 +39,16 @@ interface RefreshOptions {
 /** Empieza de cero. Se llama al abrir cada sesión, para no mostrar el número de la cuenta anterior. */
 export function resetInvitationCount() {
 	invitationCountStore.count = 0;
+	invitationCountStore.invites = [];
+	invitationCountStore.requests = 0;
+	invitationCountStore.pending = null;
 	lastRefreshed = 0;
+}
+
+/** Lo que se acaba de leer para el contador, para que el perfil no lo lea otra vez. `null` si ya es viejo. */
+export function recentInvitations(): { notifications: Notification[]; pendingRequests: Friendship[] } | null {
+	const { invites, pending } = invitationCountStore;
+	return pending && Date.now() - lastRefreshed < 30_000 ? { notifications: invites, pendingRequests: pending } : null;
 }
 
 export async function refreshInvitationCount(opts?: RefreshOptions) {
@@ -66,6 +83,11 @@ export async function refreshInvitationCount(opts?: RefreshOptions) {
 		const unreadFriendRequests = pendingRequests.length;
 
 		invitationCountStore.count = unreadTournamentInvites + unreadFriendRequests;
+		invitationCountStore.invites = notifications;
+		invitationCountStore.requests = unreadFriendRequests;
+
+		// Con la cantidad sola no se sabe cuáles quedan.
+		invitationCountStore.pending = opts?.pendingRequestsCount === undefined ? pendingRequests : null;
 
 		// Actualizar timestamp solo después de un fetch real (no con datos externos)
 		if (!opts) {

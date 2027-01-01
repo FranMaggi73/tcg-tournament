@@ -4,7 +4,7 @@ import { abrirEntorno, base, cerrarEntorno, como, email, sesion, sinReglas } fro
 
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { findRound, followMatches, getTournamentsByPlayer } = await import('$lib/services/tournament');
+const { findRound, followMatches, getMyTournaments } = await import('$lib/services/tournament');
 const { computeStandings } = await import('$lib/torneo/suizo');
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
@@ -125,7 +125,7 @@ describe('recorrido completo', () => {
 		await expect(tournamentApi.rollbackRound(id, 3)).rejects.toThrow('ya finalizó');
 
 		como('j1');
-		expect((await getTournamentsByPlayer('j1')).map((t) => t.id)).toEqual([id]);
+		expect((await getMyTournaments('j1')).map((t) => t.tournament.id)).toEqual([id]);
 		await expect(tournamentApi.deleteTournament(id)).rejects.toThrow('Solo el juez');
 		como('juez');
 		await tournamentApi.deleteTournament(id);

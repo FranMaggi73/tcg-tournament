@@ -1,0 +1,80 @@
+import { currentRoundId, followMatches, subscribeToPlayers, subscribeToTournament } from '$lib/services/tournament';
+import { actualizarEnLista } from './misTorneos.svelte';
+import type { Match, Player, Tournament } from '$lib/types/firebase';
+
+/**
+ * Un torneo abierto: su documento, los jugadores y las partidas de la ronda en curso, en vivo. Lo usan la vista del
+ * jugador y la del juez. Llamar a `abrir` en `onMount` y a `cerrar` en `onDestroy`.
+ */
+export class TorneoEnVivo {
+	torneo = $state<Tournament | null>(null);
+	/** `null` mientras se leen. */
+	jugadores = $state<Player[] | null>(null);
+	partidas = $state<Match[] | null>(null);
+	estado = $state<'cargando' | 'listo' | 'no-existe' | 'error'>('cargando');
+	nombres = $derived(Object.fromEntries((this.jugadores ?? []).map((p) => [p.id, p.name])));
+
+	#cortar: (() => void)[] = [];
+	#seguir: ReturnType<typeof followMatches>;
+	#ronda: string | null = null;
+
+	constructor(
+		readonly id: string,
+		readonly alCambiar: (t: Tournament | null, cambioDeRonda: boolean) => void = () => {}
+	) {
+		this.#seguir = followMatches(id, (m) => (this.partidas = m), this.#fallo);
+	}
+
+	#fallo = (e: unknown) => {
+		console.error('Error al leer el torneo:', e);
+		this.estado = 'error';
+	};
+
+	abrir() {
+		this.cerrar();
+		this.estado = this.torneo ? 'listo' : 'cargando';
+		this.#cortar = [subscribeToTournament(this.id, (t) => this.#recibir(t), this.#fallo), subscribeToPlayers(this.id, (p) => (this.jugadores = p), this.#fallo)];
+	}
+
+	cerrar() {
+		this.#cortar.forEach((c) => c());
+		this.#cortar = [];
+		this.#seguir.stop();
+		this.#ronda = null;
+	}
+
+	#recibir(t: Tournament | null) {
+		if (!t) {
+			this.estado = 'no-existe';
+			this.alCambiar(null, false);
+			return;
+		}
+		this.torneo = t;
+		this.estado = 'listo';
+		actualizarEnLista(t);
+		// Las partidas se siguen de nuevo solo si cambió la ronda, no con cada resultado. El id va en la clave: volver
+		// atrás y avanzar otra vez da el mismo número con otra ronda.
+		const ronda = `${t.currentRound}|${t.currentRoundId ?? ''}`;
+		const cambio = ronda !== this.#ronda;
+		if (cambio) {
+			this.#ronda = ronda;
+			this.partidas = null;
+			if (t.currentRound > 0) this.#seguir.follow(() => currentRoundId(t)).catch(this.#fallo);
+			else this.#seguir.stop();
+		}
+		this.alCambiar(t, cambio);
+	}
+
+	nombre(id: string): string {
+		return this.nombres[id] || 'Jugador';
+	}
+}
+
+/** Las partidas con su número de mesa. El orden es el de Firestore, igual en todos los celulares; el BYE va al final. */
+export function enMesas(partidas: Match[]): { partida: Match; mesa: number | null }[] {
+	const conRival = partidas.filter((m) => m.player2Id !== 'BYE');
+	return [
+		...conRival.map((partida, i) => ({ partida, mesa: i + 1 })),
+		...partidas.filter((m) => m.player2Id === 'BYE').map((partida) => ({ partida, mesa: null }))
+	];
+}

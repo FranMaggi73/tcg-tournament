@@ -4,6 +4,7 @@ import {
 	collectionGroup,
 	doc,
 	getDoc,
+	getDocFromCache,
 	getDocs,
 	onSnapshot,
 	query,
@@ -13,51 +14,39 @@ import type { Tournament, Match, Round, Player } from '$lib/types/firebase';
 
 const TOURNAMENTS_COLLECTION = 'tournaments';
 
-/**
- * Fetches all tournaments created by a specific judge
- */
-export async function getTournamentsByJudge(userId: string): Promise<Tournament[]> {
-	const q = query(collection(db, TOURNAMENTS_COLLECTION), where('createdBy', '==', userId));
-	const querySnapshot = await getDocs(q);
+/** Un torneo de la lista de inicio, con lo que ya vino en la misma lectura. */
+export interface MyTournament {
+	tournament: Tournament;
+	isJudge: boolean;
+	/** Cómo voy, si juego. */
+	me: Player | null;
+}
 
-	return querySnapshot.docs.map(doc => ({
-		id: doc.id,
-		...doc.data()
-	} as Tournament));
+/** Un torneo terminado no cambia más: si ya está guardado en este celular, no gasta una lectura. */
+async function openTournament(id: string) {
+	const ref = doc(db, TOURNAMENTS_COLLECTION, id);
+	const saved = await getDocFromCache(ref).catch(() => null);
+	return saved?.data()?.status === 'completed' ? saved : getDoc(ref);
 }
 
 /**
- * Fetches all tournaments where the user is a registered player.
- * Uses a collection group query on 'players' matching by UID,
- * then fetches the parent tournament for each.
+ * Los torneos que organizo y los que juego, sin repetir. Los propios salen de la primera consulta: solo se abre
+ * uno por uno el resto.
  */
-export async function getTournamentsByPlayer(userId: string): Promise<Tournament[]> {
-	const playersGroup = collectionGroup(db, 'players');
-	const q = query(playersGroup, where('uid', '==', userId));
-	const playerSnapshot = await getDocs(q);
-
-	const tournamentIds: string[] = [];
-	for (const playerDoc of playerSnapshot.docs) {
-		// Extract tournament ID from the path: tournaments/{tournamentId}/players/{playerId}
-		const pathSegments = playerDoc.ref.path.split('/');
-		const tournamentId = pathSegments[1];
-		if (!tournamentIds.includes(tournamentId)) {
-			tournamentIds.push(tournamentId);
-		}
-	}
-
-	// Fetch each tournament document in parallel, excluding own tournaments
-	const tournaments = await Promise.all(
-		tournamentIds.map(async (tid) => {
-			const tDoc = await getDoc(doc(db, TOURNAMENTS_COLLECTION, tid));
-			if (tDoc.exists() && tDoc.data().createdBy !== userId) {
-				return { id: tDoc.id, ...tDoc.data() } as Tournament;
-			}
-			return null;
-		})
-	);
-
-	return tournaments.filter((t): t is Tournament => t !== null);
+export async function getMyTournaments(userId: string): Promise<MyTournament[]> {
+	const [judged, entries] = await Promise.all([
+		getDocs(query(collection(db, TOURNAMENTS_COLLECTION), where('createdBy', '==', userId))),
+		getDocs(query(collectionGroup(db, 'players'), where('uid', '==', userId)))
+	]);
+	// La ruta es tournaments/{tournamentId}/players/{playerId}.
+	const me = new Map(entries.docs.map((d) => [d.ref.path.split('/')[1], { ...d.data(), id: d.id } as Player]));
+	const mine = new Set(judged.docs.map((d) => d.id));
+	const others = await Promise.all([...me.keys()].filter((id) => !mine.has(id)).map(openTournament));
+	return [...judged.docs, ...others.filter((d) => d.exists())].map((d) => ({
+		tournament: { ...d.data(), id: d.id } as Tournament,
+		isJudge: mine.has(d.id),
+		me: me.get(d.id) ?? null
+	}));
 }
 
 /**
@@ -77,7 +66,7 @@ export async function getTournament(id: string): Promise<Tournament | null> {
  * Subscribes to real-time updates of a tournament.
  * Returns an unsubscribe function to be called in onDestroy.
  */
-export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void) {
+export function subscribeToTournament(id: string, callback: (tournament: Tournament | null) => void, onError?: (e: Error) => void) {
 	const docRef = doc(db, TOURNAMENTS_COLLECTION, id);
 
 	return onSnapshot(docRef, (snapshot) => {
@@ -86,7 +75,7 @@ export function subscribeToTournament(id: string, callback: (tournament: Tournam
 		} else {
 			callback(null);
 		}
-	});
+	}, onError);
 }
 
 /**
@@ -127,7 +116,7 @@ export async function getPlayers(tournamentId: string): Promise<Player[]> {
  * Subscribes to real-time updates of matches for a specific round in a tournament.
  * Uses the round's Firestore document ID (not the round number).
  */
-export function subscribeToMatches(tournamentId: string, roundDocId: string, callback: (matches: Match[]) => void) {
+export function subscribeToMatches(tournamentId: string, roundDocId: string, callback: (matches: Match[]) => void, onError?: (e: Error) => void) {
 	const matchesCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'rounds', roundDocId, 'matches');
 
 	return onSnapshot(matchesCol, (snapshot) => {
@@ -136,14 +125,14 @@ export function subscribeToMatches(tournamentId: string, roundDocId: string, cal
 			...doc.data()
 		} as Match));
 		callback(matches);
-	});
+	}, onError);
 }
 
 /**
  * Sigue las partidas de una ronda por vez. Al cambiar de ronda o soltar, corta lo anterior, incluso si todavía
  * se estaba buscando el id de la ronda: así no queda una suscripción abierta después de salir de la página.
  */
-export function followMatches(tournamentId: string, callback: (matches: Match[]) => void) {
+export function followMatches(tournamentId: string, callback: (matches: Match[]) => void, onError?: (e: Error) => void) {
 	let turn = 0;
 	let unsubscribe: (() => void) | undefined;
 	function stop() {
@@ -157,7 +146,7 @@ export function followMatches(tournamentId: string, callback: (matches: Match[])
 			stop();
 			const mine = turn;
 			const roundId = await findRoundId();
-			if (roundId && mine === turn) unsubscribe = subscribeToMatches(tournamentId, roundId, callback);
+			if (roundId && mine === turn) unsubscribe = subscribeToMatches(tournamentId, roundId, callback, onError);
 		}
 	};
 }
@@ -165,7 +154,7 @@ export function followMatches(tournamentId: string, callback: (matches: Match[])
 /**
  * Subscribes to real-time updates of players for a tournament.
  */
-export function subscribeToPlayers(tournamentId: string, callback: (players: Player[]) => void) {
+export function subscribeToPlayers(tournamentId: string, callback: (players: Player[]) => void, onError?: (e: Error) => void) {
 	const playersCol = collection(db, TOURNAMENTS_COLLECTION, tournamentId, 'players');
 
 	return onSnapshot(playersCol, (snapshot) => {
@@ -174,5 +163,5 @@ export function subscribeToPlayers(tournamentId: string, callback: (players: Pla
 			...doc.data()
 		} as Player));
 		callback(players);
-	});
+	}, onError);
 }
