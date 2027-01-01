@@ -12,11 +12,7 @@
 
 	$effect(() => {
 		const pathname = $page.url.pathname as string;
-		const isPublic =
-			pathname === '/login' ||
-			(pathname.startsWith('/pedidos/') && pathname.endsWith('/join'));
-
-		if (!authStore.isLoading && !authStore.user && !isPublic) {
+		if (!authStore.isLoading && !authStore.user && pathname !== '/login') {
 			goto('/login');
 		}
 	});

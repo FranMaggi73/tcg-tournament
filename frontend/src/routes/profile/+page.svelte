@@ -1,18 +1,14 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte';
   import { getUserProfile, updateUserProfile, resolveUserProfiles } from '$lib/services/user';
   import { friendshipApi } from '$lib/services/friends';
   import { tournamentApi } from '$lib/services/tournament_api';
-  import { pedidosApi } from '$lib/services/pedidos_api';
   import { notificationService } from '$lib/services/notifications';
   import { refreshInvitationCount } from '$lib/stores/notifications.svelte';
-  import { auth, db } from '$lib/services/firebase';
+  import { auth } from '$lib/services/firebase';
   import { fotoVisible } from '$lib/fotos';
-  import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
-  import { goto } from '$app/navigation';
   import type { UserProfile, Friendship, Notification } from '$lib/types/firebase';
-  import type { NotificacionPedido } from '$lib/types/pedidos';
 
   let { data } = $props();
   let profile = $state<UserProfile | null>(null);
@@ -23,7 +19,7 @@
   let saveSuccess = $state(false);
 
   // Tab activo del panel derecho
-  let activeTab = $state<'invitaciones' | 'amigos' | 'pedidos'>('invitaciones');
+  let activeTab = $state<'invitaciones' | 'amigos'>('invitaciones');
 
   // Friends state
   let friends = $state<Friendship[]>([]);
@@ -37,18 +33,14 @@
   let notifications = $state<Notification[]>([]);
   let isNotifLoading = $state(false);
 
-  // Pedidos notifications state
-  let pedidoNotifications = $state<NotificacionPedido[]>([]);
   // La de la cuenta con la que se entra, no la que se haya guardado antes en el perfil.
   let fotoDeGoogle = $derived(authStore.user ? fotoVisible(auth.currentUser?.providerData.find(p => p.providerId === 'google.com')?.photoURL) : null);
-  let unsubPedidoNotifs: (() => void) | null = null;
 
   // Badges para tabs
   let invitacionesBadge = $derived(
     notifications.filter(n => !n.read).length +
     pendingRequests.length
   );
-  let pedidosBadge = $derived(pedidoNotifications.filter(n => !n.leida).length);
 
   onMount(async () => {
       await waitForAuth();
@@ -63,30 +55,6 @@
             photoURL: null,
             updatedAt: new Date()
           };
-        }
-
-        if (authStore.user?.uid) {
-          const notifRef = collection(db, `notificaciones_pedido/${authStore.user.uid}/items`);
-          unsubPedidoNotifs = onSnapshot(notifRef, (snapshot) => {
-            pedidoNotifications = snapshot.docs.map(docSnap => {
-              const data = docSnap.data();
-              return {
-                  id: docSnap.id,
-                  pedidoId: data.pedidoId,
-                  pedidoNombre: data.pedidoNombre,
-                  tipo: data.tipo,
-                  inviteCode: data.inviteCode,
-                  organizadorNombre: data.organizadorNombre,
-                  subtotalCartas: data.subtotalCartas,
-                  costoEnvioPropio: data.costoEnvioPropio,
-                  total: data.total,
-                  abono: data.abono ?? 0,        // ← faltaba esto
-                  restante: data.restante ?? 0,  // ← y esto
-                  leida: data.leida,
-                  creadaEn: data.creadaEn?.toDate?.() ?? new Date()
-              };
-            });
-          });
         }
 
         await Promise.all([
@@ -107,8 +75,6 @@
         isLoading = false;
       }
     });
-
-  onDestroy(() => { unsubPedidoNotifs?.(); });
 
   async function handleCopyUid() {
     if (!profile?.uid) return;
@@ -232,28 +198,6 @@
       setTimeout(() => { saveSuccess = false; }, 2500);
     } catch (e: any) { errorMessage = e.message; }
     finally { isSaving = false; }
-  }
-
-  async function handleJoinPedido(noti: NotificacionPedido) {
-    try {
-      if (noti.inviteCode && noti.pedidoId) {
-        await pedidosApi.unirseAPedido(noti.pedidoId, noti.inviteCode);
-      }
-      const notifRef = doc(db, `notificaciones_pedido/${authStore.user?.uid}/items/${noti.id}`);
-      await updateDoc(notifRef, { leida: true });
-      setTimeout(() => deleteDoc(notifRef).catch(() => {}), 500);
-      refreshInvitationCount();
-      goto(`/pedidos/${noti.pedidoId}`);
-    } catch (e: any) { alert(`Error al unirse: ${e.message}`); }
-  }
-
-  async function handleDismissPedidoNotif(notiId: string) {
-    try {
-      const notifRef = doc(db, `notificaciones_pedido/${authStore.user?.uid}/items/${notiId}`);
-      await updateDoc(notifRef, { leida: true });
-      setTimeout(() => deleteDoc(notifRef).catch(() => {}), 500);
-      refreshInvitationCount();
-    } catch {}
   }
 
   function getDisplayName(uid: string) {
@@ -383,8 +327,7 @@
         <div class="flex gap-1 mb-4 bg-base-200 border border-base-300 rounded-xl p-1">
           {#each [
             { id: 'invitaciones', label: 'Invitaciones', badge: invitacionesBadge },
-            { id: 'amigos',       label: 'Amigos',       badge: 0 },
-            { id: 'pedidos',      label: 'Pedidos',      badge: pedidosBadge }
+            { id: 'amigos',       label: 'Amigos',       badge: 0 }
           ] as tab}
             <button
               class="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-medium transition-all
@@ -572,79 +515,6 @@
             </div>
           </div>
 
-        <!-- ── Tab: Pedidos ─────────────────────────────────────── -->
-        {:else if activeTab === 'pedidos'}
-          <div class="card bg-base-200 border border-base-300 shadow-sm">
-            <div class="card-body p-5">
-              <h3 class="font-bold text-sm uppercase tracking-wide opacity-50 mb-3">Notificaciones de Pedidos</h3>
-              {#if pedidoNotifications.length === 0}
-                <div class="text-center py-10">
-                  <p class="text-4xl mb-3">📦</p>
-                  <p class="text-sm opacity-50">Sin notificaciones de pedidos</p>
-                </div>
-              {:else}
-                <div class="space-y-3">
-                  {#each pedidoNotifications as noti}
-                    {#if noti.tipo === 'invitacion_pedido'}
-                      <div class="flex items-center justify-between p-4 bg-base-300 rounded-lg ring-1 ring-primary/40">
-                        <div class="min-w-0 flex-1">
-                          <p class="text-sm font-semibold">Invitación al pedido</p>
-                          <p class="text-sm text-primary font-medium truncate">{noti.pedidoNombre}</p>
-                          <p class="text-xs opacity-50 mt-0.5">De: {noti.organizadorNombre}</p>
-                        </div>
-                        <div class="flex gap-2 ml-3 shrink-0">
-                          <button class="btn btn-xs btn-outline btn-error" onclick={() => handleDismissPedidoNotif(noti.id)}>Rechazar</button>
-                          <button class="btn btn-xs btn-primary" onclick={() => handleJoinPedido(noti)}>Unirse</button>
-                        </div>
-                      </div>
-                    {:else if noti.tipo === 'cobro'}
-                      <div class="p-4 bg-base-300 rounded-lg">
-                        <div class="flex justify-between items-start mb-3">
-                          <div>
-                            <p class="text-sm font-semibold">{noti.restante === 0 ? '✅ Nada que pagar' : '💰 Cobro pendiente'}</p>
-                            <a href="/pedidos/{noti.pedidoId}" class="text-sm text-primary hover:underline">{noti.pedidoNombre}</a>
-                          </div>
-                          <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>
-                        </div>
-                        <div class="bg-base-200 rounded-lg p-3 space-y-1.5 text-sm">
-                          <div class="flex justify-between">
-                            <span class="opacity-60">Cartas</span>
-                            <span>${noti.subtotalCartas?.toFixed(2) ?? '0.00'}</span>
-                          </div>
-                          <div class="flex justify-between">
-                            <span class="opacity-60">Envío</span>
-                            <span>${noti.costoEnvioPropio?.toFixed(2) ?? '0.00'}</span>
-                          </div>
-                          <div class="flex justify-between border-t border-base-300 pt-1.5">
-                            <span class="opacity-60">Total</span>
-                            <span>${noti.total?.toFixed(2) ?? '0.00'}</span>
-                          </div>
-                          {#if (noti.abono ?? 0) > 0}
-                            <div class="flex justify-between text-success">
-                              <span>Ya abonado</span>
-                              <span>- ${noti.abono?.toFixed(2)}</span>
-                            </div>
-                          {/if}
-                          <div class="flex justify-between font-bold border-t border-base-300 pt-1.5">
-                            <span>Resta pagar</span>
-                            <span class="text-error">${noti.restante?.toFixed(2) ?? noti.total?.toFixed(2) ?? '0.00'}</span>
-                          </div>
-                        </div>
-                      </div>
-                    {:else if noti.tipo === 'llegada'}
-                      <div class="flex items-center justify-between p-4 bg-success/10 border border-success/30 rounded-lg">
-                        <div>
-                          <p class="text-sm font-bold text-success">📦 ¡Tu pedido llegó!</p>
-                          <a href="/pedidos/{noti.pedidoId}" class="text-sm text-success/80 hover:underline">{noti.pedidoNombre}</a>
-                        </div>
-                        <button class="btn btn-ghost btn-xs opacity-40 hover:opacity-100 ml-3" onclick={() => handleDismissPedidoNotif(noti.id)}>✕</button>
-                      </div>
-                    {/if}
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          </div>
         {/if}
       </main>
     </div>

@@ -1,34 +1,7 @@
 import { auth, db } from './firebase';
-import { collection, query as firestoreQuery, where, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc, type DocumentReference } from 'firebase/firestore';
+import { collection, query as firestoreQuery, where, getDocs, updateDoc, deleteDoc, doc, limit, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AvisoError, accion, codigoDeError } from './acciones';
 import type { Notification, Tournament } from '../types/firebase';
-import type { Pedido } from '../types/pedidos';
-
-function invitar(ref: DocumentReference, datos: Record<string, unknown>) {
-	return accion(async () => {
-		try {
-			await setDoc(ref, datos);
-		} catch (e) {
-			if (codigoDeError(e) !== 'permission-denied') throw e;
-			throw new AvisoError('ya tiene una invitación pendiente, o dejaron de ser amigos.');
-		}
-	});
-}
-
-/** Invita a un amigo a un pedido propio. Una sola invitación pendiente por persona y pedido. */
-export function invitarAPedido(uid: string, friendshipId: string, pedido: Pedido, organizadorNombre: string) {
-	return invitar(doc(db, 'notificaciones_pedido', uid, 'items', `inv_${pedido.id}`), {
-		pedidoId: pedido.id,
-		pedidoNombre: pedido.nombre,
-		remitenteId: auth.currentUser?.uid,
-		friendshipId,
-		tipo: 'invitacion_pedido',
-		inviteCode: pedido.inviteCode,
-		organizadorNombre: organizadorNombre.slice(0, 100),
-		leida: false,
-		creadaEn: serverTimestamp()
-	});
-}
 
 export const notificationService = {
 	/**
@@ -36,18 +9,25 @@ export const notificationService = {
 	 * y las reglas no dejan pisarla mientras esté vigente.
 	 */
 	sendInvite: (recipientId: string, friendshipId: string, tournament: Tournament, inviteCode: string) =>
-		invitar(doc(db, 'notifications', `${tournament.id}_${recipientId}`), {
-			type: 'tournament_invite',
-			recipientId,
-			senderId: auth.currentUser?.uid,
-			friendshipId,
-			tournamentId: tournament.id,
-			inviteCode,
-			tournamentName: tournament.name,
-			message: `Has sido invitado al torneo ${tournament.name}`,
-			read: false,
-			createdAt: serverTimestamp(),
-			expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+		accion(async () => {
+			try {
+				await setDoc(doc(db, 'notifications', `${tournament.id}_${recipientId}`), {
+					type: 'tournament_invite',
+					recipientId,
+					senderId: auth.currentUser?.uid,
+					friendshipId,
+					tournamentId: tournament.id,
+					inviteCode,
+					tournamentName: tournament.name,
+					message: `Has sido invitado al torneo ${tournament.name}`,
+					read: false,
+					createdAt: serverTimestamp(),
+					expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+				});
+			} catch (e) {
+				if (codigoDeError(e) !== 'permission-denied') throw e;
+				throw new AvisoError('ya tiene una invitación pendiente, o dejaron de ser amigos.');
+			}
 		}),
 
 	/**

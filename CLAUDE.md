@@ -1,6 +1,6 @@
 # TCG Tournament — Proyecto General
 
-Torneos suizos de cartas y pedidos grupales de Yu-Gi-Oh. Los textos de la app, los PR y la documentación van en español rioplatense simple.
+Torneos suizos de Yu-Gi-Oh. Los textos de la app, los PR y la documentación van en español rioplatense simple.
 
 ## Arquitectura
 - `frontend/` — SvelteKit 5 (estático) + TypeScript + Tailwind 4 + DaisyUI 5. Ver `frontend/CLAUDE.md`.
@@ -35,18 +35,12 @@ Nunca probar contra el proyecto real: usar siempre un proyecto `demo-*`.
 - `friendships/{uidMenor_uidMayor}`: `id, user1Id, user2Id, status, createdAt, expiresAt`. Las viejas tienen otro id y siguen valiendo.
 - `notifications/{tournamentId_recipientId}`: invitaciones a torneos. Vencen a los 7 días.
 
-### Pedidos
-- `pedidos/{id}`: `id, nombre, vendedor, organizadorId, estado, costoEnvio, tracking, courier, inviteCode, creadoEn` `cerradoEn` (último cierre), `congelado` mientras se cierra y `borrando` mientras se borra. Solo lo ven quienes participan.
-- `pedidos/{id}/participantes/{uid}`: `uid, nombre, abono, listo, codigo, totalCartas, ultimaCarta, ultimoCobro`. Sin email. `totalCartas` cambia en el mismo envío que agrega o borra la carta nombrada en `ultimaCarta`, y las reglas lo comprueban de los dos lados. `ultimoCobro` son los montos del último cobro mandado y cuándo: impide repetirlo aunque la persona borre el aviso.
-- `pedidos/{id}/participantes/{uid}/cartas/{cartaId}`: `id, nombre, imagen, cardId, cantidad, precioUnitario, subtotal, rareza`.
-- `pedido_codes/{code}`: lo que muestra el link antes de entrar. Se abre de a uno y sin sesión.
-- `notificaciones_pedido/{uid}/items/{id}`: `tipo` es `invitacion_pedido`, `cobro` o `llegada`. El id es fijo por pedido y tipo (`inv_`, `cobro_` o `llegada_` más el id del pedido): volver a cerrar reemplaza el cobro si cambió algún monto, y si no cambió no avisa. Al dejar el pedido, el cobro se borra.
+### Datos viejos sin uso
+`pedidos` (con `participantes` y `cartas`) y `notificaciones_pedido` son de los pedidos grupales, una función que se sacó. Pueden seguir guardados en producción, con emails. Las reglas niegan toda lectura y escritura: no volver a abrirlos ni borrarlos desde la app. Cómo borrarlos a mano está en `README.md`.
 
 ## Quién puede qué
 - **Juez** (`createdBy`): todo lo del torneo. Agrega jugadores solo en la inscripción.
 - **Jugador**: se anota una vez, con el código y sin puntos. Después solo mira.
-- **Organizador** (`organizadorId`): cambia el estado del pedido y carga abonos. No toca cartas ajenas. Saca gente solo al cerrar (quien no tiene cartas ni abono; lo comprueban las reglas) o al borrar el pedido.
-- **Participante**: sus cartas y su `listo`, solo con el pedido abierto. Sale solo si no tiene un abono cargado.
 - El historial de torneos lo ve solo su dueño.
 - Una amistad la acepta solo quien la recibe, y un rechazo solo lo borra quien rechazó. Las invitaciones van solo a amigos y a nombre propio.
 
@@ -69,13 +63,6 @@ Sigue el reglamento oficial de Yu-Gi-Oh (KDE-US Tournament Policy 2.5). Qué sal
 - La tabla se calcula **siempre** desde las partidas. Lo que se guarda en cada jugador es una copia que se rehace al terminar cada ronda.
 - Emparejar (`parejas.ts` busca siempre la mejor combinación, no una aproximada), en orden: nadie queda sin partida y hay un solo BYE, solo si son impares; no repetir rival mientras haya forma de evitarlo; no repetir BYE, y que le toque a quien tiene menos puntos; juntar puntajes parecidos (la menor suma de diferencias al cuadrado). Sin drops y dentro de las rondas previstas nunca se repite un rival.
 - El juez elige quién ganó o doble derrota; no se deduce del marcador. BO3: gana quien llega a 2 duelos, y la doble derrota acepta 0-0, 1-0, 0-1 o 1-1. BO1 (casual, no oficial): 1-0, 0-1, o doble derrota 0-0.
-
-## Ciclo de vida del pedido
-- `abierto` → `cerrado` → `en_camino` → `entregado`. De `cerrado` se puede volver a `abierto`.
-- Cerrar congela el pedido, lee todas las cartas y calcula. Si falla una lectura, no se cierra.
-- Quien no cargó cartas sale del pedido al cerrar. Si tiene un abono, el cierre pide confirmación y la persona queda, para no perder el registro de lo que hay que devolverle.
-- Un pedido con `borrando` no tiene vuelta atrás: solo se puede terminar de borrar.
-- Cada uno paga sus cartas más el envío dividido en partes iguales. El cobro descuenta el abono.
 
 ## Cuidar el cupo gratuito
 50.000 lecturas y 20.000 escrituras por día para toda la app. No agregar suscripciones ni consultas repetidas; reutilizar lo que la página ya tiene. El consumo estimado está en `README.md`.

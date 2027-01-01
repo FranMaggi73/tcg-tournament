@@ -8,7 +8,7 @@ afterAll(cerrarEntorno);
 
 /** Todo lo que hay guardado, para comparar antes y después. */
 const foto = () => sinReglas(async (db) => {
-	const grupos = ['users', 'tournaments', 'tournament_codes', 'players', 'registrations', 'rounds', 'matches', 'pedidos', 'pedido_codes', 'participantes'];
+	const grupos = ['users', 'tournaments', 'tournament_codes', 'players', 'registrations', 'rounds', 'matches', 'pedidos', 'participantes', 'cartas', 'items'];
 	const listas = await Promise.all(grupos.map((g) => getDocs(collectionGroup(db, g))));
 	return Object.fromEntries(listas.flatMap((s) => s.docs.map((d) => [d.ref.path, d.data()])));
 });
@@ -35,10 +35,12 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 		await poner('tournaments/ins/players/uuid-6', sinNombre);
 		await poner('users/leo', { uid: 'leo', displayName: 'leo@example.com', photoURL: `https://x/${'a'.repeat(3000)}` });
 		await poner('users/mia', { uid: 'mia', photoURL: 'https://x/y.jpg' });
+		// Pedidos viejos, uno de ellos ya eliminado a medias: la migración no los toca.
 		await poner('pedidos/borrado/participantes/leo', { uid: 'leo', nombre: 'Leo', email: email('leo') });
-		await poner('pedidos/p', { id: 'p', nombre: 'P', vendedor: 'V', organizadorId: 'org', estado: 'cerrado', inviteCode: 'c1b2c3d4' });
-		for (const id of ['c1', 'c2']) await poner(`pedidos/p/participantes/ana/cartas/${id}`, { id });
-		await poner('pedidos/p/participantes/ana', { uid: 'ana', nombre: 'ana@example.com', email: '', fcmToken: null, abono: 10, listo: true });
+		await poner('pedidos/p', { id: 'p', nombre: 'P', organizadorId: 'org', estado: 'cerrado' });
+		await poner('pedidos/p/participantes/ana', { uid: 'ana', nombre: 'ana@example.com', email: email('ana') });
+		await poner('pedidos/p/participantes/ana/cartas/c', { id: 'c' });
+		await poner('notificaciones_pedido/ana/items/x', { pedidoId: 'p', tipo: 'cobro' });
 	});
 	const { initializeApp } = await import('firebase-admin/app' as string);
 	const { getFirestore } = await import('firebase-admin/firestore' as string);
@@ -47,17 +49,20 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 	const correr = (opciones = {}) => migrar({ db, auth, log: () => {}, ...opciones });
 
 	const antes = await foto();
+	const pedidos = (todo: Record<string, unknown>) => Object.fromEntries(Object.entries(todo).filter(([ruta]) => /^(pedidos|notificaciones_pedido)\//.test(ruta)));
+	expect(Object.keys(pedidos(antes))).toHaveLength(5);
 	expect(Object.keys(await correr({ borrarHuerfanos: true })).length).toBeGreaterThan(5);
 	expect(await foto()).toEqual(antes);
-	expect((await emailsPublicos(db)).length).toBeGreaterThan(5);
+	// Los de pedidos no cuentan: las reglas no dejan leerlos (está probado en reglas.test.ts).
+	expect((await emailsPublicos(db)).sort()).toEqual(['tournaments/borrado/players/uuid-5', 'tournaments/fin/players/uuid-3', 'tournaments/fin/players/uuid-4', 'tournaments/ins/players/uuid-1', 'tournaments/ins/players/uuid-2', 'tournaments/ins/players/uuid-6', 'users/ana', 'users/leo']);
 
 	await correr({ aplicar: true });
 	const despues = await foto();
 	// Sin --borrar-huerfanos los restos siguen, pero sin emails.
 	expect(despues['tournaments/borrado/players/uuid-5']).toMatchObject({ id: 'uuid-5', name: 'leo' });
-	expect(despues['pedidos/borrado/participantes/leo']).toEqual({ uid: 'leo', nombre: 'Leo' });
+	expect(pedidos(despues)).toEqual(pedidos(antes));
 	expect(await emailsPublicos(db)).toEqual([]);
-	expect(Object.entries(despues).filter(([ruta, d]) => !ruta.includes('/registrations/') && JSON.stringify(d).includes('@example.com'))).toEqual([]);
+	expect(Object.entries(despues).filter(([ruta, d]) => !ruta.includes('/registrations/') && !ruta.startsWith('pedidos/') && JSON.stringify(d).includes('@example.com'))).toEqual([]);
 	expect(despues['tournaments/ins/players/leo']).toMatchObject({ uid: 'leo', name: 'Jugador' });
 	expect(despues['users/leo']).toEqual({ uid: 'leo', displayName: 'leo', photoURL: null });
 	expect(despues['users/mia']).toEqual({ uid: 'mia', displayName: 'Mia de Google', photoURL: 'https://x/y.jpg' });
@@ -73,14 +78,12 @@ it('simula sin escribir, migra, y repetirlo no cambia nada', async () => {
 	expect(despues['tournaments/fin/players/uuid-3']).toMatchObject({ uid: 'ana', totalScore: 3, wins: 1, losses: 1, lostRoundsSquared: 4, rank: 1 });
 	expect(despues['tournaments/fin/players/uuid-4']).toMatchObject({ totalScore: 0, wins: 0, losses: 2, lostRoundsSquared: 5, rank: 2 });
 	for (const campo of ['draws', 'omw', 'gw', 'ogw']) expect(despues['tournaments/fin/players/uuid-3']).not.toHaveProperty(campo);
-	expect(despues['pedido_codes/c1b2c3d4']).toMatchObject({ pedidoId: 'p', estado: 'cerrado' });
-	expect(despues['pedidos/p/participantes/ana']).toEqual({ uid: 'ana', nombre: 'ana', abono: 10, listo: true, totalCartas: 2 });
 
 	await correr({ aplicar: true, borrarHuerfanos: true });
 	const final = await foto();
 	expect(final['tournaments/borrado/players/uuid-5']).toBeUndefined();
-	expect(final['pedidos/borrado/participantes/leo']).toBeUndefined();
-	const publicos = Object.entries(final).filter(([ruta]) => !ruta.includes('/registrations/'));
+	expect(pedidos(final)).toEqual(pedidos(antes));
+	const publicos = Object.entries(final).filter(([ruta]) => !ruta.includes('/registrations/') && !ruta.startsWith('pedidos/'));
 	expect(JSON.stringify(publicos)).not.toContain('@example.com');
 	expect(await correr({ aplicar: true })).toEqual({});
 	expect((await sinReglas(async (d) => getDoc(doc(collection(d, 'tournaments'), 'ins')))).exists()).toBe(true);
@@ -94,14 +97,14 @@ it('si un dato no sirve, el error dice en qué documento y campo, sin emails, al
 	const falla = (opciones = {}) => migrar({ db, auth, log: () => {}, ...opciones }).then(() => '', (e: Error) => `${e.message} ${e.cause ?? ''}`);
 	expect(await falla()).toBe('');
 
-	await sinReglas((d) => setDoc(doc(d, 'pedidos/malo'), { id: 'malo', nombre: email('ana'), organizadorId: 'org', estado: 'abierto', inviteCode: 'malo2345' }));
+	await sinReglas((d) => setDoc(doc(d, 'tournaments/malo'), { id: 'malo', name: email('ana'), status: 'registration', currentRound: 0, format: 'BO3', inviteCode: 'mal23456' }));
 	for (const aplicar of [false, true]) {
 		const mensaje = await falla({ aplicar });
-		expect(mensaje).toContain('pedidos/malo');
-		expect(mensaje).toContain('«vendedor»');
+		expect(mensaje).toContain('tournaments/malo');
+		expect(mensaje).toContain('«createdBy»');
 		expect(mensaje).not.toContain('@');
 	}
-	await sinReglas((d) => setDoc(doc(d, 'pedidos/malo'), { vendedor: 'V' }, { merge: true }));
+	await sinReglas((d) => setDoc(doc(d, 'tournaments/malo'), { createdBy: 'juez' }, { merge: true }));
 	expect(await falla({ aplicar: true })).toBe('');
 
 	// Un error que no viene de un campo también dice el documento, y tapa los emails de su texto.

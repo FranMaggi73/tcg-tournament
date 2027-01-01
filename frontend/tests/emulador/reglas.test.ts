@@ -19,9 +19,6 @@ const CEROS = { totalScore: 0, wins: 0, losses: 0, opponentWinPct: 0, opponentOp
 const jugador = (id: string, extra = {}) => ({ id, uid: id, name: id, ...CEROS, ...extra });
 const partida = (id: string, p1: string, p2: string, extra = {}) => ({ id, roundId: 'r1', player1Id: p1, player2Id: p2, player1Score: 0, player2Score: 0, winnerId: '', status: 'scheduled', ...extra });
 const torneo = (extra = {}) => ({ id: 't', name: 'T', createdBy: 'juez', date: new Date(), status: 'registration', currentRound: 0, currentRoundId: '', totalRounds: 0, format: 'BO3', ...extra });
-const pedido = (extra = {}) => ({ id: 'p', nombre: 'P', vendedor: 'V', organizadorId: 'org', estado: 'abierto', costoEnvio: 0, tracking: '', courier: '', inviteCode: 'pedido22', creadoEn: new Date(), ...extra });
-const miembro = (uid: string, extra = {}) => ({ uid, nombre: uid, abono: 0, listo: false, codigo: 'pedido22', totalCartas: 0, ...extra });
-const carta = (extra = {}) => ({ id: 'c', nombre: 'Kuriboh', imagen: 'https://images.ygoprodeck.com/images/cards_small/1.jpg', cardId: 1, cantidad: 3, precioUnitario: 0.1, subtotal: 3 * 0.1, rareza: 'Common', ...extra });
 
 beforeAll(async () => { env = await abrirEntorno('reglas'); });
 afterAll(cerrarEntorno);
@@ -29,16 +26,10 @@ beforeEach(async () => {
 	await env.clearFirestore();
 	await sinReglas(async (db) => {
 		const b = writeBatch(db);
-		for (const uid of ['juez', 'ana', 'leo', 'org']) b.set(doc(db, 'users', uid), { uid, displayName: uid, photoURL: null, updatedAt: new Date() });
+		for (const uid of ['juez', 'ana', 'leo']) b.set(doc(db, 'users', uid), { uid, displayName: uid, photoURL: null, updatedAt: new Date() });
 		b.set(doc(db, 'tournaments/t'), torneo());
 		b.set(doc(db, 'tournament_codes/torneo22'), { tournamentId: 't', createdBy: 'juez' });
 		b.set(doc(db, 'friendships/vieja'), { id: 'vieja', user1Id: 'juez', user2Id: 'ana', status: 'accepted', createdAt: new Date(), expiresAt: new Date() });
-		b.set(doc(db, 'friendships/vieja2'), { id: 'vieja2', user1Id: 'ana', user2Id: 'org', status: 'accepted', createdAt: new Date(), expiresAt: new Date() });
-		b.set(doc(db, 'pedidos/p'), pedido());
-		b.set(doc(db, 'pedido_codes/pedido22'), { pedidoId: 'p', organizadorId: 'org', nombre: 'P', vendedor: 'V', estado: 'abierto' });
-		b.set(doc(db, 'pedidos/p/participantes/org'), miembro('org'));
-		b.set(doc(db, 'pedidos/p/participantes/ana'), miembro('ana', { totalCartas: 1 }));
-		b.set(doc(db, 'pedidos/p/participantes/ana/cartas/c'), carta());
 		await b.commit();
 	});
 });
@@ -398,313 +389,37 @@ describe('invitaciones a torneos', () => {
 	});
 });
 
-describe('pedidos', () => {
-	const org = () => base('org');
-	const P = (db: Firestore) => doc(db, 'pedidos/p');
-	it('solo lo ven quienes participan, y nadie lo lista', async () => {
-		await si(getDoc(P(ana())));
-		await no(getDoc(P(leo())));
-		await no(getDoc(P(nadie())));
-		await no(getDocs(collection(leo(), 'pedidos')));
-		await si(getDocs(query(collection(org(), 'pedidos'), where('organizadorId', '==', 'org'))));
-		await no(getDocs(collection(leo(), 'pedidos/p/participantes')));
-		await no(getDocs(collection(leo(), 'pedidos/p/participantes/ana/cartas')));
-		await no(getDocs(collectionGroup(leo(), 'participantes')));
-		await no(getDocs(query(collectionGroup(leo(), 'participantes'), where('uid', '==', 'ana'))));
-		await si(getDocs(query(collectionGroup(ana(), 'participantes'), where('uid', '==', 'ana'))));
-		await no(getDocs(collectionGroup(ana(), 'cartas')));
-	});
-	it('el link muestra lo básico sin sesión, pero los códigos no se listan ni se falsifican', async () => {
-		const snap = await si(getDoc(doc(nadie(), 'pedido_codes/pedido22')));
-		expect(Object.keys(snap.data()!).sort()).toEqual(['estado', 'nombre', 'organizadorId', 'pedidoId', 'vendedor']);
-		await no(getDocs(collection(nadie(), 'pedido_codes')));
-		await no(getDocs(collection(leo(), 'pedido_codes')));
-		await no(updateDoc(doc(leo(), 'pedido_codes/pedido22'), { nombre: 'X' }));
-		await no(updateDoc(doc(org(), 'pedido_codes/pedido22'), { estado: 'cerrado' }));
-		await no(setDoc(doc(leo(), 'pedido_codes/leoleo22'), { pedidoId: 'p', organizadorId: 'leo', nombre: 'P', vendedor: 'V', estado: 'abierto' }));
-	});
-	it('se crea a nombre propio y abierto', async () => {
-		const nuevo = (extra = {}) => pedido({ id: 'n', organizadorId: 'leo', inviteCode: 'nuevo222', creadoEn: serverTimestamp(), ...extra });
-		await no(setDoc(doc(leo(), 'pedidos/n'), nuevo({ organizadorId: 'ana' })));
-		await no(setDoc(doc(leo(), 'pedidos/n'), nuevo({ estado: 'cerrado' })));
-		await no(setDoc(doc(leo(), 'pedidos/n'), nuevo({ costoEnvio: -5 })));
-		await si(setDoc(doc(leo(), 'pedidos/n'), nuevo()));
-	});
-	it('entrar pide el código, sin abono cargado y con el pedido abierto', async () => {
-		const entrar = (extra = {}) => setDoc(doc(leo(), 'pedidos/p/participantes/leo'), miembro('leo', extra));
-		await no(entrar({ codigo: 'falso222' }));
-		await no(setDoc(doc(leo(), 'pedidos/p/participantes/leo'), { uid: 'leo', nombre: 'leo', abono: 0, listo: false, totalCartas: 0 }));
-		await no(entrar({ abono: 500 }));
-		await no(entrar({ totalCartas: 3 }));
-		await no(entrar({ ultimoCobro: {} }));
-		await no(entrar({ uid: 'ana' }));
-		await no(setDoc(doc(leo(), 'pedidos/p/participantes/mia'), miembro('mia')));
-		await no(setDoc(doc(org(), 'pedidos/p/participantes/leo'), miembro('leo')));
-		for (const cerrado of [{ estado: 'cerrado' }, { estado: 'abierto', congelado: true }]) {
-			await poner('pedidos/p', cerrado);
-			await no(entrar());
-		}
-		await poner('pedidos/p', { congelado: false });
-		await si(entrar());
-		await no(entrar());
-	});
-	it('solo el organizador cambia el estado, y en orden', async () => {
-		const pasar = (datos: object, db = org()) => updateDoc(P(db), datos);
-		await no(pasar({ congelado: true }, ana()));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }));
-		await no(pasar({ estado: 'entregado' }));
-		await no(pasar({ estado: 'en_camino', tracking: 'A', courier: 'OCA' }));
-		await no(pasar({ organizadorId: 'ana' }));
-		await si(pasar({ congelado: true }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: new Date(0) }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: -1, congelado: false, cerradoEn: serverTimestamp() }));
-		await no(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }, ana()));
-		await si(pasar({ estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() }));
-		await no(pasar({ costoEnvio: 99 }));
-		await no(pasar({ estado: 'abierto', costoEnvio: 0 }, ana()));
-		await si(pasar({ estado: 'abierto', costoEnvio: 0 }));
-		await poner('pedidos/p', { estado: 'cerrado' });
-		await no(pasar({ estado: 'en_camino', tracking: '', courier: 'OCA' }));
-		await no(pasar({ estado: 'en_camino', tracking: 'A', courier: 'Paloma' }));
-		await no(pasar({ estado: 'en_camino', tracking: 'A', courier: 'OCA' }, ana()));
-		await si(pasar({ estado: 'en_camino', tracking: 'A', courier: 'OCA' }));
-		await no(pasar({ estado: 'entregado' }, ana()));
-		await si(pasar({ estado: 'entregado' }));
-		await no(pasar({ estado: 'abierto', costoEnvio: 0 }));
-		await no(deleteDoc(P(org())));
-	});
-	it('el abono es del organizador y el listo de cada uno', async () => {
-		const ref = (db: Firestore) => doc(db, 'pedidos/p/participantes/ana');
-		await no(updateDoc(ref(ana()), { abono: 1000 }));
-		await no(updateDoc(ref(org()), { abono: -1 }));
-		await no(updateDoc(ref(org()), { listo: true }));
-		await no(updateDoc(ref(org()), { nombre: 'X' }));
-		await si(updateDoc(ref(org()), { abono: 50.5 }));
-		await no(updateDoc(ref(leo()), { listo: true }));
-		await no(updateDoc(ref(ana()), { listo: true, abono: 0 }));
-		await si(updateDoc(ref(ana()), { listo: true }));
-		await poner('pedidos/p', { estado: 'cerrado' });
-		await no(updateDoc(ref(ana()), { listo: false }));
-		await no(deleteDoc(ref(ana())));
-		await si(updateDoc(ref(org()), { abono: 60 }));
-	});
-	it('con un abono cargado no se sale, ni se vuelve a entrar en cero', async () => {
-		const ficha = doc(ana(), 'pedidos/p/participantes/ana');
-		await poner('pedidos/p/participantes/ana', { abono: 5000 });
-		await no(deleteDoc(ficha));
-		await no(setDoc(ficha, miembro('ana')));
-		await poner('pedidos/p/participantes/ana', { abono: 0 });
-		await si(deleteDoc(ficha));
-		await si(setDoc(ficha, miembro('ana')));
-	});
-	it('la cuenta de cartas no se puede falsear', async () => {
-		const ruta = (uid: string, id = '') => `pedidos/p/participantes/${uid}${id && `/cartas/${id}`}`;
-		const lote = (db: Firestore, hacer: (b: ReturnType<typeof writeBatch>) => void) => { const b = writeBatch(db); hacer(b); return b.commit(); };
-		const contar = (b: ReturnType<typeof writeBatch>, db: Firestore, cuanto: number, id: string) => b.update(doc(db, ruta('ana')), { totalCartas: increment(cuanto), ultimaCarta: id });
-		const agregar = (id: string, cuanto = 1, nombrada = id) => lote(ana(), (b) => { b.set(doc(ana(), ruta('ana', id)), carta({ id })); contar(b, ana(), cuanto, nombrada); });
-
-		// Sin contarla, contándola mal, o dos cartas con un solo aumento.
-		await no(setDoc(doc(ana(), ruta('ana', 'd')), carta({ id: 'd' })));
-		await no(agregar('d', 0));
-		await no(agregar('d', 2));
-		await no(agregar('d', -1));
-		await no(agregar('d', 1, 'c'));
-		await no(lote(ana(), (b) => { for (const id of ['d', 'e']) b.set(doc(ana(), ruta('ana', id)), carta({ id })); contar(b, ana(), 1, 'd'); }));
-		await no(lote(ana(), (b) => { for (const id of ['d', 'e']) b.set(doc(ana(), ruta('ana', id)), carta({ id })); contar(b, ana(), 2, 'd'); }));
-		// Tocar la cuenta sin tocar cartas: ni la persona ni el organizador.
-		for (const db of [ana(), org(), leo()]) for (const datos of [{ totalCartas: 0 }, { totalCartas: increment(-1), ultimaCarta: 'c' }, { totalCartas: increment(1), ultimaCarta: 'z' }, { totalCartas: deleteField() }, { ultimaCarta: 'c' }]) await no(updateDoc(doc(db, ruta('ana')), datos));
-
-		await si(agregar('d'));
-		await no(agregar('d'));
-		await no(deleteDoc(doc(ana(), ruta('ana', 'd'))));
-		await no(lote(ana(), (b) => { for (const id of ['c', 'd']) b.delete(doc(ana(), ruta('ana', id))); contar(b, ana(), -1, 'd'); }));
-		await si(lote(ana(), (b) => { b.delete(doc(ana(), ruta('ana', 'd'))); contar(b, ana(), -1, 'd'); }));
-		expect((await getDoc(doc(ana(), ruta('ana')))).data()).toMatchObject({ totalCartas: 1 });
-		// Una ficha vieja sin cuenta sigue funcionando sin ella, y no puede inventarla.
-		await poner(ruta('ana'), { totalCartas: deleteField(), ultimaCarta: deleteField() });
-		await no(agregar('e'));
-		await si(setDoc(doc(ana(), ruta('ana', 'e')), carta({ id: 'e' })));
-		await si(deleteDoc(doc(ana(), ruta('ana', 'e'))));
-		// Al salir se van todas juntas.
-		await poner(ruta('ana'), { totalCartas: 1 });
-		await si(lote(ana(), (b) => { b.delete(doc(ana(), ruta('ana'))); b.delete(doc(ana(), ruta('ana', 'c'))); }));
-	});
-	it('el organizador saca gente solo al cerrar, sin abono ni cartas, o al borrar todo el pedido', async () => {
-		const ana1 = (db: Firestore) => doc(db, 'pedidos/p/participantes/ana');
-		const cerrarSinAna = (db = org()) => {
-			const b = writeBatch(db);
-			b.update(P(db), { estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() });
-			b.delete(ana1(db));
-			return b.commit();
-		};
-		await no(deleteDoc(ana1(org())));
-		await si(updateDoc(P(org()), { congelado: true }));
-		await no(deleteDoc(ana1(org())));
-		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/ana/cartas/c')));
-		await no(deleteDoc(P(org())));
-		await poner('pedidos/p/participantes/ana', { abono: 5 });
-		await no(cerrarSinAna());
-		await poner('pedidos/p/participantes/ana', { abono: 0 });
-		// Tiene una carta cargada. Tampoco se puede bajando la cuenta o borrando la carta en el mismo envío.
-		await no(cerrarSinAna());
-		await no(updateDoc(ana1(org()), { totalCartas: 0 }));
-		const conCarta = writeBatch(org());
-		conCarta.update(P(org()), { estado: 'cerrado', costoEnvio: 10, congelado: false, cerradoEn: serverTimestamp() });
-		conCarta.delete(ana1(org()));
-		conCarta.delete(doc(org(), 'pedidos/p/participantes/ana/cartas/c'));
-		await no(conCarta.commit());
-		// Una ficha vieja sin la cuenta tampoco se saca.
-		await poner('pedidos/p/participantes/ana', { totalCartas: deleteField() });
-		await no(cerrarSinAna());
-		await poner('pedidos/p/participantes/ana', { totalCartas: 0 });
-		await no(cerrarSinAna(leo()));
-		await si(cerrarSinAna());
-		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/org')));
-	});
-	it('borrar un pedido no tiene vuelta atrás', async () => {
-		await no(updateDoc(P(ana()), { congelado: true, borrando: true }));
-		await si(updateDoc(P(org()), { congelado: true, borrando: true }));
-		await no(updateDoc(P(org()), { congelado: false }));
-		await no(updateDoc(P(org()), { congelado: false, borrando: false }));
-		await no(updateDoc(P(org()), { estado: 'cerrado', costoEnvio: 1, congelado: false, cerradoEn: serverTimestamp() }));
-		// Las cartas solo se van junto con la ficha.
-		await no(deleteDoc(doc(org(), 'pedidos/p/participantes/ana/cartas/c')));
-		const b = writeBatch(org());
-		b.delete(doc(org(), 'pedidos/p/participantes/ana'));
-		b.delete(doc(org(), 'pedidos/p/participantes/ana/cartas/c'));
-		await si(b.commit());
-		await si(deleteDoc(P(org())));
-	});
-	it('cada uno toca solo sus cartas, válidas y con el pedido abierto', async () => {
-		const C = 'pedidos/p/participantes/ana/cartas/c';
-		for (const malo of [{ cantidad: -3, subtotal: -0.3 }, { cantidad: 0, subtotal: 0 }, { cantidad: 1.5, subtotal: 1.5 * 0.1 }, { precioUnitario: -1, subtotal: -3 }, { subtotal: 0 }, { cantidad: 1000, subtotal: 1000 * 0.1 }, { imagen: 'javascript:alert(1)' }, { imagen: 'https://otro.com/x.jpg' }, { imagen: 'https://images.ygoprodeck.com.otro.com/x.jpg' }, { extra: 1 }]) {
-			await no(setDoc(doc(ana(), C), carta(malo)));
-		}
-		await si(setDoc(doc(ana(), C), carta({ cantidad: 7, precioUnitario: 1234.56, subtotal: 7 * 1234.56 })));
-		await si(setDoc(doc(ana(), C), carta({ imagen: '' })));
-		// Una carta vieja con otra imagen se puede seguir editando, pero no cambiar a una ajena.
-		await poner(C, { imagen: 'https://vieja.com/x.jpg' });
-		await si(setDoc(doc(ana(), C), carta({ imagen: 'https://vieja.com/x.jpg', cantidad: 1, subtotal: 0.1 })));
-		await no(setDoc(doc(ana(), C), carta({ imagen: 'https://otra.com/x.jpg' })));
-		for (const db of [org(), leo()]) {
-			await no(setDoc(doc(db, C), carta()));
-			await no(deleteDoc(doc(db, C)));
-		}
-		await no(setDoc(doc(leo(), 'pedidos/p/participantes/leo/cartas/c'), carta()));
-		await si(getDoc(doc(org(), C)));
-		for (const fijo of [{ congelado: true }, { congelado: false, estado: 'cerrado' }]) {
-			await poner('pedidos/p', fijo);
-			await no(setDoc(doc(ana(), C), carta()));
-			await no(deleteDoc(doc(ana(), C)));
-			await no(deleteDoc(doc(org(), C)));
-		}
-	});
-});
-
-describe('avisos de pedidos', () => {
-	const org = () => base('org');
-	const invitacion = (extra = {}) => ({ pedidoId: 'p', pedidoNombre: 'P', remitenteId: 'org', friendshipId: 'vieja2', tipo: 'invitacion_pedido', inviteCode: 'pedido22', organizadorNombre: 'Org', leida: false, creadaEn: serverTimestamp(), ...extra });
-	const cobro = (extra = {}) => ({ pedidoId: 'p', pedidoNombre: 'P', remitenteId: 'org', tipo: 'cobro', subtotalCartas: 1, costoEnvioPropio: 1, total: 2, abono: 0, restante: 2, leida: false, creadaEn: serverTimestamp(), ...extra });
-	/** Manda un cobro como lo hace la app: el aviso y la anotación en la ficha, juntos. */
-	const cobrar = (datos: ReturnType<typeof cobro>, db = org(), uid = 'ana', id = 'cobro_p', anotado: object = {}) => {
-		const b = writeBatch(db);
-		const { subtotalCartas, costoEnvioPropio, total, abono, restante } = datos;
-		b.set(doc(db, 'notificaciones_pedido', uid, 'items', id), datos);
-		b.update(doc(db, 'pedidos/p/participantes', uid), { ultimoCobro: { subtotalCartas, costoEnvioPropio, total, abono, restante, en: serverTimestamp(), ...anotado } });
-		return b.commit();
-	};
-	const cerrarOtraVez = () => sinReglas((db) => updateDoc(doc(db, 'pedidos/p'), { estado: 'cerrado', cerradoEn: serverTimestamp() }));
-	it('la invitación la manda el organizador a un amigo, una vez', async () => {
-		const mandar = (db: Firestore, datos: object, uid = 'ana') => setDoc(doc(db, 'notificaciones_pedido', uid, 'items/inv_p'), datos);
-		await no(mandar(leo(), invitacion()));
-		await no(mandar(leo(), invitacion({ remitenteId: 'leo' })));
-		await no(mandar(org(), invitacion(), 'leo'));
-		await no(mandar(org(), invitacion({ inviteCode: 'falso222' })));
-		await no(mandar(org(), invitacion({ pedidoNombre: 'Premio' })));
-		await si(mandar(org(), invitacion()));
-		await no(mandar(org(), invitacion()));
-	});
-	it('el cobro y la llegada van solo a participantes, en su momento y una vez', async () => {
-		const mandar = (db: Firestore, datos: { tipo: string; pedidoId: string }, uid = 'ana', id = `${datos.tipo}_${datos.pedidoId}`) => setDoc(doc(db, 'notificaciones_pedido', uid, 'items', id), datos);
-		const llegada = { pedidoId: 'p', pedidoNombre: 'P', remitenteId: 'org', tipo: 'llegada', leida: false, creadaEn: serverTimestamp() };
-		await no(cobrar(cobro()));
-		await poner('pedidos/p', { costoEnvio: 10 });
-		await cerrarOtraVez();
-		await no(cobrar(cobro(), ana(), 'org'));
-		await no(cobrar(cobro(), org(), 'leo'));
-		await no(cobrar(cobro({ tipo: 'premio' })));
-		await no(mandar(org(), llegada));
-		await no(cobrar(cobro(), org(), 'ana', 'otro_id'));
-		// Sin anotarlo en la ficha, o anotando otra cosa, tampoco.
-		await no(mandar(org(), cobro()));
-		await no(cobrar(cobro(), org(), 'ana', 'cobro_p', { total: 1 }));
-		await no(cobrar(cobro(), org(), 'ana', 'cobro_p', { en: new Date(0) }));
-		await si(cobrar(cobro()));
-		await no(cobrar(cobro()));
-		await poner('pedidos/p', { estado: 'entregado' });
-		await si(mandar(org(), llegada));
-		await no(mandar(org(), llegada));
-	});
-	it('borrar un cobro no deja que lo repitan; un cierre nuevo con otro monto sí avisa', async () => {
-		const aviso = (db: Firestore) => doc(db, 'notificaciones_pedido/ana/items/cobro_p');
-		const ficha = doc(org(), 'pedidos/p/participantes/ana');
-		await poner('pedidos/p', { costoEnvio: 10 });
-		await cerrarOtraVez();
-		await si(cobrar(cobro()));
-		await si(deleteDoc(aviso(ana())));
-		const otro = cobro({ subtotalCartas: 5, total: 6, restante: 6 });
-		await no(cobrar(cobro()));
-		await no(cobrar(otro));
-		await no(setDoc(aviso(org()), cobro()));
-		for (const datos of [{ ultimoCobro: deleteField() }, { ultimoCobro: {} }, { ultimoCobro: { en: new Date(0) } }]) await no(updateDoc(ficha, datos));
-		await cerrarOtraVez();
-		await no(cobrar(cobro()));
-		await no(cobrar(otro, ana()));
-		await si(cobrar(otro));
-		await no(cobrar(otro));
-		await cerrarOtraVez();
-		await si(cobrar(cobro()));
-	});
-	it('el organizador retira un cobro solo de quien ya no participa', async () => {
-		const aviso = (db: Firestore, id = 'cobro_p') => doc(db, 'notificaciones_pedido/ana/items', id);
-		await sinReglas(async (db) => {
-			await setDoc(aviso(db), cobro());
-			await setDoc(aviso(db, 'llegada_p'), cobro({ tipo: 'llegada' }));
-			await setDoc(aviso(db, 'cobro_q'), cobro({ remitenteId: 'leo' }));
+describe('datos viejos de pedidos grupales', () => {
+	// La función ya no existe, pero sus datos siguen guardados y tienen emails.
+	const RUTAS = ['pedidos/p', 'pedidos/p/participantes/ana', 'pedidos/p/participantes/ana/cartas/c', 'pedido_codes/pedido22', 'notificaciones_pedido/ana/items/cobro_p'];
+	const quienes = { 'sin sesión': nadie, 'quien participa': ana, 'quien organiza': () => base('org'), 'otra persona': leo };
+	beforeEach(() => sinReglas(async (db) => {
+		await setDoc(doc(db, RUTAS[0]), { id: 'p', nombre: 'P', organizadorId: 'org', estado: 'abierto', inviteCode: 'pedido22' });
+		await setDoc(doc(db, RUTAS[1]), { uid: 'ana', nombre: 'Ana', email: email('ana'), abono: 0 });
+		await setDoc(doc(db, RUTAS[2]), { id: 'c', nombre: 'Kuriboh', uid: 'ana' });
+		await setDoc(doc(db, RUTAS[3]), { pedidoId: 'p', organizadorId: 'org' });
+		await setDoc(doc(db, RUTAS[4]), { pedidoId: 'p', tipo: 'cobro', remitenteId: 'org', leida: false });
+	}));
+	for (const [nombre, quien] of Object.entries(quienes)) {
+		it(`${nombre}: no lee ni escribe nada`, async () => {
+			const db = quien();
+			for (const ruta of RUTAS) {
+				await no(getDoc(doc(db, ruta)));
+				await no(updateDoc(doc(db, ruta), { nombre: 'X' }));
+				await no(setDoc(doc(db, ruta), { nombre: 'X' }));
+				await no(deleteDoc(doc(db, ruta)));
+				await no(setDoc(doc(db, ruta + '-nuevo'), { uid: 'ana', organizadorId: 'org' }));
+				await no(getDocs(collection(db, ruta.slice(0, ruta.lastIndexOf('/')))));
+			}
 		});
-		await no(deleteDoc(aviso(org())));
-		await sinReglas((db) => deleteDoc(doc(db, 'pedidos/p/participantes/ana')));
-		await no(deleteDoc(aviso(leo())));
-		await no(deleteDoc(aviso(nadie())));
-		await no(deleteDoc(aviso(org(), 'llegada_p')));
-		await no(deleteDoc(aviso(org(), 'cobro_q')));
-		await si(deleteDoc(aviso(org())));
-		// Si ya no estaba, no pasa nada.
-		await si(deleteDoc(aviso(org())));
-	});
-	it('las cuentas del cobro cierran, con tolerancia de centavos', async () => {
-		await poner('pedidos/p', { costoEnvio: 10 });
-		await cerrarOtraVez();
-		await poner('pedidos/p/participantes/ana', { abono: 4 });
-		const bien = { subtotalCartas: 20, costoEnvioPropio: 3.333333, total: 23.333333, abono: 4, restante: 19.33 };
-		const mandar = (extra: object) => cobrar(cobro({ ...bien, ...extra }));
-		for (const malo of [{ abono: 0, restante: 23.33 }, { total: 1_000_000_000 }, { total: 23.4, restante: 19.4 }, { restante: 25 }, { restante: 0 }, { restante: -1 }, { total: -2 }, { total: NaN, restante: NaN }, { costoEnvioPropio: 11, total: 31, restante: 27 }]) await no(mandar(malo));
-		await si(mandar({}));
-		// Si ya pagó de más, no debe nada.
-		await poner('pedidos/p/participantes/ana', { abono: 50 });
-		await cerrarOtraVez();
-		await si(mandar({ abono: 50, restante: 0 }));
-	});
-	it('solo los lee su dueño', async () => {
-		await sinReglas((db) => setDoc(doc(db, 'notificaciones_pedido/ana/items/x'), cobro()));
-		await no(getDocs(collection(org(), 'notificaciones_pedido/ana/items')));
-		await si(getDocs(collection(ana(), 'notificaciones_pedido/ana/items')));
-		await no(updateDoc(doc(ana(), 'notificaciones_pedido/ana/items/x'), { total: 0 }));
-		await si(updateDoc(doc(ana(), 'notificaciones_pedido/ana/items/x'), { leida: true }));
-		await no(deleteDoc(doc(org(), 'notificaciones_pedido/ana/items/x')));
-		await si(deleteDoc(doc(ana(), 'notificaciones_pedido/ana/items/x')));
-	});
+		it(`${nombre}: tampoco con filtros ni buscando en todos los pedidos a la vez`, async () => {
+			const db = quien();
+			await no(getDocs(query(collection(db, 'pedidos'), where('organizadorId', '==', 'org'))));
+			for (const grupo of ['pedidos', 'participantes', 'cartas', 'items', 'pedido_codes']) await no(getDocs(collectionGroup(db, grupo)));
+			for (const uid of ['ana', 'org']) await no(getDocs(query(collectionGroup(db, 'participantes'), where('uid', '==', uid))));
+			await no(getDocs(query(collectionGroup(db, 'participantes'), where('email', '==', email('ana')))));
+		});
+	}
 });
 
 it('lo que no está previsto queda cerrado', async () => {
