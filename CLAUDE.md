@@ -56,7 +56,7 @@ Todo cambio de permisos lleva su caso permitido y su caso denegado en `frontend/
 - `registration` → `playing` → `completed`. Al empezar se cierra la inscripción y se fija el formato.
 - Para avanzar no puede haber resultados pendientes. El avance manda la ronda que se ve en pantalla: un doble clic no crea dos.
 - Volver atrás borra la ronda actual y rehace la tabla. Desde la ronda 1 vuelve a la inscripción.
-- Se puede corregir cualquier ronda mientras el torneo está en curso. No se vuelven a emparejar las rondas siguientes.
+- Se puede corregir cualquier ronda mientras el torneo está en curso, eligiéndola en la pestaña Partidas; las partidas viejas se leen solo al elegirlas. No se vuelven a emparejar las rondas siguientes.
 - Un torneo finalizado no se modifica, solo se borra. Uno en curso no se borra.
 - Borrar elimina también jugadores, inscripciones, rondas, partidas y código.
 
@@ -67,12 +67,14 @@ Sigue el reglamento oficial de Yu-Gi-Oh (KDE-US Tournament Policy 2.5). Qué sal
 - Desempate, en orden: % de victorias de los rivales, % de los rivales de los rivales, suma de los cuadrados de las rondas perdidas y partido entre ellos. Si nada los separa, comparten el puesto.
 - No hay top cut: gana el primero de la tabla al terminar las rondas.
 - La tabla se calcula **siempre** desde las partidas. Lo que se guarda en cada jugador es una copia que se rehace al terminar cada ronda.
-- Emparejar: nadie queda sin partida; un solo BYE y solo si son impares; no repetir rival; no repetir BYE; puntajes parecidos. En ese orden.
+- Emparejar (`parejas.ts` busca siempre la mejor combinación, no una aproximada), en orden: nadie queda sin partida y hay un solo BYE, solo si son impares; no repetir rival mientras haya forma de evitarlo; no repetir BYE, y que le toque a quien tiene menos puntos; juntar puntajes parecidos (la menor suma de diferencias al cuadrado). Sin drops y dentro de las rondas previstas nunca se repite un rival.
 - El juez elige quién ganó o doble derrota; no se deduce del marcador. BO3: gana quien llega a 2 duelos, y la doble derrota acepta 0-0, 1-0, 0-1 o 1-1. BO1 (casual, no oficial): 1-0, 0-1, o doble derrota 0-0.
 
 ## Ciclo de vida del pedido
 - `abierto` → `cerrado` → `en_camino` → `entregado`. De `cerrado` se puede volver a `abierto`.
 - Cerrar congela el pedido, lee todas las cartas y calcula. Si falla una lectura, no se cierra.
+- Quien no cargó cartas sale del pedido al cerrar. Si tiene un abono, el cierre pide confirmación y la persona queda, para no perder el registro de lo que hay que devolverle.
+- Un pedido con `borrando` no tiene vuelta atrás: solo se puede terminar de borrar.
 - Cada uno paga sus cartas más el envío dividido en partes iguales. El cobro descuenta el abono.
 
 ## Cuidar el cupo gratuito

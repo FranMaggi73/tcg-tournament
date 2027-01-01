@@ -140,6 +140,29 @@ export function subscribeToMatches(tournamentId: string, roundDocId: string, cal
 }
 
 /**
+ * Sigue las partidas de una ronda por vez. Al cambiar de ronda o soltar, corta lo anterior, incluso si todavía
+ * se estaba buscando el id de la ronda: así no queda una suscripción abierta después de salir de la página.
+ */
+export function followMatches(tournamentId: string, callback: (matches: Match[]) => void) {
+	let turn = 0;
+	let unsubscribe: (() => void) | undefined;
+	function stop() {
+		turn++;
+		unsubscribe?.();
+		unsubscribe = undefined;
+	}
+	return {
+		stop,
+		async follow(findRoundId: () => Promise<string>) {
+			stop();
+			const mine = turn;
+			const roundId = await findRoundId();
+			if (roundId && mine === turn) unsubscribe = subscribeToMatches(tournamentId, roundId, callback);
+		}
+	};
+}
+
+/**
  * Subscribes to real-time updates of players for a tournament.
  */
 export function subscribeToPlayers(tournamentId: string, callback: (players: Player[]) => void) {

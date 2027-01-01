@@ -4,7 +4,7 @@ import { abrirEntorno, base, cerrarEntorno, como, email, sesion, sinReglas } fro
 
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { getTournamentsByPlayer } = await import('$lib/services/tournament');
+const { findRound, followMatches, getTournamentsByPlayer } = await import('$lib/services/tournament');
 const { computeStandings } = await import('$lib/torneo/suizo');
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
@@ -151,6 +151,15 @@ describe('recorrido completo', () => {
 });
 
 describe('dos pestañas a la vez', () => {
+	it('16 resultados guardados en el mismo instante entran todos', async () => {
+		const { id } = await crear(32);
+		await tournamentApi.advanceRound(id, 0);
+		const [ronda] = await leerRondas(id);
+		const intentos = await Promise.allSettled(ronda.partidas.map((m) => tournamentApi.submitMatchResult(id, ronda.id, m.id, 'player1', 2, 0)));
+		expect(intentos.filter((r) => r.status === 'rejected').map((r) => String((r as PromiseRejectedResult).reason))).toEqual([]);
+		expect((await leerRondas(id))[0].pending).toBe(0);
+		await verificarTabla(id);
+	}, 60_000);
 	it('avanzar dos veces genera una sola ronda', async () => {
 		const { id } = await crear(8);
 		const intentos = await Promise.allSettled([1, 2, 3].map(() => tournamentApi.advanceRound(id, 0)));
@@ -169,6 +178,58 @@ describe('dos pestañas a la vez', () => {
 		expect((await leerRondas(id))[0].pending).toBe(0);
 		expect((await leerJugadores(id)).map((j) => j.totalScore).sort()).toEqual([0, 0, 0, 0, 3, 3, 3, 3]);
 		await verificarTabla(id);
+	});
+});
+
+describe('partidas en pantalla', () => {
+	it('se corrige una ronda pasada sin tocar la actual, y la tabla cambia en el momento', async () => {
+		const { id } = await crear(6);
+		await tournamentApi.advanceRound(id, 0);
+		await jugarRonda(id);
+		await tournamentApi.advanceRound(id, 1);
+		const [, actual] = await leerRondas(id);
+
+		const vistas: Match[][] = [];
+		const elegida = followMatches(id, (m) => vistas.push(m));
+		await elegida.follow(async () => (await findRound(id, 1))!.id);
+		await vi.waitFor(() => expect(vistas).toHaveLength(1));
+		const ganada = vistas[0].find((m) => m.player2Id !== 'BYE' && m.winnerId === m.player1Id)!;
+		await tournamentApi.submitMatchResult(id, ganada.roundId, ganada.id, 'player2', 0, 2);
+		await vi.waitFor(() => expect(vistas.at(-1)!.find((m) => m.id === ganada.id)).toMatchObject({ winnerId: ganada.player2Id }));
+		elegida.stop();
+
+		const porId = Object.fromEntries((await leerJugadores(id)).map((j) => [j.id, j.totalScore]));
+		expect([porId[ganada.player1Id], porId[ganada.player2Id]]).toEqual([0, 3]);
+		await verificarTabla(id);
+		expect((await leerRondas(id))[1]).toEqual(actual);
+		expect(await leerTorneo(id)).toMatchObject({ status: 'playing', currentRound: 2, currentRoundId: actual.id });
+	});
+	it('salir de la página o cambiar de ronda mientras se busca el id no deja nada abierto', async () => {
+		const { id } = await crear(4);
+		await tournamentApi.advanceRound(id, 0);
+		const [ronda] = await leerRondas(id);
+		const vistas: Match[][] = [];
+		const seguidor = followMatches(id, (m) => vistas.push(m));
+		const buscando = () => { let listo!: (id: string) => void; return { id: new Promise<string>((r) => { listo = r; }), listo }; };
+
+		const lenta = buscando();
+		const saliendo = seguidor.follow(() => lenta.id);
+		seguidor.stop();
+		lenta.listo(ronda.id);
+		await saliendo;
+		await tournamentApi.submitMatchResult(id, ronda.id, ronda.partidas[0].id, 'player1', 2, 0);
+		await new Promise((r) => setTimeout(r, 300));
+		expect(vistas).toEqual([]);
+
+		// Elegir otra ronda antes de que llegue la primera: vale solo la última.
+		const vieja = buscando();
+		const primera = seguidor.follow(() => vieja.id);
+		await seguidor.follow(async () => ronda.id);
+		vieja.listo('otra-ronda');
+		await primera;
+		await vi.waitFor(() => expect(vistas.at(-1)).toHaveLength(2));
+		expect(vistas.every((v) => v.length === 2)).toBe(true);
+		seguidor.stop();
 	});
 });
 

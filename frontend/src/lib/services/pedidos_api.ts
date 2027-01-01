@@ -22,6 +22,13 @@ import type { Carta, Participante, Pedido } from '$lib/types/pedidos';
 
 type DatosCarta = Pick<Carta, 'nombre' | 'imagen' | 'cardId' | 'cantidad' | 'precioUnitario'> & { rareza?: string };
 
+/** Hay gente con plata adelantada y sin cartas: se cierra solo si el organizador lo confirma. */
+export class AbonosSinCartas extends AvisoError {
+	constructor(readonly personas: Pick<Participante, 'uid' | 'nombre' | 'abono'>[]) {
+		super('Hay abonos de gente que no tiene cartas. Confirmá si querés cerrar igual.');
+	}
+}
+
 export interface PedidoPublico {
 	pedidoId: string;
 	nombre: string;
@@ -218,8 +225,9 @@ export const pedidosApi = {
 	/**
 	 * Cierra el pedido. Primero lo congela para que nadie cambie cartas a mitad de la cuenta; si algo falla, lo descongela
 	 * y queda abierto. Devuelve cuántos avisos de cobro no salieron.
+	 * Si alguien sin cartas tiene un abono, tira `AbonosSinCartas` salvo que su uid venga en `abonosVistos`.
 	 */
-	cerrarPedido: (id: string, costoEnvio: number) =>
+	cerrarPedido: (id: string, costoEnvio: number, abonosVistos: string[] = []) =>
 		accion(async () => {
 			if (!montoValido(costoEnvio)) throw new AvisoError('El costo de envío no puede ser negativo.');
 			const p = await leerMio(id);
@@ -236,6 +244,8 @@ export const pedidosApi = {
 				const sinCartas = participantes.filter((q) => cartas[q.uid].length === 0 && !q.abono && q.uid !== p.organizadorId);
 				const quedan = participantes.filter((q) => !sinCartas.includes(q));
 				if (!quedan.some((q) => cartas[q.uid].length > 0)) throw new AvisoError('Ningún participante tiene cartas cargadas.');
+				const conAbono = quedan.filter((q) => cartas[q.uid].length === 0 && q.abono > 0 && q.uid !== p.organizadorId);
+				if (conAbono.some((q) => !abonosVistos.includes(q.uid))) throw new AbonosSinCartas(conAbono);
 
 				const batch = writeBatch(db);
 				batch.update(pedidoRef(id), { estado: 'cerrado', costoEnvio, congelado: false, cerradoEn: serverTimestamp() });
@@ -258,7 +268,7 @@ export const pedidosApi = {
 			}
 		}),
 
-	/** Si un cierre o un borrado quedó por la mitad, el pedido sigue congelado: lo destraba el organizador al entrar. */
+	/** Si un cierre quedó por la mitad, el pedido sigue congelado: lo destraba el organizador al entrar. Un borrado no se destraba. */
 	descongelar: (id: string) => accion(() => updateDoc(pedidoRef(id), { congelado: false })),
 
 	reabrirPedido: (id: string) =>

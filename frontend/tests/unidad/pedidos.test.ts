@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cartaValida, montoValido, resumir } from '$lib/pedidos/calculos';
+import { abonoEscrito, cartaValida, montoValido, resumir } from '$lib/pedidos/calculos';
 
 const gente = [{ uid: 'org', nombre: 'Org', abono: 0 }, { uid: 'ana', nombre: 'Ana', abono: 50 }, { uid: 'leo', nombre: 'Leo', abono: 0 }];
 const cartas = { org: [{ cantidad: 2, precioUnitario: 10 }], ana: [{ cantidad: 3, precioUnitario: 20.5 }, { cantidad: 1, precioUnitario: 1 }], leo: [] };
@@ -18,6 +18,11 @@ describe('cuentas del pedido', () => {
 		const tres = ['a', 'b', 'c'].map((uid) => ({ uid, nombre: uid, abono: 34.33 }));
 		const una = { a: [{ cantidad: 1, precioUnitario: 1 }], b: [{ cantidad: 1, precioUnitario: 1 }], c: [{ cantidad: 1, precioUnitario: 1 }] };
 		expect(resumir({ estado: 'cerrado', costoEnvio: 100 }, tres, una).map((x) => x.restante)).toEqual([0, 0, 0]);
+	});
+	it('guardar el abono sin tocar el campo deja el que estaba, no lo pone en 0', () => {
+		expect(abonoEscrito(undefined, 800)).toBe(800);
+		expect([abonoEscrito('0', 800), abonoEscrito('12.5', 800)]).toEqual([0, 12.5]);
+		expect(['', ' ', '-1', 'abc'].map((t) => abonoEscrito(t, 800))).toEqual([null, null, null, null]);
 	});
 	it('rechaza cantidades y montos inválidos', () => {
 		const c = (cantidad: number, precioUnitario: number) => cartaValida({ cantidad, precioUnitario });

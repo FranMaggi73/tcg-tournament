@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BYE, calculateTotalRounds, compareStandings, computeStandings, generatePairings, isValidResult, outcomeOf, type Outcome, type Pairing, type PlayedMatch, type PlayedRound } from '$lib/torneo/suizo';
+import { cheapestPairs } from '$lib/torneo/parejas';
 
 /** Azar repetible, para que una falla se pueda volver a ver. */
 function seeded(seed: number) {
@@ -22,7 +23,7 @@ const rounds = (...lists: string[]): PlayedRound[] =>
 			return match(a, b, m.includes('>') ? a : '');
 		})
 	}));
-const pairKey = (p: Pairing) => [p.player1Id, p.player2Id].sort().join('|');
+const pairKey = (p: Pick<Pairing, 'player1Id' | 'player2Id'>) => [p.player1Id, p.player2Id].sort().join('|');
 const level = (names: string[]) => names.map((id) => ({ id, points: 0 }));
 
 /** Menor cantidad de revanchas posible, probando todas las formas. Solo para pocos jugadores. */
@@ -32,6 +33,33 @@ function fewestRematches(names: string[], played: Set<string>): number {
 	const [first, ...rest] = names;
 	return Math.min(...rest.map((rival) => (played.has([first, rival].sort().join('|')) ? 1 : 0) + fewestRematches(rest.filter((x) => x !== rival), played)));
 }
+type Player = { id: string; points: number };
+type Played = Pick<PlayedMatch, 'player1Id' | 'player2Id'>[];
+/**
+ * Lo que hay que minimizar, en orden: revanchas, veces que ya tuvo BYE quien lo recibe, puntos de esa persona,
+ * partidas previas entre quienes repiten, y suma de las diferencias de puntos al cuadrado.
+ */
+function quality(pairs: Pairing[], players: Player[], history: Played): number[] {
+	const points = new Map(players.map((p) => [p.id, p.points]));
+	const times = (p: Pairing) => history.filter((m) => pairKey(m) === pairKey(p)).length;
+	const games = pairs.filter((p) => p.player2Id !== BYE);
+	const bye = pairs.find((p) => p.player2Id === BYE);
+	return [
+		games.filter((p) => times(p) > 0).length,
+		bye ? times(bye) : 0,
+		bye ? points.get(bye.player1Id)! : 0,
+		games.reduce((sum, p) => sum + times(p), 0),
+		games.reduce((sum, p) => sum + (points.get(p.player1Id)! - points.get(p.player2Id)!) ** 2, 0)
+	];
+}
+/** Todas las formas de emparejar. Con 10 jugadores son 945. */
+function allPairings(names: string[]): Pairing[][] {
+	if (names.length % 2 === 1) return allPairings([BYE, ...names]).map((way) => way.map((p) => (p.player1Id === BYE ? { player1Id: p.player2Id, player2Id: BYE } : p)));
+	if (names.length === 0) return [[]];
+	const [first, ...rest] = names;
+	return rest.flatMap((rival) => allPairings(rest.filter((x) => x !== rival)).map((way) => [{ player1Id: first, player2Id: rival }, ...way]));
+}
+const compareLists = (a: number[], b: number[]) => a.map((v, i) => v - b[i]).find((d) => d !== 0) ?? 0;
 /** Cada activo aparece una vez, y hay un BYE solo si son impares. */
 function expectComplete(pairings: Pairing[], names: string[]) {
 	const seen = pairings.flatMap((p) => [p.player1Id, p.player2Id]).filter((id) => id !== BYE);
@@ -230,6 +258,75 @@ describe('emparejamientos', () => {
 	});
 });
 
+describe('el mejor cruce posible', () => {
+	it('en torneos de hasta 10 jugadores, con drops y rondas de más, ninguna otra combinación es mejor', () => {
+		const random = seeded(2026);
+		const ways = new Map<string, Pairing[][]>();
+		let checked = 0;
+		const worse: { got: number[]; best: number[] }[] = [];
+		for (let event = 0; event < 250; event++) {
+			const size = 3 + (event % 8);
+			let active = ids(size);
+			const played: PlayedRound[] = [];
+			for (let roundNumber = 1; roundNumber <= calculateTotalRounds(size) + 2 && active.length > 1; roundNumber++) {
+				const table = computeStandings(ids(size), played);
+				const players = active.map((id) => ({ id, points: table[id].totalScore }));
+				const history = played.flatMap((r) => r.matches);
+				const pairings = generatePairings(players, history, random);
+				expectComplete(pairings, active);
+				if (!ways.has(active.join())) ways.set(active.join(), allPairings(active));
+				const best = ways.get(active.join())!.map((way) => quality(way, players, history)).reduce((a, b) => (compareLists(b, a) < 0 ? b : a));
+				const got = quality(pairings, players, history);
+				checked++;
+				if (compareLists(got, best) !== 0) worse.push({ got, best });
+				played.push({ roundNumber, matches: pairings.map((p) => match(p.player1Id, p.player2Id, [p.player1Id, p.player2Id, ''][Math.floor(random() * 2.3)])) });
+				if (random() < 0.4) active = active.filter((_, i) => i !== Math.floor(random() * active.length));
+			}
+		}
+		expect(checked).toBeGreaterThan(900);
+		expect(worse).toEqual([]);
+	}, 30_000);
+	it('con 2 a 12 personas y costos al azar, encuentra siempre el total más barato', () => {
+		const random = seeded(7);
+		for (let round = 0; round < 1000; round++) {
+			const n = 2 + 2 * (round % 6);
+			const highest = [1, 3, 20, 1000][round % 4];
+			const costs = Array.from({ length: n }, () => Array.from({ length: n }, () => Math.floor(random() * (highest + 1))));
+			const cost = (a: number, b: number) => costs[Math.min(a, b)][Math.max(a, b)];
+			// Por conjuntos: lo más barato para juntar a los que marca cada número en binario.
+			const best = [0];
+			for (let set = 1; set < 2 ** n; set++) {
+				best[set] = Infinity;
+				const first = Math.log2(set & -set);
+				for (let b = first + 1; b < n; b++) if (set & (1 << b)) best[set] = Math.min(best[set], cost(first, b) + best[set ^ (1 << first) ^ (1 << b)]);
+			}
+			const mates = cheapestPairs(n, cost);
+			expect(mates.every((m, i) => m !== i && mates[m] === i)).toBe(true);
+			expect(mates.reduce((sum, m, i) => sum + (i < m ? cost(i, m) : 0), 0)).toBe(best[2 ** n - 1]);
+		}
+	});
+	it('sin drops y dentro de las rondas previstas nunca se repite un rival ni el BYE', () => {
+		const repeated: string[] = [];
+		for (const size of [...Array.from({ length: 39 }, (_, i) => i + 2), 63, 64]) {
+			for (let seed = 0; seed < (size <= 16 ? 40 : 4); seed++) {
+				const random = seeded(size * 1000 + seed);
+				const seen = new Set<string>();
+				const played: PlayedRound[] = [];
+				for (let roundNumber = 1; roundNumber <= calculateTotalRounds(size); roundNumber++) {
+					const table = computeStandings(ids(size), played);
+					const pairings = generatePairings(ids(size).map((id) => ({ id, points: table[id].totalScore })), played.flatMap((r) => r.matches), random);
+					for (const key of pairings.map(pairKey)) {
+						if (seen.has(key)) repeated.push(`${size} jugadores, ronda ${roundNumber}: ${key}`);
+						seen.add(key);
+					}
+					played.push({ roundNumber, matches: pairings.map((p) => match(p.player1Id, p.player2Id, [p.player1Id, p.player2Id, ''][Math.floor(random() * 2.2)])) });
+				}
+			}
+		}
+		expect(repeated).toEqual([]);
+	}, 30_000);
+});
+
 describe('torneos completos simulados', () => {
 	for (const size of [2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 16, 17, 24, 31, 32, 33, 64, 65]) {
 		it(`${size} jugadores, con y sin drops`, () => {
@@ -243,10 +340,6 @@ describe('torneos completos simulados', () => {
 					const history = played.flatMap((r) => r.matches);
 					const pairings = generatePairings(active.map((id) => ({ id, points: table[id].totalScore })), history, random);
 					expectComplete(pairings, active);
-					if (size > 4 && !drops) {
-						const before = new Set(history.map(pairKey));
-						expect(pairings.filter((p) => before.has(pairKey(p)))).toEqual([]);
-					}
 					played.push({ roundNumber: round, matches: pairings.map((p) => match(p.player1Id, p.player2Id, [p.player1Id, p.player2Id, ''][Math.floor(random() * 3)])) });
 					if (drops && active.length > 3) active = active.filter((_, i) => i !== Math.floor(random() * active.length));
 				}

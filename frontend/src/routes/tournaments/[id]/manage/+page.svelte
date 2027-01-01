@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { subscribeToTournament, subscribeToMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
+	import { subscribeToTournament, followMatches, findRound, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import type { Tournament, Match, Player } from '$lib/types/firebase';
 	import ParticipantManager from '$lib/components/tournaments/ParticipantManager.svelte';
@@ -12,11 +12,15 @@
 	let tournament = $state<Tournament | null>(null);
 	let matches = $state<Match[]>([]);
 	let players = $state<Player[]>([]);
-	let currentRoundDocId = $state<string>('');
 	let inviteCode = $state('');
 	let isRollingBack = $state(false);
 	let unsubscribeTournament: () => void;
-	let unsubscribeMatches: () => void;
+	const tournamentId = untrack(() => data.tournamentId);
+	const currentMatches = followMatches(tournamentId, (updatedM) => { matches = updatedM; });
+	// Ronda pasada elegida para mirar o corregir; 0 es la actual. Sus partidas se leen solo mientras está elegida.
+	let pastRound = $state(0);
+	let pastMatches = $state<Match[] | null>(null);
+	const chosenMatches = followMatches(tournamentId, (updatedM) => { pastMatches = updatedM; });
 	let unsubscribePlayers: () => void;
 	let activeTab = $state('settings');
 	let isInviteModalOpen = $state(false);
@@ -49,19 +53,13 @@
 			// la ronda realmente cambió, no en cada snapshot de Firestore.
 			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
 				lastProcessedRound = roundKey;
-				const roundId = await currentRoundId(updatedT);
-				if (roundId && lastProcessedRound === roundKey) {
-					if (unsubscribeMatches) unsubscribeMatches();
-					currentRoundDocId = roundId;
-					unsubscribeMatches = subscribeToMatches(data.tournamentId, roundId, (updatedM) => {
-						matches = updatedM;
-					});
-				}
+				chooseRound(0);
+				await currentMatches.follow(() => currentRoundId(updatedT));
 			} else if (updatedT.currentRound === 0) {
 				lastProcessedRound = null;
-				unsubscribeMatches?.();
+				currentMatches.stop();
+				chooseRound(0);
 				matches = [];
-				currentRoundDocId = '';
 			}
 		});
 
@@ -72,9 +70,28 @@
 
 	onDestroy(() => {
 		if (unsubscribeTournament) unsubscribeTournament();
-		if (unsubscribeMatches) unsubscribeMatches();
+		currentMatches.stop();
+		chosenMatches.stop();
 		if (unsubscribePlayers) unsubscribePlayers();
 	});
+
+	async function chooseRound(round: number) {
+		pastRound = round;
+		pastMatches = null;
+		chosenMatches.stop();
+		if (round === 0) return;
+		try {
+			await chosenMatches.follow(async () => {
+				const found = await findRound(tournamentId, round);
+				if (!found) throw new Error('no existe');
+				return found.id;
+			});
+		} catch {
+			if (pastRound !== round) return;
+			pastRound = 0;
+			alert(`No se pudo leer la ronda ${round}. Probá de nuevo.`);
+		}
+	}
 
 	async function handleUpdate(changes: { name?: string; format?: 'BO1' | 'BO3' }) {
 		if (!tournament) return;
@@ -335,12 +352,34 @@
 					<ParticipantManager {tournament} {players} />
 				{:else if activeTab === 'matches'}
 					<div class="space-y-6">
-						{#if currentRoundDocId}
+						{#if tournament.currentRound > 1}
+							<div class="flex flex-wrap items-center gap-3">
+								<label class="text-sm" for="round-select">Ver ronda</label>
+								<select
+									id="round-select"
+									class="select select-bordered select-sm w-auto"
+									bind:value={() => pastRound, (round) => chooseRound(round)}
+								>
+									<option value={0}>{tournament.currentRound} (actual)</option>
+									{#each Array.from({ length: tournament.currentRound - 1 }, (_, i) => tournament!.currentRound - 1 - i) as n (n)}
+										<option value={n}>{n}</option>
+									{/each}
+								</select>
+								{#if pastRound && tournament.status === 'playing'}
+									<span class="text-xs text-base-content/60">Corregir esta ronda actualiza la tabla, pero no cambia los emparejamientos siguientes.</span>
+								{/if}
+							</div>
+						{/if}
+						{#if pastRound && !pastMatches}
+							<div class="flex justify-center py-10">
+								<span class="loading loading-ring loading-lg text-primary"></span>
+							</div>
+						{:else if tournament.currentRound > 0}
 							<MatchResultEditor
 								tournamentId={tournament.id}
-								roundNumber={tournament.currentRound}
+								roundNumber={pastRound || tournament.currentRound}
 								locked={tournament.status !== 'playing'}
-								matches={matches}
+								matches={pastRound ? (pastMatches ?? []) : matches}
 								format={tournament.format}
 								players={players}
 							/>

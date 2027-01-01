@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/stores';
-	import { subscribeToTournament, subscribeToMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
+	import { subscribeToTournament, followMatches, currentRoundId, subscribeToPlayers } from '$lib/services/tournament';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { getTournamentRole } from '$lib/services/roles';
 	import StandingsTable from '$lib/components/tournaments/StandingsTable.svelte';
@@ -15,7 +15,7 @@
 	let players = $state<Player[]>([]);
 	let role = $state<'judge' | 'viewer'>('viewer');
 	let unsubscribeTournament: () => void;
-	let unsubscribeMatches: () => void;
+	const currentMatches = followMatches(tournamentId, (updatedM) => { matches = updatedM; });
 	let unsubscribePlayers: () => void;
 
 	// FIX F1: evitar re-ejecutar findRound + re-suscripción a matches en cada
@@ -51,16 +51,10 @@
 			// realmente cambió, no en cada snapshot de Firestore.
 			if (updatedT.currentRound > 0 && roundKey !== lastProcessedRound) {
 				lastProcessedRound = roundKey;
-				const roundId = await currentRoundId(updatedT);
-				if (roundId && lastProcessedRound === roundKey) {
-					if (unsubscribeMatches) unsubscribeMatches();
-					unsubscribeMatches = subscribeToMatches(tournamentId, roundId, (updatedM) => {
-						matches = updatedM;
-					});
-				}
+				await currentMatches.follow(() => currentRoundId(updatedT));
 			} else if (updatedT.currentRound === 0) {
 				lastProcessedRound = null;
-				unsubscribeMatches?.();
+				currentMatches.stop();
 				matches = [];
 			}
 		});
@@ -72,7 +66,7 @@
 
 	onDestroy(() => {
 		if (unsubscribeTournament) unsubscribeTournament();
-		if (unsubscribeMatches) unsubscribeMatches();
+		currentMatches.stop();
 		if (unsubscribePlayers) unsubscribePlayers();
 	});
 

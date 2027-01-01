@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { collection, collectionGroup, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { abrirEntorno, base, cerrarEntorno, como, sesion, sinReglas } from './entorno';
 
 const servidor = vi.hoisted(() => ({ falla: '' }));
@@ -15,7 +15,7 @@ vi.mock('firebase/firestore', async (original) => {
 				: real.getDocsFromServer(q)
 	};
 });
-const { pedidosApi } = await import('$lib/services/pedidos_api');
+const { AbonosSinCartas, pedidosApi } = await import('$lib/services/pedidos_api');
 const { friendshipApi } = await import('$lib/services/friends');
 const { invitarAPedido } = await import('$lib/services/notifications');
 type Pedido = import('$lib/types/pedidos').Pedido;
@@ -137,7 +137,7 @@ describe('recorrido completo de un pedido', () => {
 		expect(await avisos('u35')).toEqual([]);
 	}, 60_000);
 
-	it('al cerrar no se saca a quien tiene un abono, aunque no tenga cartas', async () => {
+	it('si alguien sin cartas tiene un abono, cerrar pide confirmación y no lo saca', async () => {
 		como('org');
 		const { id, inviteCode } = await pedidosApi.crearPedido('Con abono', 'X');
 		await pedidosApi.agregarCarta(id, carta(1, 10));
@@ -145,9 +145,24 @@ describe('recorrido completo de un pedido', () => {
 		await pedidosApi.unirseAPedido(id, inviteCode);
 		como('org');
 		await pedidosApi.actualizarAbono(id, 'mia', 7);
-		await pedidosApi.cerrarPedido(id, 30);
-		expect((await getDoc(doc(base('org'), 'pedidos', id, 'participantes', 'mia'))).data()).toMatchObject({ abono: 7 });
+		const ficha = async () => (await getDoc(doc(base('org'), 'pedidos', id, 'participantes', 'mia'))).data();
+		const aviso = await pedidosApi.cerrarPedido(id, 30).catch((e) => e);
+		expect(aviso).toBeInstanceOf(AbonosSinCartas);
+		expect(aviso.personas).toMatchObject([{ uid: 'mia', nombre: 'Nombre mia', abono: 7 }]);
+		// Haber confirmado por otra persona no alcanza.
+		await expect(pedidosApi.cerrarPedido(id, 30, ['ana'])).rejects.toBeInstanceOf(AbonosSinCartas);
+		expect(await leer(id)).toMatchObject({ estado: 'abierto', congelado: false });
+
+		await pedidosApi.cerrarPedido(id, 30, ['mia']);
+		expect(await leer(id)).toMatchObject({ estado: 'cerrado' });
+		expect(await ficha()).toMatchObject({ abono: 7 });
 		expect((await avisos('mia')).filter((a) => a.pedidoId === id)).toEqual([]);
+
+		// Con el abono devuelto, el cierre siguiente ya no pregunta y la persona sale.
+		await pedidosApi.reabrirPedido(id);
+		await pedidosApi.actualizarAbono(id, 'mia', 0);
+		await pedidosApi.cerrarPedido(id, 30);
+		expect(await ficha()).toBeUndefined();
 	});
 
 	it('un rechazo de amistad se respeta', async () => {
@@ -176,6 +191,35 @@ describe('recorrido completo de un pedido', () => {
 		const quedan = await sinReglas(async (db) => (await Promise.all(['participantes', 'cartas'].map((c) => getDocs(collectionGroup(db, c))))).flatMap((s) => s.docs).filter((d) => d.ref.path.includes(id)));
 		expect(quedan).toEqual([]);
 		await expect(pedidosApi.obtenerPorInviteCode(inviteCode)).rejects.toThrow('No encontramos');
+	});
+
+	it('un borrado que se corta deja el pedido marcado e inutilizable, y se puede terminar', async () => {
+		como('org');
+		const { id, inviteCode } = await pedidosApi.crearPedido('Se corta', 'X');
+		await pedidosApi.agregarCarta(id, carta(1, 1));
+		for (const uid of ['ana', 'leo']) {
+			como(uid);
+			await pedidosApi.unirseAPedido(id, inviteCode);
+			await pedidosApi.agregarCarta(id, carta(1, 1));
+		}
+		como('org');
+		servidor.falla = 'participantes/leo/cartas';
+		await expect(pedidosApi.eliminarPedido(id)).rejects.toThrow('No hay conexión');
+		servidor.falla = '';
+		expect((await pedidosApi.listarPedidos()).find((p) => p.id === id)).toMatchObject({ borrando: true });
+		// Además, una de las fichas ya se había borrado con sus cartas.
+		await sinReglas(async (db) => {
+			const cartas = await getDocs(collection(db, 'pedidos', id, 'participantes', 'ana', 'cartas'));
+			for (const ref of [...cartas.docs.map((d) => d.ref), doc(db, 'pedidos', id, 'participantes', 'ana')]) await deleteDoc(ref);
+		});
+		for (const intento of [() => pedidosApi.descongelar(id), () => pedidosApi.cerrarPedido(id, 0), () => pedidosApi.agregarCarta(id, carta(1, 1))]) await expect(intento()).rejects.toThrow('permiso');
+		como('mia');
+		await expect(pedidosApi.unirseAPedido(id, inviteCode)).rejects.toThrow('No se pudo entrar');
+		como('org');
+		await pedidosApi.eliminarPedido(id);
+		const quedan = await sinReglas(async (db) => (await Promise.all(['participantes', 'cartas'].map((c) => getDocs(collectionGroup(db, c))))).flatMap((s) => s.docs).filter((d) => d.ref.path.includes(id)));
+		expect(quedan).toEqual([]);
+		expect((await pedidosApi.listarPedidos()).some((p) => p.id === id)).toBe(false);
 	});
 
 	it('un pedido viejo sin ficha del link la recupera, y sirve para entrar', async () => {

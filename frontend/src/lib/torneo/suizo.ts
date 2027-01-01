@@ -21,6 +21,7 @@
  * La tabla se calcula siempre desde las partidas, nunca sumando de a poco.
  */
 import type { Match, Player } from '../types/firebase.ts';
+import { cheapestPairs } from './parejas.ts';
 
 export const BYE = 'BYE';
 
@@ -167,95 +168,15 @@ export function compareStandings(a: Numbers & { name: string; rank?: number }, b
 	return (a.rank && b.rank ? a.rank - b.rank : compareNumbers(a, b)) || a.name.localeCompare(b.name);
 }
 
-/** Máxima cantidad de parejas posibles en un grafo cualquiera (algoritmo de Edmonds). */
-function maxPairs(n: number, linked: (a: number, b: number) => boolean): number {
-	const mate = new Array<number>(n).fill(-1);
-
-	function augment(root: number): boolean {
-		const used = new Array<boolean>(n).fill(false);
-		const parent = new Array<number>(n).fill(-1);
-		const base = Array.from({ length: n }, (_, i) => i);
-		const queue = [root];
-		used[root] = true;
-
-		const commonBase = (a: number, b: number) => {
-			const seen = new Set<number>();
-			for (let v = a; ; v = parent[mate[v]]) {
-				v = base[v];
-				seen.add(v);
-				if (mate[v] === -1) break;
-			}
-			for (let v = b; ; v = parent[mate[v]]) {
-				v = base[v];
-				if (seen.has(v)) return v;
-			}
-		};
-		const markPath = (from: number, to: number, child: number, inBlossom: Set<number>) => {
-			for (let v = from; base[v] !== to; v = parent[mate[v]]) {
-				inBlossom.add(base[v]);
-				inBlossom.add(base[mate[v]]);
-				parent[v] = child;
-				child = mate[v];
-			}
-		};
-
-		for (let head = 0; head < queue.length; head++) {
-			const v = queue[head];
-			for (let to = 0; to < n; to++) {
-				if (to === v || !linked(v, to) || base[v] === base[to] || mate[v] === to) continue;
-				if (to === root || (mate[to] !== -1 && parent[mate[to]] !== -1)) {
-					const shared = commonBase(v, to);
-					const inBlossom = new Set<number>();
-					markPath(v, shared, to, inBlossom);
-					markPath(to, shared, v, inBlossom);
-					for (let i = 0; i < n; i++) {
-						if (!inBlossom.has(base[i])) continue;
-						base[i] = shared;
-						if (!used[i]) {
-							used[i] = true;
-							queue.push(i);
-						}
-					}
-				} else if (parent[to] === -1) {
-					parent[to] = v;
-					if (mate[to] === -1) {
-						for (let end = to; end !== -1; ) {
-							const previous = parent[end];
-							const next = mate[previous];
-							mate[end] = previous;
-							mate[previous] = end;
-							end = next;
-						}
-						return true;
-					}
-					used[mate[to]] = true;
-					queue.push(mate[to]);
-				}
-			}
-		}
-		return false;
-	}
-
-	// Arranque rápido: junta lo que se pueda de una pasada.
-	for (let a = 0; a < n; a++) {
-		for (let b = a + 1; b < n && mate[a] === -1; b++) {
-			if (mate[b] === -1 && linked(a, b)) {
-				mate[a] = b;
-				mate[b] = a;
-			}
-		}
-	}
-	for (let v = 0; v < n; v++) if (mate[v] === -1) augment(v);
-	return mate.filter((m) => m !== -1).length / 2;
-}
-
 /**
  * Empareja a todos. Prioridades, en orden:
  * 1. Nadie queda sin partida; hay un solo BYE, y solo si la cantidad es impar.
  * 2. La menor cantidad posible de rivales repetidos (cero si existe alguna forma).
- * 3. No repetir el BYE; entre quienes pueden recibirlo, le toca a quien va más abajo.
- * 4. Rivales con puntaje parecido, empezando por los primeros de la tabla.
- * Entre quienes tienen los mismos puntos se sortea.
+ * 3. No repetir el BYE; entre quienes pueden recibirlo, le toca a quien tiene menos puntos.
+ * 4. Si hay que repetir rival, que sea con quien menos veces se jugó.
+ * 5. Rivales con puntaje parecido: la menor suma posible de las diferencias de puntos al cuadrado. Al cuadrado, porque
+ *    dos cruces parejos son mejores que uno exacto y otro muy desparejo.
+ * Entre combinaciones igual de buenas se sortea. Siempre se elige la mejor posible, no una aproximada.
  */
 export function generatePairings(
 	players: { id: string; points: number }[],
@@ -272,50 +193,30 @@ export function generatePairings(
 	const key = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 	const played = new Map<string, number>();
 	for (const m of history) {
-		const pair = m.player2Id === BYE ? `${BYE}|${m.player1Id}` : key(m.player1Id, m.player2Id);
+		const pair = key(m.player1Id, m.player2Id);
 		played.set(pair, (played.get(pair) ?? 0) + 1);
 	}
-	const times = (a: string, b: string) => played.get(key(a, b)) ?? 0;
-	const byes = (id: string) => played.get(`${BYE}|${id}`) ?? 0;
-	type Entry = (typeof order)[number];
-	/** Cuántas revanchas son inevitables si estos juegan entre sí. */
-	const rematches = (group: Entry[]) =>
-		group.length / 2 - maxPairs(group.length, (a, b) => times(group[a].id, group[b].id) === 0);
+	// El BYE va al final y juega como uno más, con su propio costo.
+	const seats = order.length % 2 === 1 ? [...order, { id: BYE, points: 0 }] : order;
+	const n = seats.length;
+	if (n === 0) return [];
+	const times = seats.map((a) => seats.map((b) => played.get(key(a.id, b.id)) ?? 0));
 
-	let pending = order;
-	let bye: Entry | null = null;
-	let unavoidable = Infinity;
-	if (order.length % 2 === 1) {
-		const candidates = [...order].reverse().sort((a, b) => byes(a.id) - byes(b.id));
-		for (const candidate of candidates) {
-			const rest = order.filter((p) => p !== candidate);
-			const cost = rematches(rest);
-			if (cost < unavoidable) {
-				bye = candidate;
-				unavoidable = cost;
-				pending = rest;
-			}
-			if (cost === 0) break;
-		}
-	} else {
-		unavoidable = rematches(order);
-	}
-
-	const pairings: Pairing[] = [];
-	while (pending.length > 0) {
-		const [first, ...others] = pending;
-		// `others` ya está ordenado por cercanía en la tabla; el orden es estable.
-		const options = [...others].sort((a, b) => times(first.id, a.id) - times(first.id, b.id));
-		for (const rival of options) {
-			const rest = others.filter((p) => p !== rival);
-			const cost = times(first.id, rival.id) > 0 ? 1 : 0;
-			if (cost + rematches(rest) > unavoidable) continue;
-			pairings.push({ player1Id: first.id, player2Id: rival.id });
-			unavoidable -= cost;
-			pending = rest;
-			break;
-		}
-	}
-	if (bye) pairings.push({ player1Id: bye.id, player2Id: BYE });
-	return pairings;
+	// Cada prioridad pesa más que todo lo que puedan sumar juntas las que siguen.
+	const lowest = Math.min(...order.map((p) => p.points));
+	const range = Math.max(...order.map((p) => p.points)) - lowest;
+	const mostTimes = Math.max(...times.flat());
+	const perTime = (n / 2) * range ** 2 + 1;
+	const perByePoint = perTime * ((n / 2) * mostTimes + 1);
+	const perBye = perByePoint * (range + 1);
+	const perRematch = perBye * (mostTimes + 1);
+	const mates = cheapestPairs(n, (a, b) => {
+		const before = times[a][b];
+		const bye = [a, b].find((i) => seats[i].id === BYE);
+		if (bye !== undefined) return before * perBye + (seats[a + b - bye].points - lowest) * perByePoint;
+		return (before > 0 ? perRematch : 0) + before * perTime + (seats[a].points - seats[b].points) ** 2;
+	});
+	// Quien va más arriba en la tabla queda primero, y el BYE al final.
+	return mates.flatMap((rival, i) => (i < rival ? [{ player1Id: seats[i].id, player2Id: seats[rival].id }] : []))
+		.sort((a, b) => Number(a.player2Id === BYE) - Number(b.player2Id === BYE));
 }

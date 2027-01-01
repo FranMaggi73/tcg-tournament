@@ -18,6 +18,13 @@ export function montoValido(n: unknown): n is number {
 	return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MAX_MONTO;
 }
 
+/** El abono que hay que guardar: lo escrito o, si no se tocó el campo, el que ya estaba. `null` si no es un monto. */
+export function abonoEscrito(escrito: string | undefined, actual: number): number | null {
+	if (escrito === undefined) return actual;
+	const monto = escrito.trim() === '' ? NaN : Number(escrito);
+	return montoValido(monto) ? monto : null;
+}
+
 export function subtotalCartas(cartas: Pick<Carta, 'cantidad' | 'precioUnitario'>[]): number {
 	return cartas.reduce((suma, c) => suma + c.cantidad * c.precioUnitario, 0);
 }

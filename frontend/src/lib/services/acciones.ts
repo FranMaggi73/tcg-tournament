@@ -5,7 +5,7 @@ import { runTransaction, type Transaction } from 'firebase/firestore';
 export class AvisoError extends Error {}
 
 const TEXTOS: Record<string, string> = {
-	'permission-denied': 'No tenés permiso para hacer esto, o alguien lo cambió recién. Recargá la página y probá de nuevo.',
+	'permission-denied': 'No se guardó: alguien hizo otro cambio al mismo tiempo, o no tenés permiso. Probá de nuevo; si sigue, recargá la página.',
 	unavailable: 'No hay conexión. Revisá internet y probá de nuevo.',
 	'resource-exhausted': 'Se alcanzó el uso gratuito de hoy. Vuelve a funcionar mañana.',
 	unauthenticated: 'Tu sesión venció. Volvé a ingresar.',
@@ -34,16 +34,19 @@ export function usuarioActual() {
 	return user;
 }
 
+const CHOQUES = ['permission-denied', 'aborted', 'failed-precondition'];
+const INTENTOS = 7;
+
 /**
- * Transacción que vuelve a leer si las reglas la rechazan: cuando dos pestañas guardan a la vez, la segunda
- * recibe «sin permiso» y Firestore no lo reintenta. Al releer, o entra, o sale el motivo verdadero.
+ * Transacción que vuelve a leer si choca con otra: cuando se guardan varias cosas a la vez, las que llegan tarde
+ * reciben «sin permiso» de las reglas y Firestore no lo reintenta. Al releer, o entra, o sale el motivo verdadero.
  */
 export async function transaccion<T>(hacer: (tx: Transaction) => Promise<T>): Promise<T> {
 	for (let intento = 1; ; intento++) {
 		try {
 			return await runTransaction(db, hacer);
 		} catch (e) {
-			if (intento >= 3 || codigoDeError(e) !== 'permission-denied') throw e;
+			if (intento >= INTENTOS || !CHOQUES.includes(codigoDeError(e))) throw e;
 			await new Promise((listo) => setTimeout(listo, intento * 150 * (0.5 + Math.random())));
 		}
 	}

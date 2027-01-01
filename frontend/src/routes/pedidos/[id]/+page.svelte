@@ -5,7 +5,7 @@
   import { authStore, waitForAuth } from '$lib/stores/auth.svelte'
   import { pedidosApi } from '$lib/services/pedidos_api'
   import { suscribirseAPedido, suscribirseAParticipantes, suscribirseACartasDeParticipante } from '$lib/services/pedidos_firestore'
-  import { resumir } from '$lib/pedidos/calculos'
+  import { abonoEscrito, resumir } from '$lib/pedidos/calculos'
   import { db } from '$lib/services/firebase'
   import { getDocs, collection } from 'firebase/firestore'
   import type { Pedido, Participante, Carta, ResumenParticipante } from '$lib/types/pedidos'
@@ -20,6 +20,7 @@
   let actionError = $state('')
   let isSaliendo = $state(false)
   let isReabriendo = $state(false)
+  let isBorrando = $state(false)
   let snackbar = $state<{ mensaje: string; tipo: 'success' | 'error' } | null>(null)
   let snackbarTimer: ReturnType<typeof setTimeout>
 
@@ -85,9 +86,9 @@
     // Al cerrarse, los montos tienen que salir de las cartas definitivas.
     if (estadoAnterior && estadoAnterior !== nuevo.estado) cargarCartasAjenas(participantes)
 
-    if (primeraVez && nuevo.organizadorId === authStore.user?.uid) {
+    if (primeraVez && !nuevo.borrando && nuevo.organizadorId === authStore.user?.uid) {
       // Quedó trabado si la página se cerró en medio de un cierre.
-      if (nuevo.congelado && !nuevo.borrando) pedidosApi.descongelar(id).catch(() => {})
+      if (nuevo.congelado) pedidosApi.descongelar(id).catch(() => {})
       if (nuevo.estado === 'abierto') pedidosApi.asegurarCodigo(nuevo).catch(() => {})
     }
   }
@@ -221,6 +222,19 @@
     }
   }
 
+  async function handleTerminarDeBorrar() {
+    isBorrando = true
+    actionError = ''
+    try {
+      await pedidosApi.eliminarPedido(id)
+      goto('/pedidos')
+    } catch (e: any) {
+      actionError = e.message
+    } finally {
+      isBorrando = false
+    }
+  }
+
   async function handleSalir() {
     if (!confirm('¿Seguro que querés salir del pedido? Se eliminarán todas tus cartas cargadas.')) return
     isSaliendo = true
@@ -244,18 +258,24 @@
 
   // ── Abonos ────────────────────────────────────────────────────────────────────
 
-  function initAbonoEdit(uid: string, currentAbono: number) {
-    if (abonoEdits[uid] === undefined) {
-      abonoEdits[uid] = currentAbono.toString()
-    }
-  }
-
   async function handleGuardarAbono(uid: string) {
-    const valor = parseFloat(abonoEdits[uid] ?? '0')
-    if (isNaN(valor) || valor < 0) return
+    const escrito = abonoEdits[uid]
+    const actual = participantes.find(p => p.uid === uid)?.abono ?? 0
+    const valor = abonoEscrito(escrito, actual)
+    if (valor === null) {
+      mostrarSnackbar('Poné un abono válido: 0 o más', 'error')
+      return
+    }
+    if (valor === actual) {
+      delete abonoEdits[uid]
+      mostrarSnackbar('El abono ya estaba guardado', 'success')
+      return
+    }
     abonoSaving[uid] = true
     try {
       await pedidosApi.actualizarAbono(id, uid, valor)
+      // Si mientras tanto se escribió otro número, se conserva.
+      if (abonoEdits[uid] === escrito) delete abonoEdits[uid]
       mostrarSnackbar('Abono actualizado', 'success')
     } catch (e: any) {
       mostrarSnackbar(e.message ?? 'Error al actualizar el abono', 'error')
@@ -279,6 +299,27 @@
   {:else if errorMessage}
     <div class="alert alert-error">
       <span>{errorMessage}</span>
+    </div>
+  {:else if pedido?.borrando}
+    <a href="/pedidos" class="text-xs opacity-50 hover:opacity-80 mb-1 inline-block">← Volver a Pedidos</a>
+    <h1 class="text-2xl sm:text-3xl font-bold text-primary mb-6">{pedido.nombre}</h1>
+    {#if actionError}
+      <div class="alert alert-error mb-4 py-2 text-sm">
+        <span>{actionError}</span>
+      </div>
+    {/if}
+    <div class="alert alert-warning">
+      {#if esOrganizador}
+        <span>Este pedido se está borrando y ya no se puede usar. Si el borrado se cortó, terminalo desde acá.</span>
+        <button class="btn btn-error btn-sm" onclick={handleTerminarDeBorrar} disabled={isBorrando}>
+          {#if isBorrando}
+            <span class="loading loading-spinner loading-xs"></span>
+          {/if}
+          Terminar de borrar
+        </button>
+      {:else}
+        <span>El organizador está borrando este pedido. Ya no se puede usar.</span>
+      {/if}
     </div>
   {:else if pedido}
     <header class="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-6">
@@ -451,8 +492,8 @@
                   </div>
                 </button>
 
-                <!-- Abono (solo organizador, solo cuando hay cartas) -->
-                {#if esOrganizador && !esMio && cartasDeP.length > 0}
+                <!-- Abono (solo organizador, cuando hay cartas o un abono que quizá haya que devolver) -->
+                {#if esOrganizador && !esMio && (cartasDeP.length > 0 || p.abono > 0)}
                   <div class="px-3 sm:px-4 pb-2 pt-0 flex items-center gap-2 border-t border-base-100">
                     <span class="text-xs text-base-content/50 shrink-0">Abonó:</span>
                     <input
@@ -460,9 +501,8 @@
                       min="0"
                       step="0.01"
                       class="input input-xs input-bordered w-24"
-                      value={p.abono ?? 0}
-                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value; initAbonoEdit(p.uid, p.abono ?? 0) }}
-                      onfocus={() => initAbonoEdit(p.uid, p.abono ?? 0)}
+                      value={abonoEdits[p.uid] ?? p.abono ?? 0}
+                      oninput={(e) => { abonoEdits[p.uid] = (e.target as HTMLInputElement).value }}
                     />
                     <span class="text-xs text-base-content/50">/ ${subtotalP.toFixed(2)}</span>
                     <button
@@ -576,13 +616,15 @@
             </thead>
             <tbody>
               {#each resumenParticipantes as resumen (resumen.uid)}
-                <tr class="{resumen.restante === 0 ? 'opacity-60' : ''}">
+                <tr class="{resumen.restante === 0 && (resumen.total > 0 || resumen.abono === 0) ? 'opacity-60' : ''}">
                   <td class="max-w-[100px] sm:max-w-none">
                     <span class="block truncate">{resumen.nombre}</span>
                     {#if resumen.uid === authStore.user?.uid}
                       <span class="badge badge-primary badge-xs">Yo</span>
                     {/if}
-                    {#if resumen.restante === 0}
+                    {#if resumen.total === 0 && resumen.abono > 0}
+                      <span class="badge badge-warning badge-xs ml-1">Sin cartas: devolver</span>
+                    {:else if resumen.restante === 0}
                       <span class="badge badge-success badge-xs ml-1">✓ Pagado</span>
                     {/if}
                   </td>
@@ -602,7 +644,7 @@
                           min="0"
                           step="0.01"
                           class="input input-xs input-bordered w-20 text-right"
-                          value={resumen.abono}
+                          value={abonoEdits[resumen.uid] ?? resumen.abono}
                           oninput={(e) => { abonoEdits[resumen.uid] = (e.target as HTMLInputElement).value }}
                         />
                         <button

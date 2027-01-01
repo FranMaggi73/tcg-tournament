@@ -50,7 +50,7 @@ Estos pasos los hace el dueño, una sola vez y en este orden. Lo mejor es hacerl
    export GOOGLE_APPLICATION_CREDENTIALS="/ruta/a/la/clave.json"
    npm run migrar -- --proyecto tcg-tournament-51eba
    ```
-   No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. Si avisa que un pedido «no tiene un código válido», ese link deja de funcionar: conviene revisarlo antes de seguir.
+   No escribe nada: muestra qué cambiaría, qué puntajes se corrigen y cuántos emails están hoy a la vista. Si avisa que un pedido «no tiene un código válido», ese link deja de funcionar: conviene revisarlo antes de seguir. Si avisa que un torneo «tiene rondas repetidas» y está **en curso**, es posible que no deje avanzar (pide resultados que no se ven): no es un problema para migrar, pero después de publicar conviene finalizarlo en lugar de seguirlo.
 6. **Aplicar la migración**, si lo anterior está bien: el mismo comando con `--aplicar` al final. Al final cuenta los emails que siguen a la vista: **tiene que decir que no queda ninguno**. Si termina con error, no sigas. Se puede repetir sin problema.
    Lo que quedó de torneos y pedidos ya eliminados se conserva sin emails; con `--aplicar --borrar-huerfanos` se borra.
 7. **Publicar las reglas, nunca antes de migrar** (sin la migración, alguien podría ocupar el código de un pedido viejo), y esperar unos 10 minutos, que es lo que pueden tardar en llegar a todos lados:

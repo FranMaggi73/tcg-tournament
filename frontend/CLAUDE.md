@@ -31,6 +31,7 @@ src/
 │   │       ├── ParticipantManager.svelte    # Gestión de jugadores (drop/restore/remove/join)
 │   │       └── StandingsTable.svelte        # Tabla de standings con export CSV
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
+│   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
 │   ├── pedidos/calculos.ts   # Totales y validación de cartas, funciones puras
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
@@ -90,6 +91,7 @@ Están en `src/lib/types/firebase.ts` y `src/lib/types/pedidos.ts`. El modelo de
 - `subscribeToTournament` → documento del torneo
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
+- `followMatches(tournamentId, cb)` → sigue las partidas de una ronda por vez (`follow`) y corta la anterior; usarlo en las páginas en lugar de `subscribeToMatches`, y llamar a `stop` en `onDestroy`
 - `findRound(tournamentId, roundNumber)` → resuelve el `roundDocId` a partir del número de ronda
 
 ## Servicios de escritura
@@ -114,6 +116,8 @@ Están en `src/lib/types/firebase.ts` y `src/lib/types/pedidos.ts`. El modelo de
 
 ### `pedidosApi`
 `crearPedido`, `asegurarCodigo`, `obtenerPorInviteCode`, `listarPedidos`, `unirseAPedido`, `agregarCarta`, `editarCarta`, `eliminarCarta`, `cerrarPedido`, `descongelar`, `reabrirPedido`, `actualizarTracking`, `marcarEntregado`, `eliminarPedido`, `salirDePedido`, `actualizarAbono`, `actualizarListo`.
+
+`cerrarPedido(id, envio, abonosVistos)` tira `AbonosSinCartas` si alguien sin cartas tiene un abono y su uid no está en `abonosVistos`.
 
 ## Sidebar (`Sidebar.svelte`)
 - Colapsable (estado `collapsed` como `$bindable`)
@@ -159,7 +163,7 @@ Este módulo es completamente independiente del módulo de torneos TCG. Reutiliz
 - `frontend/src/lib/components/pedidos/BuscadorCartas.svelte` → buscador con debounce contra YGOPRODECK
 - `frontend/src/lib/components/pedidos/CartaItem.svelte` → carta con cantidad, precio, subtotal y botón eliminar
 - `frontend/src/lib/components/pedidos/ResumenParticipante.svelte` → resumen de un participante (nombre + total de cartas)
-- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar
+- `frontend/src/lib/components/pedidos/CerrarPedidoModal.svelte` → modal para ingresar costo de envío al cerrar; confirma si hay abonos de gente sin cartas
 - `frontend/src/lib/components/pedidos/InvitarAmigosModal.svelte` → igual que InviteFriendsModal adaptado para pedidos
 
 ### Servicios
