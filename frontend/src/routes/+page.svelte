@@ -8,9 +8,12 @@
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import type { MyTournament } from '$lib/services/tournament';
 	import { cargarMisTorneos, misTorneos, olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { cargarMisLigas, misLigas } from '$lib/stores/misLigas.svelte';
 	import { descartarInvitacion, invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 	import { leerCodigo, plural } from '$lib/textos';
 	import type { Notification } from '$lib/types/firebase';
+	import CrearLiga from '$lib/components/leagues/CrearLiga.svelte';
+	import FilaLiga from '$lib/components/leagues/FilaLiga.svelte';
 	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
 	import FilaTorneo from '$lib/components/tournaments/FilaTorneo.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
@@ -18,13 +21,17 @@
 	import Vacio from '$lib/components/ui/Vacio.svelte';
 
 	let creando = $state(false);
+	let creandoLiga = $state(false);
 	let codigo = $state('');
 	let anotando = $state(false);
 	let errorCodigo = $state('');
 	let respondiendo = $state('');
 	let verTodos = $state(false);
 
-	onMount(cargarMisTorneos);
+	onMount(async () => {
+		await cargarMisTorneos();
+		await cargarMisLigas();
+	});
 	ponerEnBarra({ acciones: crear });
 
 	// Se dibuja todo junto, así nada se corre justo cuando alguien va a tocar un botón.
@@ -40,6 +47,8 @@
 	// Del más nuevo al más viejo.
 	const fecha = (d: unknown) => (d as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
 	const terminados = $derived(conEstado('completed').sort((a, b) => fecha(b.tournament.date) - fecha(a.tournament.date)));
+	// Las abiertas primero.
+	const ligas = $derived([...(misLigas.lista ?? [])].sort((a, b) => b.status.localeCompare(a.status) || fecha(b.createdAt) - fecha(a.createdAt)));
 	const invitaciones = $derived(invitationCountStore.invites);
 
 	async function anotarme() {
@@ -173,8 +182,19 @@
 					{/if}
 				{/if}
 			{/if}
+			{#if misLigas.lista}
+				<section aria-labelledby="t-ligas">
+					<div class="flex min-h-11 items-center justify-between">
+						<h2 id="t-ligas" class="text-base">Ligas</h2>
+						<button class="btn btn-ghost btn-sm toque -mr-2 px-2 text-marca" onclick={() => (creandoLiga = true)}>Crear liga</button>
+					</div>
+					{#if ligas.length > 0}<ul>{#each ligas as liga (liga.id)}<FilaLiga {liga} uid={misLigas.uid} />{/each}</ul>
+					{:else}<p class="text-sm text-tenue">Juntá varios torneos en una tabla que suma puntos por puesto.</p>{/if}
+				</section>
+			{/if}
 		</div>
 	</div>
 </div>
 
+{#if creandoLiga}<CrearLiga onClose={() => (creandoLiga = false)} />{/if}
 {#if creando}<CreateTournamentModal onClose={() => (creando = false)} />{/if}

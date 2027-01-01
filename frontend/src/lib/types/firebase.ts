@@ -26,6 +26,47 @@ export interface Tournament {
 	clock?: Clock;
 	/** La última ronda a la que se volvió atrás. Vale si es la ronda en curso: leerlo con `reabierta`. */
 	reopened?: string;
+	/** La liga a la que pertenece. Los torneos sueltos no lo tienen. */
+	leagueId?: string;
+}
+
+/** Un jugador adentro de una liga: lo justo para la tabla. */
+export interface LeaguePlayer {
+	/** UID, o el id de su ficha en ese torneo si no tiene cuenta. */
+	id: string;
+	name: string;
+	/** Puesto final; 0 mientras el torneo no terminó. */
+	rank: number;
+	/** Jugó sin cuenta: el id vale solo para ese torneo. */
+	guest?: boolean;
+}
+
+export interface LeagueTournament {
+	name: string;
+	date: Timestamp | Date | null;
+	/** Terminó y suma. */
+	done: boolean;
+	/** Vacío hasta que empieza. */
+	players: LeaguePlayer[];
+}
+
+export interface League {
+	id: string;
+	name: string;
+	createdBy: string;
+	createdAt: Timestamp | Date;
+	/** `closed` es de solo lectura. */
+	status: 'open' | 'closed';
+	/** Puntos del 1.º, del 2.º y así. */
+	points: number[];
+	/** Puntos del resto de los que jugaron. */
+	rest: number;
+	/** Copia de los puestos de cada torneo, por id. Los puntos no se guardan: salen de acá cada vez. */
+	tournaments: Record<string, LeagueTournament>;
+	/** UID de quienes jugaron en alguno de sus torneos: son los que pueden verla. */
+	members: string[];
+	/** Quién es cada jugador sin cuenta, si el organizador lo dijo: id de su ficha → id de la fila a la que suma. */
+	links: Record<string, string>;
 }
 
 /** Falta `left` menos lo que pasó desde `startedAt` hasta `pausedAt`, o hasta ahora si no está en pausa. */

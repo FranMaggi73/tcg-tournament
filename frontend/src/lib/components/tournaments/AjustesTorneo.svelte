@@ -38,7 +38,7 @@
 	async function eliminar() {
 		const si = await confirmar({
 			titulo: '¿Eliminar el torneo?',
-			texto: `Se borra «${torneo.name}» con sus jugadores, partidas y tabla. No se puede deshacer.`,
+			texto: `Se borra «${torneo.name}» con sus jugadores, partidas y tabla.${torneo.leagueId ? ' También deja de sumar en su liga.' : ''} No se puede deshacer.`,
 			boton: 'Eliminar para siempre',
 			peligro: true
 		});

@@ -346,5 +346,5 @@
 {/if}
 
 {#snippet tabla()}
-	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
+	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} liga={torneo.leagueId} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
 {/snippet}

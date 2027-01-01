@@ -168,6 +168,13 @@ export function compareStandings(a: Numbers & { name: string; rank?: number }, b
 	return (a.rank && b.rank ? a.rank - b.rank : compareNumbers(a, b)) || a.name.localeCompare(b.name);
 }
 
+/** La tabla como se muestra: en orden y con puesto. Sin puesto guardado (torneos sin migrar) vale el lugar en la lista. */
+export const conPuesto = <T extends Numbers & { name: string; rank?: number }>(players: T[]): (T & { rank: number })[] =>
+	[...players].sort(compareStandings).map((p, i) => ({ ...p, rank: p.rank || i + 1 }));
+
+/** Nadie tiene puesto, puntos ni derrotas: todavía no hay tabla. */
+export const sinTabla = (players: Pick<Player, 'rank' | 'totalScore' | 'losses'>[]) => players.every((p) => !p.rank && !p.totalScore && !p.losses);
+
 /**
  * Empareja a todos. Prioridades, en orden:
  * 1. Nadie queda sin partida; hay un solo BYE, y solo si la cantidad es impar.

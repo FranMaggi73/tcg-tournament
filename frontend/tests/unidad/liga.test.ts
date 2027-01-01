@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import { anotados, enOrden, miembros, puedeSer, puestosFinales, puntosPor, puntosValidos, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
+import type { League, LeaguePlayer, LeagueTournament, Player } from '$lib/types/firebase';
+
+const PUNTOS = { points: [10, 7, 5, 3], rest: 1 };
+/** `{ ana: 1 }` es ana con cuenta en el 1.º puesto; con `*` adelante jugó sin cuenta. */
+const torneo = (dia: number, puestos: Record<string, number>, extra: Partial<LeagueTournament> = {}): LeagueTournament => ({
+	name: `Fecha ${dia}`, date: new Date(2026, 0, dia), done: true,
+	players: Object.entries(puestos).map(([id, rank]): LeaguePlayer => (id.startsWith('*') ? { id: id.slice(1), name: id.slice(1).replace(/\d+$/, ''), rank, guest: true } : { id, name: id, rank })),
+	...extra
+});
+const liga = (tournaments: League['tournaments'], extra: Partial<League> = {}) => ({ ...PUNTOS, tournaments, links: {}, ...extra });
+const ver = (filas: FilaLiga[]) => filas.map((f) => `${f.posicion} ${f.nombre} ${f.puntos}`);
+const fila = (filas: FilaLiga[], id: string) => filas.find((f) => f.id === id)!;
+
+const jugador = (id: string, rank: number, extra: Partial<Player> = {}): Player => ({ id, uid: id, name: id, totalScore: 3, wins: 1, losses: 1, rank, status: 'active', hadBye: false, ...extra });
+
+describe('puntos de un torneo', () => {
+	it('van por puesto, y el resto suma 1', () => {
+		expect([1, 2, 3, 4, 5, 32].map((p) => puntosPor(p, PUNTOS))).toEqual([10, 7, 5, 3, 1, 1]);
+		expect(puntosPor(0, PUNTOS)).toBe(0);
+	});
+	it('un puesto compartido da los mismos puntos a todos, y el que sigue no sube', () => {
+		const filas = tablaLiga(liga({ a: torneo(1, { ana: 1, leo: 2, mia: 2, teo: 4 }) }));
+		expect(ver(filas)).toEqual(['1 ana 10', '2 leo 7', '2 mia 7', '4 teo 3']);
+	});
+	it('un primer puesto compartido es torneo ganado para los dos', () => {
+		const filas = tablaLiga(liga({ a: torneo(1, { ana: 1, leo: 1, mia: 3 }) }));
+		expect(filas.map((f) => [f.nombre, f.puntos, f.ganados])).toEqual([['ana', 10, 1], ['leo', 10, 1], ['mia', 5, 0]]);
+	});
+	it('los números escritos a mano se revisan', () => {
+		expect(puntosValidos([3, 0], 1)).toEqual({ points: [3, 0], rest: 1 });
+		for (const [p, r] of [[[3, null], 1], [[3], null], [[-1], 0], [[1.5], 0], [[1001], 0], [[], 0], [Array(17).fill(1), 0]] as [(number | null)[], number | null][]) expect(() => puntosValidos(p, r)).toThrow(/número entero/);
+	});
+});
+
+describe('puestos que pasan a la liga', () => {
+	it('son los de la tabla del torneo, también de quien se retiró', () => {
+		expect(puestosFinales([jugador('leo', 2), jugador('ana', 1), jugador('mia', 2, { status: 'dropped' })])).toEqual([
+			{ id: 'ana', name: 'ana', rank: 1 }, { id: 'leo', name: 'leo', rank: 2 }, { id: 'mia', name: 'mia', rank: 2 }
+		]);
+	});
+	it('quien no jugó ninguna ronda no participó; quien solo tuvo un BYE, sí', () => {
+		const nada = { totalScore: 0, wins: 0, losses: 0 };
+		expect(puestosFinales([jugador('ana', 1), jugador('bye', 2, { wins: 1, losses: 0, hadBye: true }), jugador('fue', 3, { ...nada, status: 'dropped' })]).map((p) => p.id)).toEqual(['ana', 'bye']);
+	});
+	it('un torneo finalizado sin resultados no da puntos', () => {
+		expect(puestosFinales([jugador('ana', 0, { totalScore: 0, wins: 0, losses: 0 })])).toEqual([]);
+	});
+	it('un torneo viejo sin puesto guardado usa el orden de su tabla', () => {
+		expect(puestosFinales([jugador('ana', 0, { totalScore: 3 }), jugador('leo', 0, { totalScore: 6 })]).map((p) => [p.id, p.rank])).toEqual([['leo', 1], ['ana', 2]]);
+	});
+	it('sin cuenta va el id de su ficha; la cuenta vale aunque la ficha tenga otro id', () => {
+		expect(anotados([jugador('x1', 0, { uid: '' }), jugador('x2', 0, { uid: 'ana' }), jugador('x3', 0, { uid: undefined })])).toEqual([
+			{ id: 'x1', name: 'x1', rank: 0, guest: true }, { id: 'ana', name: 'x2', rank: 0 }, { id: 'x3', name: 'x3', rank: 0, guest: true }
+		]);
+	});
+});
+
+describe('tabla de la liga', () => {
+	const dos = { a: torneo(1, { ana: 1, leo: 2, mia: 3 }), b: torneo(8, { leo: 1, mia: 2, ana: 5 }) };
+	it('suma entre torneos y dice de dónde sale cada punto, en orden de fecha', () => {
+		const filas = tablaLiga(liga({ b: dos.b, a: dos.a }));
+		expect(ver(filas)).toEqual(['1 leo 17', '2 mia 12', '3 ana 11']);
+		expect(fila(filas, 'ana').resultados.map((r) => [r.torneo, r.puesto, r.puntos])).toEqual([['Fecha 1', 1, 10], ['Fecha 8', 5, 1]]);
+	});
+	it('desempata por torneos ganados, después por mejor puesto, y si no comparten', () => {
+		const reglas = { points: [4, 3, 2, 1], rest: 0 };
+		const filas = tablaLiga(liga({
+			a: torneo(1, { gana: 1, dos: 2, tres: 3, cuatro: 4, igual: 4 }),
+			b: torneo(2, { otro: 1, dos: 4, tres: 3, cuatro: 2, igual: 2, gana: 9 })
+		}, reglas));
+		// Cuatro puntos todos: primero los que ganaron un torneo, después los de mejor puesto 2.º y al final el de mejor puesto 3.º.
+		expect(ver(filas)).toEqual(['1 gana 4', '1 otro 4', '3 cuatro 4', '3 dos 4', '3 igual 4', '6 tres 4']);
+	});
+	it('cambiar los puntos recalcula todo con los nuevos', () => {
+		expect(ver(tablaLiga(liga(dos, { points: [1], rest: 5 })))).toEqual(['1 mia 10', '2 ana 6', '2 leo 6']);
+	});
+	it('un torneo en curso no suma', () => {
+		expect(ver(tablaLiga(liga({ a: dos.a, b: { ...dos.b, done: false } })))).toEqual(['1 ana 10', '2 leo 7', '3 mia 5']);
+	});
+	it('reabierto deja de sumar; corregido y terminado otra vez suma una sola vez', () => {
+		const antes = ver(tablaLiga(liga(dos)));
+		expect(ver(tablaLiga(liga({ ...dos, b: { ...dos.b, done: false } })))).toEqual(['1 ana 10', '2 leo 7', '3 mia 5']);
+		expect(ver(tablaLiga(liga({ ...dos, b: torneo(8, { ana: 1, leo: 2, mia: 3 }) })))).toEqual(['1 ana 20', '2 leo 14', '3 mia 10']);
+		expect(ver(tablaLiga(liga({ ...dos, b: dos.b })))).toEqual(antes);
+	});
+	it('al sacar un torneo se van sus puntos y quien jugó solo ese', () => {
+		const filas = tablaLiga(liga({ a: torneo(1, { ana: 1 }) }));
+		expect(ver(filas)).toEqual(['1 ana 10']);
+		expect(tablaLiga(liga({}))).toEqual([]);
+	});
+	it('usa el nombre más nuevo', () => {
+		const a = torneo(1, {}, { players: [{ id: 'ana', name: 'Ana vieja', rank: 1 }] });
+		const b = torneo(2, {}, { players: [{ id: 'ana', name: 'Ana nueva', rank: 1 }] });
+		expect(ver(tablaLiga(liga({ b, a })))).toEqual(['1 Ana nueva 20']);
+	});
+	it('un torneo recién creado, con la fecha todavía sin confirmar, va último', () => {
+		expect(enOrden({ nuevo: torneo(1, {}, { date: null }), viejo: torneo(9, {}) }).map((t) => t.id)).toEqual(['viejo', 'nuevo']);
+	});
+	it('la ven solo las cuentas de sus torneos, sin repetir', () => {
+		expect(miembros({ a: torneo(1, { leo: 1, '*juan1': 2 }), b: torneo(2, { ana: 0, leo: 0 }, { done: false }) })).toEqual(['ana', 'leo']);
+	});
+});
+
+describe('jugadores sin cuenta', () => {
+	const torneos = { a: torneo(1, { '*juan1': 1, ana: 2 }), b: torneo(2, { '*juan2': 1, ana: 2 }), c: torneo(3, { '*juan3': 2, juana: 1 }) };
+	it('el mismo nombre en dos torneos son dos filas', () => {
+		const filas = tablaLiga(liga(torneos));
+		expect(filas.filter((f) => f.nombre === 'juan')).toHaveLength(3);
+		expect(filas.filter((f) => f.nombre === 'juan').every((f) => f.sinCuenta)).toBe(true);
+	});
+	it('el organizador los une, de a uno, y se pueden separar', () => {
+		let filas = tablaLiga(liga(torneos));
+		let links = unir({}, fila(filas, 'juan1'), 'juan2');
+		filas = tablaLiga(liga(torneos, { links }));
+		expect(fila(filas, 'juan2')).toMatchObject({ puntos: 20, ganados: 2 });
+		expect(fila(filas, 'juan2').resultados.map((r) => r.unido)).toEqual([true, false]);
+		// Unir la fila entera con una cuenta lleva también lo que ya sumaba.
+		links = unir(links, fila(filas, 'juan2'), 'juana');
+		filas = tablaLiga(liga(torneos, { links }));
+		expect(fila(filas, 'juana')).toMatchObject({ nombre: 'juana', puntos: 30, sinCuenta: false });
+		const { juan1: _, ...sin } = links;
+		expect(fila(tablaLiga(liga(torneos, { links: sin })), 'juan1').puntos).toBe(10);
+	});
+	it('nunca ofrece ni junta a dos que jugaron el mismo torneo', () => {
+		const filas = tablaLiga(liga(torneos));
+		expect(puedeSer(fila(filas, 'juan1'), filas).map((f) => f.id).sort()).toEqual(['juan2', 'juan3', 'juana']);
+		expect(puedeSer(fila(filas, 'ana'), filas)).toEqual([]);
+		// Ni con una unión mal guardada.
+		expect(fila(tablaLiga(liga(torneos, { links: { juan1: 'ana' } })), 'ana').resultados).toHaveLength(2);
+		const mismos = { a: torneo(1, { '*x1': 1, '*x2': 2 }), b: torneo(2, { z: 1 }) };
+		expect(tablaLiga(liga(mismos, { links: { x1: 'z', x2: 'z' } })).map((f) => f.resultados.length).sort()).toEqual([1, 2]);
+	});
+	it('si se saca el torneo de la cuenta, lo unido sigue en su fila', () => {
+		const filas = tablaLiga(liga({ a: torneos.a }, { links: { juan1: 'juana' } }));
+		expect(fila(filas, 'juana')).toMatchObject({ nombre: 'juan', puntos: 10, sinCuenta: true });
+	});
+});

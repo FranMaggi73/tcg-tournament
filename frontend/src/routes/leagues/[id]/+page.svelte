@@ -1,0 +1,145 @@
+<script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { escritorio } from '$lib/ancho.svelte';
+	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
+	import { ponerEnBarra } from '$lib/barra.svelte';
+	import { tablaLiga } from '$lib/liga/tabla';
+	import { desactualizado, leagueApi, subscribeToLeague } from '$lib/services/league';
+	import { getTournament } from '$lib/services/tournament';
+	import { authStore } from '$lib/stores/auth.svelte';
+	import { actualizarLigaEnLista, olvidarMisLigas } from '$lib/stores/misLigas.svelte';
+	import { plural } from '$lib/textos';
+	import type { League, Tournament } from '$lib/types/firebase';
+	import AjustesLiga from '$lib/components/leagues/AjustesLiga.svelte';
+	import TablaLiga from '$lib/components/leagues/TablaLiga.svelte';
+	import TorneosLiga from '$lib/components/leagues/TorneosLiga.svelte';
+	import Cargando from '$lib/components/ui/Cargando.svelte';
+	import Icono from '$lib/components/ui/Icono.svelte';
+	import Pestanas from '$lib/components/ui/Pestanas.svelte';
+	import Vacio from '$lib/components/ui/Vacio.svelte';
+
+	const id = page.params.id as string;
+	let liga = $state.raw<League | null>(null);
+	let estado = $state<'cargando' | 'listo' | 'no-esta' | 'error'>('cargando');
+	let enCurso = $state.raw<Record<string, Tournament>>({});
+	let ocupado = $state(false);
+	let elegida = $state('');
+
+	const yo = $derived(authStore.user?.uid ?? '');
+	const organiza = $derived(!!liga && liga.createdBy === yo);
+	const torneos = $derived(Object.values(liga?.tournaments ?? {}));
+	const jugados = $derived(torneos.filter((t) => t.done).length);
+	const ganadores = $derived(liga?.status === 'closed' ? tablaLiga(liga).filter((f) => f.posicion === 1).map((f) => f.nombre) : []);
+
+	const pestanas = $derived([
+		...(escritorio.current ? [{ id: 'tabla', texto: 'Tabla y torneos' }] : [{ id: 'tabla', texto: 'Tabla' }, { id: 'torneos', texto: 'Torneos' }]),
+		...(organiza ? [{ id: 'ajustes', texto: 'Ajustes' }] : [])
+	]);
+	const pestana = $derived(pestanas.some((p) => p.id === elegida) ? elegida : 'tabla');
+
+	let primera = true;
+	let cortar = () => {};
+	function abrir() {
+		cortar();
+		estado = 'cargando';
+		cortar = subscribeToLeague(
+			id,
+			(l) => {
+				liga = l;
+				estado = l ? 'listo' : 'no-esta';
+				if (!l) return;
+				// Una liga recién creada abre donde se le suman torneos.
+				if (primera && Object.keys(l.tournaments).length === 0) elegida = 'torneos';
+				primera = false;
+				actualizarLigaEnLista(l);
+				leerSinTerminar(l);
+			},
+			(e) => {
+				console.error('Error al leer la liga:', e);
+				estado = 'error';
+			}
+		);
+	}
+	onMount(abrir);
+	onDestroy(() => cortar());
+	ponerEnBarra({ titulo });
+
+	/** Los que no terminaron se leen una vez, para decir en qué ronda van: cada uno es una lectura. */
+	let leidos = '';
+	async function leerSinTerminar(l: League) {
+		const ids = Object.keys(l.tournaments).filter((t) => !l.tournaments[t].done).sort();
+		if (ids.join() === leidos) return;
+		leidos = ids.join();
+		const ahora = await Promise.all(ids.map((t) => getTournament(t).catch(() => undefined)));
+		enCurso = Object.fromEntries(ids.flatMap((t, i) => (ahora[i] ? [[t, ahora[i]]] : [])));
+		if (l.createdBy !== yo || l.status !== 'open') return;
+		// Lo empezó o finalizó una versión anterior de la app, que no sabe de ligas.
+		for (const [i, t] of ids.entries()) {
+			const torneo = ahora[i];
+			if (torneo === null || (torneo && desactualizado(torneo, l.tournaments[t].players.length))) await leagueApi.syncTournament(id, t).catch(avisarError);
+		}
+	}
+
+	async function hacer(accion: () => Promise<void>, listo: string) {
+		if (ocupado) return;
+		ocupado = true;
+		try {
+			await accion();
+			olvidarMisLigas();
+			avisar(listo);
+			elegida = '';
+			window.scrollTo({ top: 0 });
+		} catch (e) {
+			avisarError(e);
+		} finally {
+			ocupado = false;
+		}
+	}
+
+	async function terminar() {
+		const si = await confirmar({ titulo: '¿Terminar la liga?', texto: 'Queda de solo lectura, con el ganador arriba. La podés reabrir cuando quieras.', boton: 'Terminar' });
+		if (si) await hacer(() => leagueApi.closeLeague(id), 'La liga terminó.');
+	}
+	const reabrir = () => hacer(() => leagueApi.reopenLeague(id), 'La liga está abierta de nuevo.');
+</script>
+
+<svelte:head><title>{liga?.name ?? 'Liga'} · YGO Hub</title></svelte:head>
+
+{#snippet titulo()}
+	<a href="/" class="boton-icono -ml-3.5" aria-label="Volver al inicio"><Icono nombre="atras" class="size-4" /></a>
+	{#if liga}
+		<div class="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-3">
+			<h1 class="truncate text-base leading-5.5 sm:text-lg" title={liga.name}>{liga.name}</h1>
+			<p class="truncate text-xs leading-4 text-tenue sm:shrink-0 sm:text-sm">{liga.status === 'closed' ? 'Liga terminada' : 'Liga'}, {torneos.length === 0 ? 'sin torneos' : jugados === torneos.length ? plural(jugados, 'torneo', 'torneos') : `${jugados} de ${plural(torneos.length, 'torneo terminado', 'torneos terminados')}`}</p>
+		</div>
+	{/if}
+{/snippet}
+
+<div class="pagina">
+	{#if estado === 'no-esta'}
+		<Vacio principal titulo="No podés ver esta liga"><p>La ven quien la organiza y quienes jugaron en alguno de sus torneos. También puede ser que ya no exista.</p><a href="/" class="btn btn-primary">Ir al inicio</a></Vacio>
+	{:else if estado === 'error'}
+		<Vacio principal titulo="No se pudo leer la liga"><p>Revisá internet y probá de nuevo.</p><button class="btn btn-primary" onclick={abrir}>Probar de nuevo</button></Vacio>
+	{:else if !liga}
+		<Cargando enVivo texto="Abriendo la liga…" />
+	{:else}
+		{#if ganadores.length > 0}
+			<p class="mt-1.5 mb-2 text-2xl leading-7.5 font-semibold sm:text-3xl">{ganadores.length === 1 ? 'Ganó' : 'Ganaron'} {new Intl.ListFormat('es').format(ganadores)}</p>
+		{/if}
+		{#if pestanas.length > 1}<Pestanas nombre="Secciones de la liga" opciones={pestanas} bind:elegida={() => pestana, (v) => (elegida = v)} />{/if}
+		<div id="panel-{pestana}" role={pestanas.length > 1 ? 'tabpanel' : undefined} aria-labelledby={pestanas.length > 1 ? `pestana-${pestana}` : undefined} class="pt-2 sm:pt-4">
+			{#if pestana === 'ajustes'}
+				<AjustesLiga {liga} {ocupado} {terminar} {reabrir} />
+			{:else if escritorio.current}
+				<div class="grid grid-cols-[6fr_4fr] items-start gap-12">
+					<section aria-label="Tabla">{@render tabla()}</section>
+					<section aria-label="Torneos">{@render lista()}</section>
+				</div>
+			{:else if pestana === 'torneos'}{@render lista()}{:else}{@render tabla()}{/if}
+		</div>
+	{/if}
+</div>
+
+{#snippet tabla()}{#if liga}<TablaLiga {liga} {yo} organiza={organiza && liga.status === 'open'} />{/if}{/snippet}
+{#snippet lista()}{#if liga}<TorneosLiga {liga} {enCurso} {organiza} abierta={liga.status === 'open'} />{/if}{/snippet}

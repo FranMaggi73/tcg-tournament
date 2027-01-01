@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { generateStandingsCSV, downloadCSV } from '$lib/services/export';
 	import { desempate, type Criterio } from '$lib/torneo/desempate';
-	import { compareStandings } from '$lib/torneo/suizo';
+	import { conPuesto, sinTabla } from '$lib/torneo/suizo';
 	import { acortar } from '$lib/nombres';
 	import { porcentaje, puesto } from '$lib/textos';
 	import type { Player } from '$lib/types/firebase';
@@ -12,7 +12,7 @@
 
 	// Las columnas aparecen según el lugar que tenga la tabla, no según la pantalla: puede ir al lado de las partidas.
 	// Usa los jugadores que la página ya tiene: no hace ninguna lectura propia.
-	let { tournamentId, players, rondas = 0, cerradas = null, note = '', yo = '' } = $props<{
+	let { tournamentId, players, rondas = 0, cerradas = null, note = '', yo = '', liga = '' } = $props<{
 		tournamentId: string;
 		players: Player[];
 		/** Rondas del torneo. */
@@ -22,11 +22,12 @@
 		note?: string;
 		/** Mi id, para marcar mi fila. */
 		yo?: string;
+		/** La liga del torneo, si quien mira puede verla. */
+		liga?: string;
 	}>();
 
-	const sinResultados = $derived(players.every((p: Player) => !p.rank && !p.totalScore && !p.losses));
-	// Sin puesto guardado (torneos sin migrar) vale el lugar en la lista.
-	const filas = $derived([...players].sort(compareStandings).map((p: Player, i: number) => ({ ...p, rank: p.rank || i + 1 })));
+	const sinResultados = $derived(sinTabla(players));
+	const filas = $derived(conPuesto(players as Player[]));
 	const cortos = $derived(acortar(filas.map((p) => p.name)));
 	let abierta = $state('');
 
@@ -127,6 +128,7 @@
 				<li><strong>El partido entre ellos.</strong> Si ni así se separan, comparten el puesto.</li>
 			</ol>
 		</details>
+		{#if liga}<a href="/leagues/{liga}" class="flex min-h-11 items-center font-medium text-marca">Ver la liga</a>{/if}
 		{#if note}<span class="flex min-h-11 items-center max-sm:hidden">{note}</span>{/if}
 		<button class="flex min-h-11 cursor-pointer items-center gap-1.5 hover:text-base-content" onclick={() => downloadCSV(generateStandingsCSV(filas), `tabla_${tournamentId}.csv`)}><Icono nombre="bajar" class="size-3.5" />Descargar CSV</button>
 	</div>

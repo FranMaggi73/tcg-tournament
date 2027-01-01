@@ -7,7 +7,7 @@
 	import Dialogo from '$lib/components/ui/Dialogo.svelte';
 	import ElegirFormato from './ElegirFormato.svelte';
 
-	let { onClose } = $props<{ onClose: () => void }>();
+	let { onClose, ligaId = '' } = $props<{ onClose: () => void; /** La liga en la que queda. */ ligaId?: string }>();
 
 	// Ya viene con un nombre que sirve: se puede crear sin escribir nada.
 	const dia = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -29,7 +29,7 @@
 		}
 		isLoading = true;
 		try {
-			const result = await tournamentApi.createTournament(name, format);
+			const result = await tournamentApi.createTournament(name, format, ligaId);
 			olvidarMisTorneos();
 			await goto(`/tournaments/${result.id}/manage`);
 		} catch (e) {
@@ -40,7 +40,7 @@
 	}
 </script>
 
-<Dialogo titulo="Crear torneo" {onClose}>
+<Dialogo titulo={ligaId ? 'Crear torneo de la liga' : 'Crear torneo'} {onClose}>
 	<div class="grid gap-4">
 		<label class="grid gap-1">
 			<span class="font-medium">Nombre</span>
