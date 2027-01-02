@@ -8,9 +8,12 @@
 	import { tournamentApi } from '$lib/services/tournament_api';
 	import type { MyTournament } from '$lib/services/tournament';
 	import { cargarMisTorneos, misTorneos, olvidarMisTorneos } from '$lib/stores/misTorneos.svelte';
+	import { cargarMisLigas, misLigas } from '$lib/stores/misLigas.svelte';
 	import { descartarInvitacion, invitationCountStore, refreshInvitationCount } from '$lib/stores/notifications.svelte';
 	import { leerCodigo, plural } from '$lib/textos';
 	import type { Notification } from '$lib/types/firebase';
+	import CrearLiga from '$lib/components/leagues/CrearLiga.svelte';
+	import FilaLiga from '$lib/components/leagues/FilaLiga.svelte';
 	import CreateTournamentModal from '$lib/components/tournaments/CreateTournamentModal.svelte';
 	import FilaTorneo from '$lib/components/tournaments/FilaTorneo.svelte';
 	import Cargando from '$lib/components/ui/Cargando.svelte';
@@ -18,13 +21,17 @@
 	import Vacio from '$lib/components/ui/Vacio.svelte';
 
 	let creando = $state(false);
+	let creandoLiga = $state(false);
 	let codigo = $state('');
 	let anotando = $state(false);
 	let errorCodigo = $state('');
 	let respondiendo = $state('');
 	let verTodos = $state(false);
 
-	onMount(cargarMisTorneos);
+	onMount(async () => {
+		await cargarMisTorneos();
+		await cargarMisLigas();
+	});
 	ponerEnBarra({ acciones: crear });
 
 	// Se dibuja todo junto, así nada se corre justo cuando alguien va a tocar un botón.
@@ -40,6 +47,8 @@
 	// Del más nuevo al más viejo.
 	const fecha = (d: unknown) => (d as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
 	const terminados = $derived(conEstado('completed').sort((a, b) => fecha(b.tournament.date) - fecha(a.tournament.date)));
+	// Las abiertas primero.
+	const ligas = $derived([...(misLigas.lista ?? [])].sort((a, b) => b.status.localeCompare(a.status) || fecha(b.createdAt) - fecha(a.createdAt)));
 	const invitaciones = $derived(invitationCountStore.invites);
 
 	async function anotarme() {
@@ -152,9 +161,9 @@
 <!-- Lo que se está jugando manda. En la computadora va a la izquierda y todo lo demás, al costado. -->
 <div class="pagina {listo ? '' : 'hidden'}">
 	<h1 class="sr-only">Torneos</h1>
-	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[1fr_22rem]' : 'max-w-2xl'}">
+	<div class="grid grid-cols-1 items-start gap-x-10 lg:gap-x-16 gap-y-2 {enJuego.length > 0 ? 'md:grid-cols-[minmax(0,1fr)_22rem]' : 'max-w-2xl'}">
 		{#if enJuego.length > 0}{@render grupo('En juego', enJuego)}{/if}
-		<div class="grid gap-2">
+		<div class="grid grid-cols-1 gap-2">
 			{@render anotarse()}
 			{@render invitados()}
 			{#if misTorneos.fallo && !misTorneos.lista}
@@ -173,8 +182,28 @@
 					{/if}
 				{/if}
 			{/if}
+			{#if misLigas.lista}
+				<section aria-labelledby="t-ligas">
+					<div class="flex min-h-11 items-center justify-between">
+						<h2 id="t-ligas" class="text-base">Ligas</h2>
+						<button class="btn btn-ghost btn-sm toque -mr-2 px-2 text-marca" onclick={() => (creandoLiga = true)}>Crear liga</button>
+					</div>
+					{#if misLigas.guardada}<p class="text-sm text-warning" role="status">Sin conexión: es lo último que se guardó en este dispositivo.</p>{/if}
+					{#if ligas.length > 0}<ul>
+							{#each ligas as liga (liga.id)}
+								<!-- Si una falla, las demás se ven igual. -->
+								<svelte:boundary onerror={(e) => console.error('Error al mostrar una liga:', e)}>
+									<FilaLiga {liga} uid={misLigas.uid} porSumar={misLigas.porSumar[liga.id]} />
+									{#snippet failed()}<li class="flex min-h-11 items-center text-tenue">No se pudo mostrar una liga</li>{/snippet}
+								</svelte:boundary>
+							{/each}
+						</ul>
+					{:else}<p class="text-sm text-tenue">Juntá varios torneos en una tabla que suma puntos por puesto.</p>{/if}
+				</section>
+			{/if}
 		</div>
 	</div>
 </div>
 
+{#if creandoLiga}<CrearLiga onClose={() => (creandoLiga = false)} />{/if}
 {#if creando}<CreateTournamentModal onClose={() => (creando = false)} />{/if}

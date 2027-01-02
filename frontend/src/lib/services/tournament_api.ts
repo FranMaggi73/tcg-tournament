@@ -3,6 +3,7 @@ import {
 	collection,
 	deleteField,
 	doc,
+	FieldPath,
 	getDoc,
 	getDocFromServer,
 	getDocs,
@@ -21,6 +22,8 @@ import { BYE, calculateTotalRounds, computeStandings, generatePairings, isValidR
 import { cumplido, ordenar, relojDe, restante, type OrdenReloj } from '$lib/torneo/reloj';
 import { esDelJuez, MAX_CARGAS, mismoResultado, quienCargo, reabierta, reporteDe, type Lugar } from '$lib/torneo/carga';
 import { horaServidor } from '$lib/services/hora';
+import { guardarEnLiga, leerLigaDe, ligaRef, sacarDeLiga } from '$lib/services/league';
+import { anotados, puestosFinales } from '$lib/liga/tabla';
 import type { Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 const tournamentRef = (id: string) => doc(db, 'tournaments', id);
@@ -154,14 +157,15 @@ function cerrarPorTiempo(tx: Transaction, id: string, t: Tournament, rounds: Rou
 	};
 }
 
-/** Guarda la tabla recalculada. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
-function writeStandings(tx: Transaction, id: string, players: Player[], rounds: RoundData[]) {
+/** Guarda la tabla recalculada y la devuelve. Solo escribe a quienes les cambió algo, para cuidar la cuota. */
+function writeStandings(tx: Transaction, id: string, players: Player[], rounds: RoundData[]): Player[] {
 	const table = computeStandings(players.map((p) => p.id), asPlayed(rounds));
 	for (const p of players) {
 		const stats = table[p.id];
 		const changed = (Object.keys(stats) as (keyof PlayerStats)[]).some((k) => stats[k] !== p[k]);
 		if (changed) tx.update(doc(playersRef(id), p.id), { ...stats });
 	}
+	return players.map((p) => ({ ...p, ...table[p.id] }));
 }
 
 /** Torneo encontrado con su código. */
@@ -225,7 +229,8 @@ async function enroll(found: FoundTournament, name: string): Promise<{ tournamen
 }
 
 export const tournamentApi = {
-	createTournament: (name: string, format: 'BO1' | 'BO3') =>
+	/** Con `leagueId` queda adentro de esa liga, que tiene que ser propia y estar abierta. */
+	createTournament: (name: string, format: 'BO1' | 'BO3', leagueId = '') =>
 		accion(async () => {
 			const { uid } = usuarioActual();
 			const ref = doc(collection(db, 'tournaments'));
@@ -240,8 +245,12 @@ export const tournamentApi = {
 				currentRound: 0,
 				currentRoundId: '',
 				totalRounds: 0,
-				format
+				format,
+				...(leagueId ? { leagueId } : {})
 			});
+			if (leagueId) {
+				batch.update(ligaRef(leagueId), new FieldPath('tournaments', ref.id), { name: name.trim().slice(0, 100), date: serverTimestamp(), done: false, players: [] }, 'changed', ref.id);
+			}
 			batch.set(doc(codesRef(), code), { tournamentId: ref.id, createdBy: uid });
 			await batch.commit();
 			return { id: ref.id, inviteCode: code };
@@ -356,14 +365,17 @@ export const tournamentApi = {
 				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
 				const active = players.filter((p) => p.status === 'active');
 				if (active.length < 2) throw needTwo;
-
 				const history = rounds.flatMap((r) => r.matches);
+				// Quien juega su primera ronda pasa a poder ver la liga: al empezar son todos, y después quien se había retirado antes.
+				const jugaron = new Set(history.flatMap((m) => [m.player1Id, m.player2Id]));
+				const liga = active.some((p) => !jugaron.has(p.id)) ? await leerLigaDe(tx, t) : null;
 				const table = computeStandings(players.map((p) => p.id), asPlayed(rounds));
 				const pairings = generatePairings(active.map((p) => ({ id: p.id, points: table[p.id].totalScore })), history);
 
 				const roundRef = doc(roundsRef(id));
 				const pending = pairings.filter((p) => p.player2Id !== BYE).length;
 				guardarCierre();
+				if (liga) guardarEnLiga(tx, liga, t, anotados(players.filter((p) => p.status === 'active' || jugaron.has(p.id))), false);
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,
@@ -500,6 +512,8 @@ export const tournamentApi = {
 				if (t.status !== 'playing') throw new AvisoError('Todavía no hay rondas para volver atrás.');
 				const { rounds, players } = await readAll(tx, id);
 				const target = Math.max(0, fromRound - 1);
+				const liga = target === 0 ? await leerLigaDe(tx, t) : null;
+				if (liga) guardarEnLiga(tx, liga, t, [], false);
 				const kept = rounds.filter((r) => r.round.roundNumber <= target);
 				for (const r of rounds) {
 					if (kept.includes(r)) continue;
@@ -532,28 +546,44 @@ export const tournamentApi = {
 			})
 		),
 
-	/** Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. */
+	/**
+	 * Finaliza el torneo. Las partidas sin resultado no suman, salvo con `cierre`: quedan como doble derrota. Da `false` si es
+	 * de una liga y no se pudo sumar: la liga nunca impide finalizar.
+	 */
 	completeTournament: (id: string, cierre?: CierrePorTiempo, vistas?: Match[]) =>
-		accion(() =>
-			transaccion(async (tx) => {
+		accion(() => {
+			const finalizar = async (tx: Transaction, conLiga: boolean) => {
 				const t = await readTournament(tx, id);
 				if (t.status !== 'playing') throw new AvisoError('Solo se puede finalizar un torneo en curso.');
 				const { rounds, players } = await readAll(tx, id);
 				revisarVistas(t, rounds, vistas);
+				const liga = conLiga ? await leerLigaDe(tx, t) : null;
 				cerrarPorTiempo(tx, id, t, rounds, cierre)();
 				tx.update(tournamentRef(id), { status: 'completed', ...sinReloj(t) });
-				writeStandings(tx, id, players, rounds);
-			})
-		),
+				const tabla = writeStandings(tx, id, players, rounds);
+				// En el mismo paso, para que no quede terminado sin sumar.
+				const conPartida = new Set(rounds.flatMap((r) => r.matches.flatMap((m) => [m.player1Id, m.player2Id])));
+				return liga ? guardarEnLiga(tx, liga, t, puestosFinales(tabla, conPartida), true) : !t.leagueId;
+			};
+			return transaccion((tx) => finalizar(tx, true)).catch((e) => {
+				// Puede haberlo rechazado por la liga: se prueba sin ella. Si era por otra cosa, falla igual.
+				if (!['permission-denied', 'invalid-argument', 'resource-exhausted', 'failed-precondition'].includes(codigoDeError(e))) throw e;
+				return transaccion((tx) => finalizar(tx, false));
+			});
+		}),
 
-	/** Borra el torneo con todo lo que tiene adentro. Si se corta, se puede repetir. */
+	/** Borra el torneo con todo lo que tiene adentro, y lo saca de su liga. Si se corta, se puede repetir. */
 	deleteTournament: (id: string) =>
 		accion(async () => {
 			const { uid } = usuarioActual();
 			await transaccion(async (tx) => {
 				const t = await readTournament(tx, id);
 				if (t.status === 'playing') throw new AvisoError('No se puede borrar un torneo en curso. Finalizalo primero.');
-				if (!t.deleting) tx.update(tournamentRef(id), { deleting: true });
+				if (t.deleting) return;
+				const liga = await leerLigaDe(tx, t);
+				if (liga?.status === 'closed') throw new AvisoError(`Este torneo es de la liga «${liga.name}», que ya terminó. Para borrarlo, primero reabrí la liga.`);
+				if (liga) sacarDeLiga(tx, liga, id);
+				tx.update(tournamentRef(id), { deleting: true, ...(t.leagueId ? { leagueId: deleteField() } : {}) });
 			});
 			const [rounds, players, registrations, codes] = await Promise.all([
 				getDocsFromServer(roundsRef(id)),

@@ -15,6 +15,14 @@
         { "fieldPath": "user2Id", "order": "ASCENDING" },
         { "fieldPath": "status", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "leagues",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "members", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "createdBy", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

@@ -32,6 +32,7 @@ src/
 │   ├── components/
 │   │   ├── Barra.svelte                    # La única barra: la marca lleva al inicio y la foto, con los pendientes, al perfil
 │   │   ├── ui/                             # Piezas sueltas: Dialogo, Avisos, Pestanas, Vacio, Cargando, Avatar, Icono, Marca, Nombre, Recorrido
+│   │   ├── leagues/                        # TablaLiga, TorneosLiga, AjustesLiga, CrearLiga, SumarTorneo, ElegirPuntos, FilaLiga
 │   │   └── tournaments/
 │   │       ├── Cruce.svelte                 # «Tu partida»: contra quién, en qué mesa, y cargar cómo salió
 │   │       ├── ListaPartidas.svelte         # Partidas de la ronda, para mirar
@@ -46,6 +47,7 @@ src/
 │   │       ├── AvisoTiempo.svelte           # Aviso de que terminó el tiempo y cómo quedan las partidas
 │   │       ├── CreateTournamentModal.svelte, ElegirFormato.svelte, InviteFriendsModal.svelte
 │   │       └── EncabezadoTorneo.svelte, FilaTorneo.svelte
+│   ├── liga/tabla.ts         # Tabla de la liga y uniones de jugadores sin cuenta, funciones puras
 │   ├── torneo/suizo.ts       # Tabla y emparejamientos, funciones puras
 │   ├── torneo/parejas.ts     # Parejas de menor costo total (algoritmo de Edmonds)
 │   ├── torneo/desempate.ts   # Explica por qué alguien quedó arriba de otro (no calcula nada)
@@ -56,6 +58,7 @@ src/
 │   ├── services/
 │   │   ├── acciones.ts       # Base de las escrituras: errores en español, reintentos, códigos, usuario actual
 │   │   ├── tournament_api.ts # Escrituras de torneos (tournamentApi)
+│   │   ├── league.ts         # Ligas: lecturas, escrituras (leagueApi) y lo que cada torneo guarda en la suya
 │   │   ├── hora.ts           # La hora del servidor, sin gastar lecturas
 │   │   ├── friends.ts        # Amistades (friendshipApi)
 │   │   ├── anotarse.ts       # Nombre con el que se anota cada uno
@@ -68,6 +71,7 @@ src/
 │   │   └── user.ts           # User profile resolution + cache (ensureUserProfile, resolveUserProfiles...)
 │   ├── stores/
 │   │   ├── misTorneos.svelte.ts   # Lista de inicio, guardada mientras la app está abierta
+│   │   ├── misLigas.svelte.ts     # Las ligas del inicio: las que organizo y las que tienen un torneo que juego
 │   │   ├── torneoEnVivo.svelte.ts # Torneo, jugadores y partidas en vivo, para la vista del juez y la del jugador
 │   │   ├── tablaAlDia.svelte.ts   # `mantenerTabla`: el celular del juez rehace la tabla si la ronda la cerró un jugador
 │   │   ├── relojRonda.svelte.ts   # El reloj de un torneo abierto: cuenta, avisa sin señal
@@ -85,6 +89,7 @@ src/
     ├── unirse/[codigo]/      # Link de invitación: un toque para anotarse
     ├── profile/+page.svelte  # Perfil, amigos, solicitudes, invitaciones y cerrar sesión
     ├── profile/[uid]/        # Perfil de otra persona (agregar amigo) o el historial propio
+    ├── leagues/[id]/         # La liga: tabla, torneos y, para quien la organiza, ajustes
     └── tournaments/
         ├── manage/+page.ts             # Link viejo: lleva al inicio
         └── [id]/
@@ -106,7 +111,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 
 ## Flujo de Datos
 - **Lectura**: `onSnapshot` directo para lo que cambia en vivo.
-- **Escritura**: solo desde `tournament_api.ts`, `friends.ts`, `notifications.ts` y `user.ts`. Los componentes no escriben en Firestore.
+- **Escritura**: solo desde `tournament_api.ts`, `league.ts`, `friends.ts`, `notifications.ts` y `user.ts`. Los componentes no escriben en Firestore.
 - Cada escritura va envuelta en `accion()`, que convierte los errores de Firebase en un mensaje en español. `AvisoError` es para mensajes pensados para mostrar.
 - Si dos personas pueden chocar, usar `transaccion()`. Si un cambio toca más de un documento, va todo en el mismo lote.
 - Lo que valida el código para avisar bien también lo tiene que validar `firestore.rules`.
@@ -118,6 +123,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - Desuscribirse siempre en `onDestroy` para evitar memory leaks.
 - Sin conexión, Firestore contesta con lo que haya en el celular: una lista vacía ahí no quiere decir que no haya nada. Las listas en vivo van por `escucharLista` y las de una vez por `leerLista`, que no la dan por buena. Mientras tanto se muestra la espera con `Demora`, que avisa que no hay señal.
 - `subscribeToTournament` → documento del torneo
+- `seguirTorneos` (`league.ts`) → los torneos sin terminar de una liga abierta: avisa si falta sumar alguno
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
 - Las páginas de un torneo usan `TorneoEnVivo`: `abrir()` en `onMount` y `cerrar()` en `onDestroy`
@@ -130,7 +136,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 ### `tournamentApi`
 | Método | Descripción |
 |--------|-------------|
-| `createTournament(name, format)` | Crea el torneo y su código |
+| `createTournament(name, format, leagueId?)` | Crea el torneo y su código, suelto o en una liga propia |
 | `updateTournament(id, {name, format})` | Solo en la inscripción |
 | `ensureInviteCode(t)` / `getInviteCodes()` | Código de un torneo / de todos los propios |
 | `findByCode(code)` → `enroll(found, name)` | Buscar el torneo de un código y anotarse, sin leer dos veces |
@@ -145,6 +151,17 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 | `setClock(id, roundId, orden, ahora)` | Arranca, pausa, sigue, suma minutos o saca el reloj de la ronda |
 | `rollbackRound(id, fromRound)` | Borra la ronda actual |
 | `completeTournament(id, cierre?, vistas?)` / `deleteTournament(id)` | Finalizar, también con las dobles derrotas por tiempo / borrar con todo lo de adentro |
+
+### `leagueApi`
+| Método | Descripción |
+|--------|-------------|
+| `createLeague`, `updateLeague`, `deleteLeague` | Crear; nombre y puntos; borrar una sin torneos |
+| `addTournament` / `removeTournament` | Sumar o sacar un torneo propio que ya existe, sin tocar sus resultados |
+| `syncTournament` | Poner al día uno que empezó o finalizó una app anterior |
+| `setLinks(id, cambiar)` | Decir quién es cada jugador sin cuenta |
+| `closeLeague` / `reopenLeague` | Terminar y reabrir |
+
+`tournament_api.ts` llama a `leerLigaDe`, `guardarEnLiga` y `sacarDeLiga` adentro de sus transacciones. `guardarEnLiga` reemplaza lo que había: repetirlo no suma dos veces.
 
 ### `friendshipApi`
 `addFriend`, `getFriends`, `getPendingRequests`, `getOutgoingRequests`, `cancelRequest`, `updateStatus`.

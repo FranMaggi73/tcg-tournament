@@ -96,8 +96,27 @@ service cloud.firestore {
       return cambiados().hasOnly(campos.concat(['clock'])) && (!('clock' in cambiados()) || !('clock' in nuevo()));
     }
 
+    // ── El torneo y su liga ──
+    // El torneo dice a qué liga pertenece y la liga tiene la lista: las dos cosas cambian siempre en el mismo envío.
+    function ligaDespues(id) { return getAfter(/databases/$(database)/documents/leagues/$(id)).data; }
+    function entraALiga(torneoId, ligaId) {
+      let l = ligaDespues(ligaId);
+      return l.createdBy == request.auth.uid && l.status == 'open' && torneoId in l.tournaments;
+    }
+    // Con la liga terminada no se puede: su lista ya no cambia.
+    function saleDeLiga(torneoId) {
+      return 'leagueId' in resource.data && !('leagueId' in nuevo()) && !(torneoId in ligaDespues(resource.data.leagueId).tournaments);
+    }
+    // En cualquier estado, también terminado: no toca nada más. De una liga a otra se pasa en dos pasos.
+    function cambiaLiga(torneoId) {
+      return !borrando(resource.data) && cambiados().hasOnly(['leagueId']) &&
+        // Vacío o null es lo mismo que no tenerla.
+        (saleDeLiga(torneoId) || (resource.data.get('leagueId', null) in [null, ''] && entraALiga(torneoId, nuevo().leagueId)));
+    }
+
     function torneoNuevo(id, d) {
-      return d.keys().hasOnly(['id', 'name', 'createdBy', 'date', 'status', 'currentRound', 'currentRoundId', 'totalRounds', 'format']) &&
+      return d.keys().hasOnly(['id', 'name', 'createdBy', 'date', 'status', 'currentRound', 'currentRoundId', 'totalRounds', 'format', 'leagueId']) &&
+        (!('leagueId' in d) || entraALiga(id, d.leagueId)) &&
         d.id == id && d.createdBy == request.auth.uid && texto(d.name, 1, 100) && d.date == request.time &&
         d.status == 'registration' && d.currentRound == 0 && d.currentRoundId == '' && d.totalRounds == 0 &&
         d.format in ['BO1', 'BO3'];
@@ -133,8 +152,10 @@ service cloud.firestore {
     function finaliza() {
       return resource.data.status == 'playing' && nuevo().status == 'completed' && cambiaSolo(['status']);
     }
-    function empiezaABorrar() {
-      return resource.data.status != 'playing' && nuevo().deleting == true && cambiados().hasOnly(['deleting']);
+    // Si es de una liga, sale en el mismo paso: no queda sumando un torneo que ya no existe.
+    function empiezaABorrar(id) {
+      return resource.data.status != 'playing' && nuevo().deleting == true && cambiados().hasOnly(['deleting', 'leagueId']) &&
+        ('leagueId' in resource.data ? saleDeLiga(id) : !('leagueId' in nuevo()));
     }
 
     match /tournaments/{tournamentId} {
@@ -142,7 +163,8 @@ service cloud.firestore {
       allow list: if soy(resource.data.createdBy);
       allow create: if conSesion() && torneoNuevo(tournamentId, nuevo());
       allow update: if soy(resource.data.createdBy) && (editaInscripcion() || cierraInscripcion() ||
-        avanzaRonda(tournamentId) || vuelveRonda(tournamentId) || finaliza() || mueveReloj() || empiezaABorrar());
+        avanzaRonda(tournamentId) || vuelveRonda(tournamentId) || finaliza() || mueveReloj() || empiezaABorrar(tournamentId) ||
+        cambiaLiga(tournamentId));
       allow delete: if soy(resource.data.createdBy) && borrando(resource.data);
 
       function jugadorNuevo(d, playerId) {
@@ -320,6 +342,54 @@ service cloud.firestore {
       allow create: if conSesion() && codigoValido(code) && nuevo().keys().hasOnly(['tournamentId', 'createdBy']) &&
         nuevo().createdBy == request.auth.uid && torneoDespues(nuevo().tournamentId).createdBy == request.auth.uid;
       allow delete: if soy(resource.data.createdBy);
+    }
+
+    // ── Ligas ───────────────────────────────────────────────────────────────
+    // La tabla no se guarda: sale de los puestos que copia el organizador, que es también el juez de esos torneos.
+    function puntoValido(p, i) { return p.size() <= i || (p[i] is int && p[i] >= 0 && p[i] <= 1000); }
+    function puntosDeLiga(d) {
+      let p = d.points;
+      return d.rest is int && d.rest >= 0 && d.rest <= 1000 && p is list && p.size() >= 1 && p.size() <= 16 &&
+        puntoValido(p, 0) && puntoValido(p, 1) && puntoValido(p, 2) && puntoValido(p, 3) &&
+        puntoValido(p, 4) && puntoValido(p, 5) && puntoValido(p, 6) && puntoValido(p, 7) &&
+        puntoValido(p, 8) && puntoValido(p, 9) && puntoValido(p, 10) && puntoValido(p, 11) &&
+        puntoValido(p, 12) && puntoValido(p, 13) && puntoValido(p, 14) && puntoValido(p, 15);
+    }
+    match /leagues/{leagueId} {
+      // La ve quien la organiza y quien jugó en alguno de sus torneos. Cada uno lista solo las que puede ver.
+      allow get: if conSesion() && (resource == null || resource.data.createdBy == request.auth.uid || request.auth.uid in resource.data.members);
+      allow list: if soy(resource.data.createdBy) || (conSesion() && request.auth.uid in resource.data.members);
+      allow create: if soy(nuevo().createdBy) && nuevo().id == leagueId && nuevo().createdAt == request.time &&
+        nuevo().keys().hasOnly(['id', 'name', 'createdBy', 'createdAt', 'status', 'points', 'rest', 'tournaments', 'members', 'links', 'changed']) && nuevo().changed == '' &&
+        texto(nuevo().name, 1, 60) && nuevo().status == 'open' && puntosDeLiga(nuevo()) &&
+        nuevo().tournaments == {} && nuevo().members == [] && nuevo().links == {};
+
+      // Lo que se copia de un torneo es igual a lo que dice el torneo. Los jugadores no se pueden mirar de a uno desde acá:
+      // por eso la app no confía en su forma (`leerLiga`).
+      function copiaValida(d, t) {
+        return d.keys().hasOnly(['name', 'date', 'done', 'players']) && d.keys().hasAll(['name', 'date', 'done', 'players']) &&
+          t.get('leagueId', '') == leagueId && d.name == t.get('name', '') && d.date == t.get('date', null) &&
+          d.done == (t.status == 'completed') && d.players is list && d.players.size() <= 1000;
+      }
+      // Cada envío cambia un solo torneo, el que nombra en `changed`, y solo si el torneo dice lo mismo. Así no se anota uno ajeno.
+      function torneosValidos() {
+        let ahora = nuevo().tournaments;
+        let id = nuevo().get('changed', '');
+        let tocados = ahora.diff(resource.data.tournaments).affectedKeys();
+        return ahora.size() <= 50 && (tocados.size() == 0 || (tocados.hasOnly([id]) && (id in ahora
+          ? copiaValida(ahora[id], torneoDespues(id))
+          : (!existsAfter(torneoPath(id)) || torneoDespues(id).get('leagueId', '') != leagueId))));
+      }
+      // Terminada es de solo lectura: lo único que se puede es reabrirla.
+      allow update: if soy(resource.data.createdBy) && (
+        (resource.data.status == 'closed' && cambiados().hasOnly(['status']) && nuevo().status == 'open') ||
+        (resource.data.status == 'open' && nuevo().status in ['open', 'closed'] &&
+          cambiados().hasOnly(['name', 'status', 'points', 'rest', 'tournaments', 'members', 'links', 'changed']) &&
+          texto(nuevo().name, 1, 60) && puntosDeLiga(nuevo()) &&
+          // Más no entran en un documento, que puede pesar hasta 1 MB.
+          nuevo().members is list && nuevo().members.size() <= 10000 && nuevo().links is map && nuevo().links.size() <= 10000 &&
+          nuevo().tournaments is map && torneosValidos()));
+      allow delete: if soy(resource.data.createdBy) && resource.data.tournaments.size() == 0;
     }
 
     // ── Amistades ───────────────────────────────────────────────────────────

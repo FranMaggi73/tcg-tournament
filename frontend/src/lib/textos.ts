@@ -36,6 +36,8 @@ export function textoFinalizar(partidas: Pick<Match, 'status' | 'player2Id'>[] |
 	return `${aviso} Sí ${cargados > 1 || suman.length > 1 ? 'suman' : 'suma'} ${suman.join(' y ')}, así que la tabla puede cambiar. Después no se puede corregir nada más.`;
 }
 
+export const faltaSumar = (n: number) => `Falta sumar ${plural(n, 'torneo terminado', 'torneos terminados')}`;
+
 /** Link para anotarse con un toque. */
 export const linkInvitacion = (codigo: string) => `${location.origin}/unirse/${codigo}`;
 

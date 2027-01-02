@@ -227,7 +227,8 @@
 		if (!si) return;
 		await hacer('finalizar', async () => {
 			if (!quedan && quedanPorTiempo()) throw new AvisoError('Se cumplió el tiempo mientras confirmabas. Fijate las partidas y probá de nuevo.');
-			await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids), vistas);
+			const sumo = await tournamentApi.completeTournament(t.id, await cierre(quedan?.ids), vistas);
+			if (!sumo) avisar('El torneo terminó, pero no se pudo sumar a la liga. Abrí la liga para ver por qué.', undefined, 'error');
 		});
 	}
 
@@ -346,5 +347,5 @@
 {/if}
 
 {#snippet tabla()}
-	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
+	{#if torneo}<StandingsTable tournamentId={torneo.id} players={jugadores} rondas={torneo.totalRounds} cerradas={vivo.cerradas} {yo} liga={torneo.leagueId} note={vivo.tablaAlDia === false ? 'Falta sumar resultados de esta ronda' : torneo.status === 'playing' ? 'Cambia al terminar la ronda' : ''} />{/if}
 {/snippet}
