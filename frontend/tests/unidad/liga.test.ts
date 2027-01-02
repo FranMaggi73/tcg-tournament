@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render } from 'svelte/server';
 import FilaLigaInicio from '$lib/components/leagues/FilaLiga.svelte';
 import TablaLiga from '$lib/components/leagues/TablaLiga.svelte';
-import { anotados, enOrden, entra, leerLiga, miembros, puedeSer, puestosFinales, puntosPor, puntosValidos, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
+import { anotados, deshacer, enOrden, entra, leerLiga, miembros, puedeSer, puestosFinales, puntosPor, puntosValidos, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
 import type { League, LeaguePlayer, LeagueTournament, Player } from '$lib/types/firebase';
 
 vi.mock('$lib/services/firebase', () => ({ auth: {}, db: {} }));
@@ -185,6 +185,26 @@ it('falla 6: 50 torneos de 128 jugadores entran; de 250 con nombres de 60 letras
 	};
 	expect(entra(de(128, 60))).toBe(true);
 	expect(entra(de(250, 60))).toBe(false);
+	// Las cuentas y las uniones también cuentan.
+	expect(entra({ ...de(190, 10), members: Array(9500).fill('u') })).toBe(false);
+	const unida = de(128, 20);
+	const links = Object.fromEntries(Array.from({ length: 6400 }, (_, i) => [`g${i}`, 'u'.repeat(28)]));
+	expect(entra({ ...unida, members: [], links })).toBe(true);
+	expect(entra({ ...unida, members: Array(6400).fill('u'), links })).toBe(false);
+});
+
+it('menor 1: deshacer repone solo lo propio', () => {
+	// Unir a juan con ana. Otra pestaña unió a juancito con beto.
+	expect(deshacer({ juan: 'ana', juancito: 'beto' }, {}, { juan: 'ana' })).toEqual({ juancito: 'beto' });
+	// Separar a juan. Otra pestaña separó a juancito.
+	expect(deshacer({}, { juan: 'ana', juancito: 'beto' }, { juancito: 'beto' })).toEqual({ juan: 'ana' });
+	// Lo que otra pestaña volvió a cambiar no se toca.
+	expect(deshacer({ juan: 'beto' }, {}, { juan: 'ana' })).toBeNull();
+	expect(deshacer({ juan: 'beto', j2: 'ana' }, {}, { juan: 'ana', j2: 'ana' })).toEqual({ juan: 'beto' });
+	// Volvía a la fila de inv, que mientras tanto pasó a ser ana.
+	expect(deshacer({ inv: 'ana' }, { juan: 'inv' }, {})).toEqual({ inv: 'ana', juan: 'ana' });
+	// O pasó a ser juan: ya son la misma fila.
+	expect(deshacer({ inv: 'juan' }, { juan: 'inv' }, {})).toEqual({ inv: 'juan' });
 });
 
 it('falla 4: la fila del inicio dice si falta sumar un torneo', () => {

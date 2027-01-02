@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { avisar, avisarError } from '$lib/avisos.svelte';
 	import { acortar } from '$lib/nombres';
-	import { puedeSer, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
+	import { deshacer, puedeSer, tablaLiga, unir, type FilaLiga } from '$lib/liga/tabla';
 	import { AvisoError } from '$lib/limite';
 	import { leagueApi } from '$lib/services/league';
 	import { plural, puesto } from '$lib/textos';
@@ -29,12 +29,18 @@
 		if (guardando) return false;
 		guardando = true;
 		let antes: League['links'] = {};
+		let despues: League['links'] = {};
+		const volver = (l: League) => {
+			const links = deshacer(l.links, antes, despues);
+			if (!links) throw new AvisoError('No se deshizo: otra pestaña ya cambió esa unión.');
+			return links;
+		};
 		try {
 			await leagueApi.setLinks(liga.id, (l) => {
 				antes = l.links;
-				return hacer(l);
+				return (despues = hacer(l));
 			});
-			avisar(listo, { texto: 'Deshacer', hacer: () => void leagueApi.setLinks(liga.id, () => antes).catch(avisarError) });
+			avisar(listo, { texto: 'Deshacer', hacer: () => void leagueApi.setLinks(liga.id, volver).catch(avisarError) });
 			return true;
 		} catch (e) {
 			avisarError(e);

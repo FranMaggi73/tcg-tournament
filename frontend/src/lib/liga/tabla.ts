@@ -135,13 +135,17 @@ function peso(v: unknown): number {
 	return 1;
 }
 /**
- * Un documento llega hasta 1 MiB, pero antes se quedan sin memoria las reglas, que lo comparan con el anterior: en el emulador
- * fallan con 12.250 jugadores sumando todos los torneos y andan con 11.000. Se deja un margen: 50 torneos de 128 entran siempre.
+ * Un documento llega hasta 1 MiB, pero antes se quedan sin memoria las reglas, que lo comparan con el anterior. Cuentan los
+ * jugadores de todos los torneos, las cuentas que la ven y las uniones: en el emulador fallan desde unos 14.600 entre los tres,
+ * o 12.250 jugadores solos. Se deja un margen: 50 torneos de 128 entran siempre, también con todos unidos.
  */
 const MAX_PESO = 850_000;
 const MAX_JUGADORES = 10_000;
-export const entra = (liga: League) =>
-	Object.values(liga.tournaments).reduce((n, t) => n + t.players.length, 0) <= MAX_JUGADORES && peso(liga) <= MAX_PESO;
+const MAX_DATOS = 13_000;
+export function entra(liga: League): boolean {
+	const jugadores = Object.values(liga.tournaments).reduce((n, t) => n + t.players.length, 0);
+	return jugadores <= MAX_JUGADORES && jugadores + liga.members.length + Object.keys(liga.links).length <= MAX_DATOS && peso(liga) <= MAX_PESO;
+}
 
 /** Con qué cuentas se puede ver la liga. */
 export const miembros = (torneos: League['tournaments']) =>
@@ -191,5 +195,22 @@ export function unir(links: League['links'], fila: FilaLiga, destino: string): L
 	for (const [id, a] of Object.entries(links)) if (a === fila.id) nuevos[id] = destino;
 	for (const r of fila.resultados) nuevos[r.jugadorId] = destino;
 	delete nuevos[destino];
+	return nuevos;
+}
+
+/**
+ * Deshace un cambio en las uniones: repone solo lo que tocó ese cambio y sigue como lo dejó. Lo que otra pestaña cambió
+ * después queda. Da `null` si no queda nada por deshacer.
+ */
+export function deshacer(ahora: League['links'], antes: League['links'], despues: League['links']): League['links'] | null {
+	const mios = [...new Set([...Object.keys(antes), ...Object.keys(despues)])].filter((id) => antes[id] !== despues[id] && ahora[id] === despues[id]);
+	if (mios.length === 0) return null;
+	const nuevos = { ...ahora };
+	for (const id of mios) {
+		// Si la fila a la que vuelve ahora suma a otra, la sigue.
+		const destino = ahora[antes[id]] ?? antes[id];
+		if (destino && destino !== id) nuevos[id] = destino;
+		else delete nuevos[id];
+	}
 	return nuevos;
 }

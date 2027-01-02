@@ -365,17 +365,17 @@ export const tournamentApi = {
 				if (!rounds.every(isClosed)) throw new AvisoError('Faltan resultados de esta ronda.');
 				const active = players.filter((p) => p.status === 'active');
 				if (active.length < 2) throw needTwo;
-				// Al empezar, quienes juegan pasan a poder ver la liga.
-				const liga = fromRound === 0 ? await leerLigaDe(tx, t) : null;
-
 				const history = rounds.flatMap((r) => r.matches);
+				// Quien juega su primera ronda pasa a poder ver la liga: al empezar son todos, y después quien se había retirado antes.
+				const jugaron = new Set(history.flatMap((m) => [m.player1Id, m.player2Id]));
+				const liga = active.some((p) => !jugaron.has(p.id)) ? await leerLigaDe(tx, t) : null;
 				const table = computeStandings(players.map((p) => p.id), asPlayed(rounds));
 				const pairings = generatePairings(active.map((p) => ({ id: p.id, points: table[p.id].totalScore })), history);
 
 				const roundRef = doc(roundsRef(id));
 				const pending = pairings.filter((p) => p.player2Id !== BYE).length;
 				guardarCierre();
-				if (liga) guardarEnLiga(tx, liga, t, anotados(active), false);
+				if (liga) guardarEnLiga(tx, liga, t, anotados(players.filter((p) => p.status === 'active' || jugaron.has(p.id))), false);
 				tx.update(tournamentRef(id), {
 					currentRound: fromRound + 1,
 					currentRoundId: roundRef.id,

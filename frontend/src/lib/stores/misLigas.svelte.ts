@@ -24,7 +24,7 @@ export async function cargarMisLigas() {
 	if (misLigas.uid !== uid) Object.assign(misLigas, { uid, lista: null, porSumar: {}, guardada: false });
 	else if (misLigas.lista && Date.now() - leido < VIGENCIA) return;
 	try {
-		const jugados = Object.fromEntries((misTorneos.lista ?? []).filter((m) => m.me).map((m) => [m.tournament.id, m.tournament.status]));
+		const jugados = (misTorneos.lista ?? []).filter((m) => m.me).map((m) => m.tournament);
 		const { ligas, porSumar, guardada } = await getMyLeagues(uid, jugados);
 		if (misLigas.uid !== uid) return;
 		Object.assign(misLigas, { lista: ligas, porSumar, guardada });

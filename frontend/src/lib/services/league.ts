@@ -1,6 +1,6 @@
-import { AvisoError, accion, sinConexion, transaccion, usuarioActual } from '$lib/services/acciones';
+import { AvisoError, accion, enGrupos, sinConexion, transaccion, usuarioActual } from '$lib/services/acciones';
 import { db } from '$lib/services/firebase';
-import { currentRoundId, getTournament } from '$lib/services/tournament';
+import { currentRoundId, getTournament, subscribeToTournament } from '$lib/services/tournament';
 import { anotados, conResultado, entra, leerLiga, MAX_TORNEOS, miembros, PUNTOS, puestosFinales, RESTO } from '$lib/liga/tabla';
 import {
 	collection,
@@ -8,8 +8,10 @@ import {
 	deleteField,
 	doc,
 	FieldPath,
+	getDoc,
 	getDocs,
 	getDocsFromServer,
+	limit,
 	onSnapshot,
 	query,
 	serverTimestamp,
@@ -18,7 +20,7 @@ import {
 	type DocumentSnapshot,
 	type Transaction
 } from 'firebase/firestore';
-import type { League, LeaguePlayer, Match, Player, Tournament } from '$lib/types/firebase';
+import type { League, LeaguePlayer, Match, Player, Round, Tournament } from '$lib/types/firebase';
 
 export const ligaRef = (id: string) => doc(db, 'leagues', id);
 const torneoRef = (id: string) => doc(db, 'tournaments', id);
@@ -35,24 +37,40 @@ export interface MyLeagues {
 	guardada: boolean;
 }
 
+/** Lo que acepta Firestore en un `in`. */
+const JUECES = 30;
+/** Ligas que se leen por consulta: más que las que juega cualquiera con los mismos organizadores. */
+const TOPE_LIGAS = 20;
+
 /**
- * Las ligas que organizo y las que juego, con dos consultas: una lectura por liga, y una por consulta aunque no haya
- * ninguna. No salen del `leagueId` de mis torneos porque los terminados se leen una sola vez por celular, y un torneo ya
- * terminado puede entrar a una liga después. `misTorneos` es el estado de los que juego, por id.
+ * Las ligas que organizo y las que juego: una lectura por liga, y una por consulta aunque no haya ninguna. No salen del
+ * `leagueId` de mis torneos porque los terminados se leen una sola vez por celular, y un torneo ya terminado puede entrar a
+ * una liga después. `jugados` son los torneos que juego.
+ *
+ * Cualquiera puede ponerme en su liga. Por eso se piden solo las de quienes organizaron un torneo que juego, que son las
+ * únicas donde ese torneo puede estar: las de un extraño no se leen.
  */
-export async function getMyLeagues(uid: string, misTorneos: Record<string, Tournament['status']>): Promise<MyLeagues> {
+export async function getMyLeagues(uid: string, jugados: Tournament[]): Promise<MyLeagues> {
 	const ligas = collection(db, 'leagues');
-	const [mias, juego] = await Promise.all([getDocs(query(ligas, where('createdBy', '==', uid))), getDocs(query(ligas, where('members', 'array-contains', uid)))]);
-	const guardada = mias.metadata.fromCache || juego.metadata.fromCache;
-	if (guardada && mias.empty && juego.empty) throw sinConexion();
-	const propias = new Set(mias.docs.map((d) => d.id));
-	const lista = [
-		...mias.docs.map(aLiga),
-		// Un desconocido podría ponerme en la suya: vale solo si tiene un torneo que juego.
-		...juego.docs.filter((d) => !propias.has(d.id)).map(aLiga).filter((l) => Object.keys(l.tournaments).some((t) => Object.hasOwn(misTorneos, t)))
-	];
+	const ajenos = jugados.filter((t) => t.createdBy && t.createdBy !== uid);
+	const grupos = enGrupos([...new Set(ajenos.map((t) => t.createdBy))], JUECES);
+	const [mias, ...juego] = await Promise.all([
+		getDocs(query(ligas, where('createdBy', '==', uid))),
+		...grupos.map((g) => getDocs(query(ligas, where('members', 'array-contains', uid), where('createdBy', 'in', g), limit(TOPE_LIGAS))))
+	]);
+	const guardada = [mias, ...juego].some((s) => s.metadata.fromCache);
+	if (guardada && [mias, ...juego].every((s) => s.empty)) throw sinConexion();
+	const estados = new Map(jugados.map((t) => [t.id, t.status]));
+	const mia = (l: League) => Object.keys(l.tournaments).some((t) => estados.has(t));
+	const lista = [...mias.docs.map(aLiga), ...juego.flatMap((s) => s.docs).map(aLiga).filter(mia)];
+	// Alguien que conozco me puso en demasiadas y el tope pudo dejar afuera una de verdad: esas se buscan por sus torneos.
+	const llenos = new Set(grupos.filter((_, i) => juego[i].size >= TOPE_LIGAS).flat());
+	if (llenos.size > 0) {
+		const vistos = new Set(lista.flatMap((l) => Object.keys(l.tournaments)));
+		lista.push(...(await ligasDe(ajenos.filter((t) => llenos.has(t.createdBy) && !vistos.has(t.id)))).filter(mia));
+	}
 	// Los que figuran sin terminar y juego ya están leídos: se lee solo el resto.
-	const termino = async (t: string) => (Object.hasOwn(misTorneos, t) ? misTorneos[t] : (await getTournament(t).catch(() => null))?.status) === 'completed';
+	const termino = async (t: string) => (estados.has(t) ? estados.get(t) : (await getTournament(t).catch(() => null))?.status) === 'completed';
 	const cuentas = await Promise.all(
 		lista.map(async (l) => {
 			const sin = l.status === 'open' ? Object.keys(l.tournaments).filter((t) => !l.tournaments[t].done) : [];
@@ -60,6 +78,32 @@ export async function getMyLeagues(uid: string, misTorneos: Record<string, Tourn
 		})
 	);
 	return { ligas: lista, porSumar: Object.fromEntries(cuentas), guardada };
+}
+
+/** Las ligas de estos torneos. Como cada uno está en una sola, son a lo sumo dos lecturas por torneo. */
+async function ligasDe(torneos: Tournament[]): Promise<League[]> {
+	// Uno terminado puede ser el guardado en el celular, de antes de entrar a la liga.
+	const ids = await Promise.all(torneos.map(async (t) => (t.status === 'completed' ? (await getTournament(t.id).catch(() => null))?.leagueId : t.leagueId)));
+	const docs = await Promise.all([...new Set(ids)].filter((id): id is string => !!id).map((id) => getDoc(ligaRef(id)).catch(() => null)));
+	return docs.flatMap((d) => (d?.exists() ? [aLiga(d)] : []));
+}
+
+/**
+ * Sigue los torneos que se le pidan, para enterarse si terminan con la liga abierta en pantalla. Cada uno es una lectura al
+ * empezar, igual que leerlo una vez, y otra cuando cambia. Los que ya no se piden se sueltan.
+ */
+export function seguirTorneos(callback: (id: string, torneo: Tournament | null, confirmado: boolean) => void) {
+	const abiertos = new Map<string, () => void>();
+	return {
+		seguir(ids: string[]) {
+			for (const [id, soltar] of abiertos) if (!ids.includes(id)) (soltar(), abiertos.delete(id));
+			for (const id of ids) if (!abiertos.has(id)) abiertos.set(id, subscribeToTournament(id, (t, seguro) => callback(id, t, seguro), (e) => console.error('Error al seguir un torneo:', e)));
+		},
+		cortar() {
+			for (const soltar of abiertos.values()) soltar();
+			abiertos.clear();
+		}
+	};
 }
 
 /** `null` es que no existe o que no se puede ver. `confirmada` es falso mientras lo que llega sale de la memoria del celular. */
@@ -110,6 +154,8 @@ export function guardarEnLiga(tx: Transaction, liga: League, t: Tournament, play
 
 export const LIGA_LLENA = 'La liga llegó a su tamaño máximo y este torneo no entra. Sacá alguno de la liga, o creá otra para los que siguen.';
 
+const UNIONES_LLENAS = 'La liga llegó a su tamaño máximo y no entra otra unión. Sacá algún torneo de la liga y probá de nuevo.';
+
 export function sacarDeLiga(tx: Transaction, liga: League, torneoId: string) {
 	const { [torneoId]: _, ...quedan } = liga.tournaments;
 	guardarTorneo(tx, liga.id, torneoId, deleteField(), quedan);
@@ -146,10 +192,16 @@ async function paraLiga(t: Tournament): Promise<[LeaguePlayer[], boolean]> {
  */
 async function emparejados(t: Tournament, jugadores: Player[]): Promise<Set<string>> {
 	if (t.currentRound === 0 || jugadores.every(conResultado)) return new Set();
-	const ronda = await currentRoundId(t);
+	const ronda = t.currentRoundId || t.currentRound ? await currentRoundId(t) : await ultimaRonda(t.id);
 	if (!ronda) return new Set();
 	const partidas = (await getDocsFromServer(collection(db, 'tournaments', t.id, 'rounds', ronda, 'matches'))).docs.map((d) => d.data() as Match);
 	return new Set(partidas.flatMap((m) => [m.player1Id, m.player2Id]));
+}
+
+/** Un torneo viejo puede no decir en qué ronda terminó. */
+async function ultimaRonda(id: string): Promise<string> {
+	const rondas = (await getDocsFromServer(collection(db, 'tournaments', id, 'rounds'))).docs.map((d) => ({ ...d.data(), id: d.id }) as Round);
+	return rondas.sort((a, b) => b.roundNumber - a.roundNumber)[0]?.id ?? '';
 }
 
 export type CambiosLiga = Pick<League, 'name' | 'points' | 'rest'>;
@@ -234,7 +286,10 @@ export const leagueApi = {
 		accion(() =>
 			transaccion(async (tx) => {
 				const liga = await leerMia(tx, id);
-				tx.update(ligaRef(id), { links: cambiar(liga) });
+				const links = cambiar(liga);
+				// Separar siempre se puede: achica.
+				if (Object.keys(links).length > Object.keys(liga.links).length && !entra({ ...liga, links })) throw new AvisoError(UNIONES_LLENAS);
+				tx.update(ligaRef(id), { links });
 			})
 		),
 

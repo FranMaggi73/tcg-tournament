@@ -123,6 +123,7 @@ Están en `src/lib/types/firebase.ts`. El modelo de datos completo está en el `
 - Desuscribirse siempre en `onDestroy` para evitar memory leaks.
 - Sin conexión, Firestore contesta con lo que haya en el celular: una lista vacía ahí no quiere decir que no haya nada. Las listas en vivo van por `escucharLista` y las de una vez por `leerLista`, que no la dan por buena. Mientras tanto se muestra la espera con `Demora`, que avisa que no hay señal.
 - `subscribeToTournament` → documento del torneo
+- `seguirTorneos` (`league.ts`) → los torneos sin terminar de una liga abierta: avisa si falta sumar alguno
 - `subscribeToPlayers` → subcolección de jugadores
 - `subscribeToMatches(tournamentId, roundDocId, cb)` → subcolección de matches (requiere `roundDocId` del documento Firestore, NO el número de ronda)
 - Las páginas de un torneo usan `TorneoEnVivo`: `abrir()` en `onMount` y `cerrar()` en `onDestroy`

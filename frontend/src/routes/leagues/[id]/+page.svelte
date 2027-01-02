@@ -5,8 +5,7 @@
 	import { avisar, avisarError, confirmar } from '$lib/avisos.svelte';
 	import { ponerEnBarra } from '$lib/barra.svelte';
 	import { tablaLiga } from '$lib/liga/tabla';
-	import { desactualizado, leagueApi, subscribeToLeague } from '$lib/services/league';
-	import { getTournament } from '$lib/services/tournament';
+	import { desactualizado, leagueApi, seguirTorneos, subscribeToLeague } from '$lib/services/league';
 	import { authStore } from '$lib/stores/auth.svelte';
 	import { actualizarLigaEnLista, olvidarMisLigas, quitarLigaDeLista } from '$lib/stores/misLigas.svelte';
 	import { faltaSumar, plural } from '$lib/textos';
@@ -22,7 +21,8 @@
 	const id = page.params.id as string;
 	let liga = $state.raw<League | null>(null);
 	let estado = $state<'cargando' | 'listo' | 'no-esta' | 'error'>('cargando');
-	let enCurso = $state.raw<Record<string, Tournament>>({});
+	/** Los que figuran sin terminar, como están ahora. `null` es que ya no existe. */
+	let vistos = $state.raw<Record<string, { torneo: Tournament | null; confirmado: boolean }>>({});
 	/** Ya se intentó poner al día lo que hizo una app anterior. */
 	let revisado = $state(false);
 	/** Lo que se ve lo confirmó el servidor. */
@@ -35,6 +35,7 @@
 	const organiza = $derived(!!liga && liga.createdBy === yo);
 	const torneos = $derived(Object.values(liga?.tournaments ?? {}));
 	const jugados = $derived(torneos.filter((t) => t.done).length);
+	const enCurso = $derived(Object.fromEntries(Object.entries(vistos).flatMap(([t, v]) => (v.torneo ? [[t, v.torneo]] : []))) as Record<string, Tournament>);
 	const porSumar = $derived(Object.entries(liga?.tournaments ?? {}).filter(([t, e]) => !e.done && enCurso[t]?.status === 'completed').length);
 	const ganadores = $derived(liga?.status === 'closed' ? tablaLiga(liga).filter((f) => f.posicion === 1).map((f) => f.nombre) : []);
 
@@ -44,6 +45,7 @@
 	]);
 	const pestana = $derived(pestanas.some((p) => p.id === elegida) ? elegida : 'tabla');
 
+	const seguidos = seguirTorneos((t, torneo, confirmado) => (vistos = { ...vistos, [t]: { torneo, confirmado } }));
 	let primera = true;
 	let cortar = () => {};
 	function abrir() {
@@ -59,7 +61,7 @@
 				// Una liga recién creada abre donde se le suman torneos.
 				if (primera && Object.keys(l.tournaments).length === 0) elegida = 'torneos';
 				primera = false;
-				leerSinTerminar(l);
+				seguidos.seguir(Object.keys(l.tournaments).filter((t) => !l.tournaments[t].done));
 			},
 			(e) => {
 				console.error('Error al leer la liga:', e);
@@ -79,24 +81,41 @@
 		if (l) untrack(() => actualizarLigaEnLista(l, n));
 	});
 	onMount(abrir);
-	onDestroy(() => cortar());
+	onDestroy(() => (cortar(), seguidos.cortar()));
 	ponerEnBarra({ titulo });
 
-	/** Los que no terminaron se leen una vez, para decir en qué ronda van: cada uno es una lectura. */
-	let leidos = '';
-	async function leerSinTerminar(l: League) {
-		const ids = Object.keys(l.tournaments).filter((t) => !l.tournaments[t].done).sort();
-		if (ids.join() === leidos) return;
-		leidos = ids.join();
-		const ahora = await Promise.all(ids.map((t) => getTournament(t).catch(() => undefined)));
-		enCurso = Object.fromEntries(ids.flatMap((t, i) => (ahora[i] ? [[t, ahora[i]]] : [])));
-		if (l.createdBy !== yo || l.status !== 'open') return void (revisado = true);
-		// Lo empezó o finalizó una versión anterior de la app, que no sabe de ligas.
-		for (const [i, t] of ids.entries()) {
-			const torneo = ahora[i];
-			if (torneo === null || (torneo && desactualizado(torneo, l.tournaments[t].players.length))) await leagueApi.syncTournament(id, t).catch(avisarError);
+	/** Lo empezó o finalizó una versión anterior de la app, que no sabe de ligas. Lleva el estado, para probar una vez por cada uno. */
+	const atrasados = $derived(
+		!liga || !confirmada ? [] : Object.entries(liga.tournaments).flatMap(([t, e]) => {
+			const v = vistos[t];
+			if (e.done || !v?.confirmado || (v.torneo && !desactualizado(v.torneo, e.players.length))) return [];
+			return [`${t} ${v.torneo?.status ?? ''}`];
+		})
+	);
+	const pendiente = $derived(atrasados.join() || (porSumar > 0 ? 'guardado' : ''));
+	let probados: string[] = [];
+	$effect(() => {
+		if (!pendiente) {
+			revisado = false;
+			probados = [];
+			return;
 		}
-		revisado = true;
+		// Al finalizar, el torneo y la liga cambian juntos pero llegan de a uno: se espera un momento antes de avisar.
+		let vigente = true;
+		const espera = setTimeout(async () => {
+			await ponerAlDia();
+			if (vigente) revisado = true;
+		}, 500);
+		return () => {
+			vigente = false;
+			clearTimeout(espera);
+		};
+	});
+	async function ponerAlDia() {
+		if (!organiza || liga?.status !== 'open') return;
+		const faltan = atrasados.filter((a) => !probados.includes(a));
+		probados = [...atrasados];
+		for (const a of faltan) await leagueApi.syncTournament(id, a.split(' ')[0]).catch(avisarError);
 	}
 
 	async function hacer(accion: () => Promise<void>, listo: string) {

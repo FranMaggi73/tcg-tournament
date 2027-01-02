@@ -1,17 +1,40 @@
 // Ligas: permisos hablando directo con la base, como lo haría un tramposo, y el recorrido completo con los servicios.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertFails as no, assertSucceeds as si, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, deleteField, disableNetwork, doc, enableNetwork, FieldPath, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, deleteField, disableNetwork, doc, enableNetwork, FieldPath, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { abrirEntorno, base, cerrarEntorno, como, comoNuevo, sesion, sinReglas } from './entorno';
 
 vi.mock('$lib/services/firebase', () => ({ get db() { return sesion.db; }, get auth() { return sesion.auth; } }));
+/** Las rutas que leen los servicios, para cuidar que no lean de más. */
+let leidas: string[] = [];
+vi.mock('firebase/firestore', async (original) => {
+	const f = await original<typeof import('firebase/firestore')>();
+	const anotar = (rutas: string[]) => void leidas.push(...rutas);
+	return {
+		...f,
+		getDoc: (r: never) => (anotar([(r as { path: string }).path]), f.getDoc(r)),
+		getDocs: async (q: never) => {
+			const s = await f.getDocs(q);
+			anotar(s.docs.map((d) => d.ref.path));
+			return s;
+		},
+		runTransaction: (db: never, hacer: (tx: unknown) => Promise<unknown>) =>
+			f.runTransaction(db, (tx) => hacer(new Proxy(tx, { get: (t, k) => (k === 'get' ? (r: never) => (anotar([(r as { path: string }).path]), t.get(r)) : (t[k as 'set'] as () => unknown).bind(t)) })))
+	};
+});
+const leerLigas = async (hacer: () => Promise<unknown>) => {
+	leidas = [];
+	await hacer();
+	return leidas.filter((r) => r.startsWith('leagues/'));
+};
 const { tournamentApi } = await import('$lib/services/tournament_api');
-const { leagueApi, getMyLeagues, getTorneosSueltos } = await import('$lib/services/league');
+const { leagueApi, getMyLeagues, getTorneosSueltos, seguirTorneos } = await import('$lib/services/league');
 const { getMyTournaments } = await import('$lib/services/tournament');
-const { tablaLiga, unir } = await import('$lib/liga/tabla');
+const { deshacer, tablaLiga, unir } = await import('$lib/liga/tabla');
 type League = import('$lib/types/firebase').League;
 type Match = import('$lib/types/firebase').Match;
 type Player = import('$lib/types/firebase').Player;
+type Tournament = import('$lib/types/firebase').Tournament;
 
 let env: RulesTestEnvironment;
 beforeAll(async () => { env = await abrirEntorno('ligas'); });
@@ -58,6 +81,9 @@ describe('permisos', () => {
 		await no(getDocs(collection(base('ana'), 'leagues')));
 		await no(getDocs(query(collection(base('ana'), 'leagues'), where('createdBy', '==', 'juez'))));
 		expect((await si(getDocs(query(collection(base('ana'), 'leagues'), where('members', 'array-contains', 'ana'))))).size).toBe(1);
+		const conJuez = (uid: string, quien: string) => getDocs(query(collection(base(uid), 'leagues'), where('members', 'array-contains', quien), where('createdBy', 'in', ['juez', 'leo']), limit(20)));
+		expect((await si(conJuez('ana', 'ana'))).size).toBe(1);
+		await no(conJuez('leo', 'ana'));
 		await no(getDocs(query(collection(base('leo'), 'leagues'), where('members', 'array-contains', 'ana'))));
 		await no(getDocs(query(collection(base(null), 'leagues'), where('members', 'array-contains', 'ana'))));
 		expect((await si(getDocs(query(collection(base('juez'), 'leagues'), where('createdBy', '==', 'juez'))))).size).toBe(1);
@@ -89,6 +115,23 @@ describe('permisos', () => {
 		await si(sumar('juez', 'l', 'suelto'));
 		await si(sacar('juez', 'l', 'suelto'));
 		expect((await leer<object>('tournaments/suelto'))).not.toHaveProperty('leagueId');
+	});
+	it('menor 5: un torneo viejo con la liga vacía o null se puede sumar; con cualquier otra cosa, no', async () => {
+		const con = (leagueId: unknown) => sinReglas((db) => updateDoc(doc(db, 'tournaments/suelto'), { leagueId }));
+		for (const nada of ['', null]) {
+			await con(nada);
+			// Las trampas de siempre siguen sin poder.
+			await no(sumar('juez', 'l', 'suelto', { enLiga: false }));
+			await no(sumar('juez', 'x', 'suelto'));
+			await no(sumar('leo', 'x', 'suelto'));
+			await no(updateDoc(ref('juez', 'tournaments/suelto'), { leagueId: 'noexiste' }));
+			await si(sumar('juez', 'l', 'suelto'));
+			await si(sacar('juez', 'l', 'suelto'));
+		}
+		for (const otra of ['x', 'noexiste', 0, false, {}]) {
+			await con(otra);
+			await no(sumar('juez', 'l', 'suelto'));
+		}
 	});
 	it('el torneo y la liga cambian juntos o no cambia ninguno', async () => {
 		await no(sumar('juez', 'l', 'suelto', { enLiga: false }));
@@ -229,9 +272,9 @@ describe('recorrido completo', () => {
 		expect((await verLiga(liga)).tournaments[uno.id]).toMatchObject({ name: 'Fecha uno', done: false });
 		expect(await resumen(liga)).toEqual({});
 		await si(getDoc(doc(comoNuevo('a'), 'leagues', liga)));
-		expect((await getMyLeagues('a', { [uno.id]: 'playing' })).ligas.map((l) => l.id)).toEqual([liga]);
+		expect((await getMyLeagues('a', [await leer<Tournament>(`tournaments/${uno.id}`)])).ligas.map((l) => l.id)).toEqual([liga]);
 		como('zoe');
-		expect((await getMyLeagues('zoe', {})).ligas).toEqual([]);
+		expect((await getMyLeagues('zoe', [])).ligas).toEqual([]);
 		como('juez');
 		await expect(leagueApi.closeLeague(liga)).rejects.toThrow(/sin terminar/);
 
@@ -345,7 +388,7 @@ describe('recorrido completo', () => {
 	async function inicio(uid: string) {
 		como(uid);
 		const lista = await getMyTournaments(uid);
-		return getMyLeagues(uid, Object.fromEntries(lista.filter((m) => m.me).map((m) => [m.tournament.id, m.tournament.status])));
+		return getMyLeagues(uid, lista.filter((m) => m.me).map((m) => m.tournament));
 	}
 
 	it('falla 1: con el torneo terminado ya guardado en el celular, la liga aparece y desaparece', async () => {
@@ -375,9 +418,10 @@ describe('recorrido completo', () => {
 		expect((await inicio('a')).porSumar).toEqual({ [liga]: 1 });
 		await sinReglas((db) => updateDoc(doc(db, 'leagues', liga), { [`tournaments.${uno}.done`]: false }));
 		expect(await inicio('b')).toMatchObject({ porSumar: { [liga]: 2 }, guardada: false });
+		const jugados = await Promise.all([uno, dos].map((t) => leer<Tournament>(`tournaments/${t}`)));
 		await disableNetwork(base('b'));
 		try {
-			expect(await getMyLeagues('b', { [uno]: 'completed', [dos]: 'completed' })).toMatchObject({ porSumar: { [liga]: 2 }, guardada: true });
+			expect(await getMyLeagues('b', jugados)).toMatchObject({ porSumar: { [liga]: 2 }, guardada: true });
 		} finally {
 			await enableNetwork(base('b'));
 		}
@@ -459,6 +503,111 @@ describe('recorrido completo', () => {
 		await leagueApi.removeTournament(liga, t.id);
 		await leagueApi.addTournament(liga, t.id);
 		await comprobar();
+	});
+
+	it('menor 1: deshacer una unión respeta la que hizo otra pestaña', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		let [antes, despues] = [{}, {}] as League['links'][];
+		await leagueApi.setLinks(liga, (l) => ((antes = l.links), (despues = { ...l.links, juan: 'ana' })));
+		await leagueApi.setLinks(liga, (l) => ({ ...l.links, juancito: 'beto' }));
+		await leagueApi.setLinks(liga, (l) => deshacer(l.links, antes, despues)!);
+		expect((await verLiga(liga)).links).toEqual({ juancito: 'beto' });
+	});
+
+	it('menor 2: quien se reactiva ve la liga desde su primera ronda, sin lecturas de más', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		for (const en of [liga, '']) {
+			const t = await tournamentApi.createTournament('Fecha', 'BO3', en);
+			await anotar(t.inviteCode, ['a', 'b', 'c', 'd', 'e']);
+			await tournamentApi.setPlayerStatus(t.id, 'e', 'dropped');
+			expect(await leerLigas(() => jugarRonda(t.id))).toEqual(en ? [`leagues/${liga}`] : []);
+			if (en) expect((await verLiga(liga)).members).toEqual(['a', 'b', 'c', 'd']);
+			// Quien ya jugó y se retira sigue viéndola.
+			await tournamentApi.setPlayerStatus(t.id, 'd', 'dropped');
+			await tournamentApi.setPlayerStatus(t.id, 'e', 'active');
+			expect(await leerLigas(() => jugarRonda(t.id))).toEqual(en ? [`leagues/${liga}`] : []);
+			if (en) {
+				expect((await verLiga(liga)).members).toEqual(['a', 'b', 'c', 'd', 'e']);
+				await si(getDoc(doc(comoNuevo('e'), 'leagues', liga)));
+				como('juez');
+			}
+			// Nadie nuevo: no hace falta ni mirarla.
+			expect(await leerLigas(() => jugarRonda(t.id))).toEqual([]);
+		}
+	});
+
+	it('menor 3: las ligas de un extraño no se leen, y las de un conocido tienen tope sin esconder ninguna', async () => {
+		const llenar = (quien: string, n: number) =>
+			sinReglas(async (db) => {
+				const b = writeBatch(db);
+				// Van antes que cualquier id automático.
+				for (let i = 0; i < n; i++) b.set(doc(db, `leagues/!${quien}${i}`), ligaNueva({ id: `!${quien}${i}`, createdBy: quien, members: ['a'] }));
+				await b.commit();
+			});
+		const t = await terminado();
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		await leagueApi.addTournament(liga, t);
+		await llenar('leo', 60);
+		comoNuevo('a');
+		expect(await leerLigas(() => inicio('a'))).toEqual([`leagues/${liga}`]);
+		expect((await inicio('a')).ligas.map((l) => l.id)).toEqual([liga]);
+		await llenar('juez', 60);
+		// El tope, más la que faltaba. El torneo terminado estaba guardado en el celular.
+		expect(await leerLigas(() => inicio('a'))).toHaveLength(21);
+		expect((await inicio('a')).ligas.map((l) => l.id)).toEqual([liga]);
+	});
+
+	it('menor 4: unir a muchísimos anda hasta el tope, y después explica qué hacer', async () => {
+		como('juez');
+		const g = (i: number) => `g${String(i).padStart(19, '0')}`;
+		const llena = (n: number) => ligaNueva({
+			createdAt: FECHA,
+			tournaments: Object.fromEntries(Array.from({ length: 50 }, (_, t) => [`t${t}`, entrada({ done: true, players: Array.from({ length: n / 50 }, (_, j) => ({ id: g((t * n) / 50 + j), name: 'Jugador', rank: j + 1, guest: true })) })]))
+		});
+		const uniones = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [g(i), 'u'.repeat(28)]));
+		await sinReglas((db) => setDoc(doc(db, 'leagues/l'), llena(6400)));
+		await leagueApi.setLinks('l', () => uniones(6400));
+		await sinReglas((db) => setDoc(doc(db, 'leagues/l'), llena(10_000)));
+		await expect(leagueApi.setLinks('l', () => uniones(10_000))).rejects.toThrow(/Sacá algún torneo/);
+		await leagueApi.setLinks('l', () => uniones(3000));
+		await expect(leagueApi.setLinks('l', () => uniones(3001))).rejects.toThrow(/Sacá algún torneo/);
+		await leagueApi.setLinks('l', () => uniones(2999));
+		expect(Object.keys((await verLiga('l')).links)).toHaveLength(2999);
+	});
+
+	it('menor 5: un torneo viejo que no dice en qué ronda terminó se puede sumar', async () => {
+		como('juez');
+		const liga = await leagueApi.createLeague({ name: 'Liga' });
+		const t = await tournamentApi.createTournament('Vieja', 'BO3');
+		await anotar(t.inviteCode, ['a', 'b', 'c', 'd', 'e']);
+		await tournamentApi.setPlayerStatus(t.id, 'e', 'dropped');
+		await tournamentApi.advanceRound(t.id, 0);
+		await tournamentApi.completeTournament(t.id);
+		await sinReglas((db) => updateDoc(doc(db, 'tournaments', t.id), { currentRound: deleteField(), currentRoundId: deleteField(), leagueId: null }));
+		await leagueApi.addTournament(liga, t.id);
+		expect((await verLiga(liga)).members).toEqual(['a', 'b', 'c', 'd']);
+	});
+
+	it('menor 6: con la liga abierta se entera de que un torneo terminó', async () => {
+		como('juez');
+		const t = await tournamentApi.createTournament('Fecha', 'BO3');
+		await anotar(t.inviteCode, ['a', 'b']);
+		await jugarRonda(t.id);
+		como('a');
+		const avisos: string[] = [];
+		const seguidos = seguirTorneos((id, torneo, seguro) => void (seguro && avisos.push(`${id} ${torneo?.status}`)));
+		seguidos.seguir([t.id]);
+		await vi.waitFor(() => expect(avisos).toEqual([`${t.id} playing`]), 5000);
+		seguidos.seguir([t.id]); // pedirlo de nuevo no lo lee otra vez
+		como('juez');
+		await tournamentApi.completeTournament(t.id);
+		await vi.waitFor(() => expect(avisos).toEqual([`${t.id} playing`, `${t.id} completed`]), 5000);
+		seguidos.seguir([]);
+		await tournamentApi.deleteTournament(t.id);
+		expect(avisos).toHaveLength(2);
 	});
 
 	it('dos torneos que terminan a la vez suman los dos', async () => {

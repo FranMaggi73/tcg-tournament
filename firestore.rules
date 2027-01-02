@@ -110,7 +110,8 @@ service cloud.firestore {
     // En cualquier estado, también terminado: no toca nada más. De una liga a otra se pasa en dos pasos.
     function cambiaLiga(torneoId) {
       return !borrando(resource.data) && cambiados().hasOnly(['leagueId']) &&
-        (saleDeLiga(torneoId) || (!('leagueId' in resource.data) && entraALiga(torneoId, nuevo().leagueId)));
+        // Vacío o null es lo mismo que no tenerla.
+        (saleDeLiga(torneoId) || (resource.data.get('leagueId', null) in [null, ''] && entraALiga(torneoId, nuevo().leagueId)));
     }
 
     function torneoNuevo(id, d) {
