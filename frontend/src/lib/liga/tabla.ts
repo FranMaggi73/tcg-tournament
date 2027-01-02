@@ -198,19 +198,41 @@ export function unir(links: League['links'], fila: FilaLiga, destino: string): L
 	return nuevos;
 }
 
+/** A qué fila llega alguien siguiendo las uniones. Si dan la vuelta, se queda donde está. */
+function llegaA(links: League['links'], id: string): string {
+	const vistos = new Set([id]);
+	let fin = id;
+	while (links[fin]) {
+		fin = links[fin];
+		if (vistos.has(fin)) return id;
+		vistos.add(fin);
+	}
+	return fin;
+}
+
+/** Cuántas veces dos personas del mismo torneo irían a la misma fila. */
+const choques = (torneos: League['tournaments'], links: League['links']) =>
+	Object.values(torneos).reduce((n, t) => n + t.players.length - new Set(t.players.map((p) => (p.guest && links[p.id]) || p.id)).size, 0);
+
 /**
- * Deshace un cambio en las uniones: repone solo lo que tocó ese cambio y sigue como lo dejó. Lo que otra pestaña cambió
- * después queda. Da `null` si no queda nada por deshacer.
+ * Deshace un cambio en las uniones, el que las llevó de `antes` a `despues`. Si nadie cambió nada más, quedan exactamente como
+ * antes. Si otra pestaña cambió algo, eso queda y se repone solo lo propio. Da `null`, sin tocar nada, si ya no se puede.
  */
-export function deshacer(ahora: League['links'], antes: League['links'], despues: League['links']): League['links'] | null {
-	const mios = [...new Set([...Object.keys(antes), ...Object.keys(despues)])].filter((id) => antes[id] !== despues[id] && ahora[id] === despues[id]);
+export function deshacer(ahora: Pick<League, 'links' | 'tournaments'>, antes: League['links'], despues: League['links']): League['links'] | null {
+	const ids = [...new Set([...Object.keys(antes), ...Object.keys(despues), ...Object.keys(ahora.links)])];
+	const mios = ids.filter((id) => antes[id] !== despues[id] && ahora.links[id] === despues[id]);
 	if (mios.length === 0) return null;
-	const nuevos = { ...ahora };
+	// Primero se repone todo lo propio: a quién suma cada uno puede depender de otro que también se está reponiendo.
+	const nuevos = { ...ahora.links };
 	for (const id of mios) {
-		// Si la fila a la que vuelve ahora suma a otra, la sigue.
-		const destino = ahora[antes[id]] ?? antes[id];
-		if (destino && destino !== id) nuevos[id] = destino;
+		if (antes[id]) nuevos[id] = antes[id];
 		else delete nuevos[id];
 	}
-	return nuevos;
+	if (ids.every((id) => nuevos[id] === antes[id])) return nuevos;
+	// Otra pestaña cambió algo. Si dos quedan sumando uno al otro, ya son la misma fila y vale lo de la otra.
+	for (const id of mios) if (nuevos[id] && llegaA(nuevos, id) === id) delete nuevos[id];
+	// Si la fila a la que suma alguien ahora suma a otra, la sigue.
+	const seguidos = Object.fromEntries(Object.keys(nuevos).map((id) => [id, llegaA(nuevos, id)]));
+	// La otra pudo sumar a esa fila a alguien del mismo torneo: reponer le quitaría el lugar.
+	return choques(ahora.tournaments, seguidos) > choques(ahora.tournaments, ahora.links) ? null : seguidos;
 }

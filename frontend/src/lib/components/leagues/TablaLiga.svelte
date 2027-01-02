@@ -31,7 +31,7 @@
 		let antes: League['links'] = {};
 		let despues: League['links'] = {};
 		const volver = (l: League) => {
-			const links = deshacer(l.links, antes, despues);
+			const links = deshacer(l, antes, despues);
 			if (!links) throw new AvisoError('No se deshizo: otra pestaña ya cambió esa unión.');
 			return links;
 		};

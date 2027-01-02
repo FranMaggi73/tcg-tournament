@@ -193,18 +193,98 @@ it('falla 6: 50 torneos de 128 jugadores entran; de 250 con nombres de 60 letras
 	expect(entra({ ...unida, members: Array(6400).fill('u'), links })).toBe(false);
 });
 
-it('menor 1: deshacer repone solo lo propio', () => {
-	// Unir a juan con ana. Otra pestaña unió a juancito con beto.
-	expect(deshacer({ juan: 'ana', juancito: 'beto' }, {}, { juan: 'ana' })).toEqual({ juancito: 'beto' });
-	// Separar a juan. Otra pestaña separó a juancito.
-	expect(deshacer({}, { juan: 'ana', juancito: 'beto' }, { juancito: 'beto' })).toEqual({ juan: 'ana' });
-	// Lo que otra pestaña volvió a cambiar no se toca.
-	expect(deshacer({ juan: 'beto' }, {}, { juan: 'ana' })).toBeNull();
-	expect(deshacer({ juan: 'beto', j2: 'ana' }, {}, { juan: 'ana', j2: 'ana' })).toEqual({ juan: 'beto' });
-	// Volvía a la fila de inv, que mientras tanto pasó a ser ana.
-	expect(deshacer({ inv: 'ana' }, { juan: 'inv' }, {})).toEqual({ inv: 'ana', juan: 'ana' });
-	// O pasó a ser juan: ya son la misma fila.
-	expect(deshacer({ inv: 'juan' }, { juan: 'inv' }, {})).toEqual({ inv: 'juan' });
+describe('deshacer una unión', () => {
+	type Links = League['links'];
+	const probar = (ahora: Links, antes: Links, despues: Links, tournaments: League['tournaments'] = {}) => deshacer({ links: ahora, tournaments }, antes, despues);
+	/** Lo que hace la pantalla al decir quién es alguien. */
+	const juntar = (l: ReturnType<typeof liga>, id: string, destino: string): Links => unir(l.links, fila(tablaLiga(l), id), destino);
+
+	it('repone solo lo propio', () => {
+		// Unir a juan con ana. Otra pestaña unió a juancito con beto.
+		expect(probar({ juan: 'ana', juancito: 'beto' }, {}, { juan: 'ana' })).toEqual({ juancito: 'beto' });
+		// Separar a juan. Otra pestaña separó a juancito.
+		expect(probar({}, { juan: 'ana', juancito: 'beto' }, { juancito: 'beto' })).toEqual({ juan: 'ana' });
+		// Lo que otra pestaña volvió a cambiar no se toca.
+		expect(probar({ juan: 'beto' }, {}, { juan: 'ana' })).toBeNull();
+		expect(probar({ juan: 'beto', j2: 'ana' }, {}, { juan: 'ana', j2: 'ana' })).toEqual({ juan: 'beto' });
+		// Volvía a la fila de inv, que mientras tanto pasó a ser ana.
+		expect(probar({ inv: 'ana' }, { juan: 'inv' }, {})).toEqual({ inv: 'ana', juan: 'ana' });
+		// O pasó a ser juan: ya son la misma fila.
+		expect(probar({ inv: 'juan' }, { juan: 'inv' }, {})).toEqual({ inv: 'juan' });
+		// Separé a juan y otra pestaña le sumó a inv: inv lo sigue.
+		expect(probar({ inv: 'juan' }, { juan: 'ana' }, {})).toEqual({ inv: 'ana', juan: 'ana' });
+		// Separé a juan de ana y otra pestaña puso en su lugar a pepe, del mismo torneo: queda pepe.
+		expect(probar({ pepe: 'ana' }, { juan: 'ana' }, {}, { uno: torneo(1, { '*juan': 1, '*pepe': 2 }) })).toBeNull();
+	});
+
+	it('juntar los dos Juan, unirlos a ana y deshacer los deja juntos', () => {
+		const l = liga({ uno: torneo(1, { '*juan2': 2 }), dos: torneo(2, { '*juan1': 1 }), tres: torneo(3, { ana: 1 }) });
+		for (const [primero, segundo] of [['juan1', 'juan2'], ['juan2', 'juan1']]) {
+			const juntos = { ...l, links: juntar(l, primero, segundo) };
+			const links = juntar(juntos, segundo, 'ana');
+			expect(ver(tablaLiga({ ...juntos, links }))).toEqual(['1 ana 27']);
+			const repuesto = deshacer({ ...juntos, links }, juntos.links, links)!;
+			expect(repuesto).toEqual(juntos.links);
+			expect(ver(tablaLiga({ ...juntos, links: repuesto }))).toEqual(['1 juan 17', '2 ana 10']);
+		}
+	});
+
+	it('al azar: repone exacto si nadie más tocó nada, y si no, respeta lo de la otra pestaña', () => {
+		let semilla = 7;
+		const azar = (n: number) => ((semilla = (semilla * 1103515245 + 12345) % 2147483648), Math.floor((semilla / 2147483648) * n));
+		const alguno = <T,>(lista: T[]) => lista[azar(lista.length)];
+		const final = (links: Links, id: string): string => (links[id] ? final(links, links[id]) : id);
+		const repetidos = (l: ReturnType<typeof liga>, links: Links) => Object.values(l.tournaments).some((t) => new Set(t.players.map((p) => final(links, p.id))).size < t.players.length);
+		/** Una unión o una separación de las que ofrece la pantalla. */
+		function cambio(l: ReturnType<typeof liga>): { links: Links; destino: string } | null {
+			const filas = tablaLiga(l);
+			const unidos = filas.flatMap((f) => f.resultados.filter((r) => r.unido).map((r) => r.jugadorId));
+			if (unidos.length > 0 && azar(4) === 0) {
+				const { [alguno(unidos)]: _, ...links } = l.links;
+				return { links, destino: '' };
+			}
+			const pares = filas.flatMap((f) => puedeSer(f, filas).map((d) => [f, d] as const));
+			if (pares.length === 0) return null;
+			const [f, d] = alguno(pares);
+			return { links: unir(l.links, f, d.id), destino: d.id };
+		}
+		const veces = { solo: 0, cadena: 0, conOtra: 0, avisos: 0 };
+		for (let n = 0; n < 1500; n++) {
+			const torneos = Object.fromEntries(Array.from({ length: 3 + azar(5) }, (_, t) => {
+				const quienes = [...['ana', 'beto'].filter(() => azar(2)), ...Array.from({ length: 1 + azar(3) }, (_, i) => `*g${t}x${i}`)];
+				return [`t${t}`, torneo(t + 1, Object.fromEntries(quienes.map((q, i) => [q, i + 1])))];
+			}));
+			let l = liga(torneos);
+			for (let paso = 0; paso < 8; paso++) {
+				const mio = cambio(l);
+				if (!mio) break;
+				const despues = { ...l, links: mio.links };
+				expect(deshacer(despues, l.links, mio.links)).toEqual(l.links);
+				veces.solo++;
+				if (Object.keys({ ...l.links, ...mio.links }).filter((id) => l.links[id] !== mio.links[id]).length > 1) veces.cadena++;
+
+				const otro = cambio(despues);
+				if (otro) {
+					const links = deshacer({ ...l, links: otro.links }, l.links, mio.links);
+					veces[links ? 'conOtra' : 'avisos']++;
+					if (links) {
+						// Nadie queda sumando a una fila que suma a otra, ni dos del mismo torneo juntos.
+						for (const d of Object.values(links)) expect(links[d]).toBeUndefined();
+						expect(repetidos(l, links)).toBe(false);
+						// Lo que la otra juntó sigue junto, y lo que separó sigue separado.
+						for (const id of Object.keys({ ...mio.links, ...otro.links })) {
+							if (mio.links[id] === otro.links[id]) continue;
+							if (otro.links[id]) expect(final(links, id)).toBe(final(links, otro.destino));
+							else if (!otro.destino) expect(links[id]).toBeUndefined();
+						}
+					}
+				}
+				l = despues;
+			}
+		}
+		// Que de verdad haya probado de todo.
+		expect(Math.min(veces.solo, veces.cadena, veces.conOtra, veces.avisos)).toBeGreaterThan(100);
+	});
 });
 
 it('falla 4: la fila del inicio dice si falta sumar un torneo', () => {

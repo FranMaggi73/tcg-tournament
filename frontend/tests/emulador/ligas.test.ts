@@ -511,7 +511,7 @@ describe('recorrido completo', () => {
 		let [antes, despues] = [{}, {}] as League['links'][];
 		await leagueApi.setLinks(liga, (l) => ((antes = l.links), (despues = { ...l.links, juan: 'ana' })));
 		await leagueApi.setLinks(liga, (l) => ({ ...l.links, juancito: 'beto' }));
-		await leagueApi.setLinks(liga, (l) => deshacer(l.links, antes, despues)!);
+		await leagueApi.setLinks(liga, (l) => deshacer(l, antes, despues)!);
 		expect((await verLiga(liga)).links).toEqual({ juancito: 'beto' });
 	});
 
